@@ -1,0 +1,7 @@
+Width	Slice	Guard
+word	middle	ones
+wide	top	ones
+wide	all	ones
+word	all	zero
+byte	middle	excluded
+byte	all	interior

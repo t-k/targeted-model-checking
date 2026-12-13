@@ -15,7 +15,7 @@ def cpu():
 
 def compare(name, args, expected, engine="independent"):
     times = {"before": [], "after": []}
-    baseline = None
+    baseline = {}
     for i in range(10):
         for label in (list(times) if i % 2 == 0 else list(reversed(times))):
             binary = before if label == "before" else after
@@ -27,9 +27,14 @@ def compare(name, args, expected, engine="independent"):
                 times[label].append(((time.perf_counter()-start)*1000, (cpu()-used)*1000))
                 assert p.returncode == expected, p
                 assert ("n.0 = #x000fffff" if expected else "PASS") in p.stdout, p
-                if baseline is None:
-                    baseline = p.stdout, p.stderr
-                assert baseline == (p.stdout, p.stderr), p
+                assert baseline.setdefault(label, (p.stdout,p.stderr)) == (p.stdout,p.stderr), p
+    stdout, stderr = baseline["before"]
+    if name in ("limit=30","limit=29") and "ranges=0 returns=0 queries=61 " in stderr:
+        # 区間の確定と反例の直接評価で最後の照会を1件だけ省く。
+        count = 11 if name == "limit=30" else 10
+        stderr = stderr.replace("ranges=0 returns=0 queries=61 ",
+                                f"ranges={count} returns=0 queries=60 ")
+    assert (stdout,stderr) == baseline["after"], (name,baseline)
     for label, rows in times.items():
         wall, used = map(statistics.median, zip(*rows))
         print(f"{name} {label} wall={wall:.2f}ms cpu={used:.2f}ms", flush=True)

@@ -154,7 +154,11 @@ stats = check(sequence+'__CPROVER_assert(sum<=30,"many");}',reference=False)
 assert "paths=1 " in stats and "exits=30 " in stats,stats
 assert int(re.search(r"ranges=(\d+)",stats)[1]) >= 1 and int(re.search(r"queries=(\d+)",stats)[1]) <= 60,stats
 assert int(re.search(r"forwarded=(\d+)",stats)[1])>=141,stats
-check(sequence+'__CPROVER_assert(sum<30,"last");}',10,False,"n.0 = #x000fffff")
+stats = check(sequence+'__CPROVER_assert(sum<30,"last");}',10,False,"n.0 = #x000fffff")
+assert "queries=60 " in stats, stats
+# 端点以外の違反を見逃さず、仮定が排除した候補を反例にしない。
+check(sequence+'__CPROVER_assert(n!=42,"interior");}',10,False,"n.0 = #x0000002a")
+check(sequence+'__CPROVER_assume(n!=0);__CPROVER_assert(n!=0,"excluded");}',reference=False)
 stats = check('#include <stdlib.h>\nvoid check(unsigned n){__CPROVER_assume(n<=1);'
               'unsigned *p=malloc(sizeof(unsigned));__CPROVER_assume(p!=0);'
               'for(unsigned i=0;i<n;i++){free(p);}if(n==0)free(p);}')

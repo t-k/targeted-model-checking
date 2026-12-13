@@ -148,7 +148,7 @@ IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -l
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp build/ir.o
@@ -191,10 +191,13 @@ build/batch: tests/batch.cpp src/ir_batch.hpp | build
 build/ir_loop: tests/ir_loop.cpp src/ir_loop.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
+build/witness: tests/witness.cpp src/ir_witness.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
+
 build/valid: tests/valid.cpp src/ir_memory.hpp src/ir_forward.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
-test-ir: all build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+test-ir: all build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
 	build/ir_loop
 	build/batch
 	build/range
@@ -205,11 +208,12 @@ test-ir: all build/valid build/ir_loop build/batch build/range build/returns bui
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
 	build/valid build/valid.tsv
+	build/witness build/witness.tsv
 	build/ir_math build/math.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" PREFIX="$(PREFIX)" python3 tests/ir_driver.py build/driver.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/clang.py
@@ -252,6 +256,10 @@ sanitize-ir: build/tmc
 	pict-check tests/stride.pict tests/stride.seed.tsv build/stride.tsv
 	pict tests/interval.pict /e:tests/interval.seed.tsv >build/interval.tsv
 	pict-check tests/interval.pict tests/interval.seed.tsv build/interval.tsv
+	pict tests/witness.pict /e:tests/witness.seed.tsv >build/witness.tsv
+	pict-check tests/witness.pict tests/witness.seed.tsv build/witness.tsv
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) tests/witness.cpp $(IR_LIBS) -o build/san-ir/witness
+	build/san-ir/witness build/witness.tsv
 	pict tests/valid.pict /e:tests/valid.seed.tsv >build/valid.tsv
 	pict-check tests/valid.pict tests/valid.seed.tsv build/valid.tsv
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) tests/valid.cpp $(IR_LIBS) -o build/san-ir/valid

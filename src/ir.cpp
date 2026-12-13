@@ -6,6 +6,7 @@
 #include "ir_state.hpp"
 #include "ir_return.hpp"
 #include "ir_range.hpp"
+#include "ir_witness.hpp"
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
 #include <llvm/Bitcode/BitcodeWriter.h>
@@ -131,9 +132,13 @@ class Machine {
     void check(const expr &condition, const string &why) {
         if (sampling || condition.simplify().is_true())
             return;
-        if (!possible(s.guard && !condition, true))
+        auto goal = s.guard && !condition;
+        std::optional<z3::model> candidate;
+        if (exits + returns >= 8 && why == "assertion")
+            candidate = endpointModel(goal,inputs);
+        if (!candidate && !possible(goal, true))
             return;
-        auto model = solver.get_model();
+        auto model = candidate ? *candidate : solver.get_model();
         std::ostringstream out;
         out << why << "\n";
         if (ordinal)

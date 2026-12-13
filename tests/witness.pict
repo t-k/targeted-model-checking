@@ -1,0 +1,3 @@
+Width: byte, word, wide
+Slice: top, middle, all
+Guard: zero, ones, interior, excluded
