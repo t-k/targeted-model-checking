@@ -171,6 +171,11 @@ static inline bool TmcCore_quotientStep(bool left, bool strict)
   return !(left == strict);
 }
 
+static inline uint64_t TmcCore_negMagnitude(uint64_t x, uint64_t mask)
+{
+  return x <= mask && mask - x < x ? mask - x + 1ULL : 0ULL;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

@@ -1,6 +1,5 @@
 #include "linear.hpp"
 #include <cassert>
-#include <fstream>
 #include <iostream>
 
 int main(int argc, char **argv) {
@@ -12,7 +11,7 @@ int main(int argc, char **argv) {
     for (unsigned w : {1u,2u,3u}) {
         auto x=ctx.bv_const("x",w), y=ctx.bv_const("y",w);
         auto q=z3::concat(x,y);
-        for (auto term : {x+y,x-y,-x,x*3,~x,z3::zext(x,3),z3::sext(x,3),
+        for (auto term : {x+y,x-y,-x,x*3,3*x,~x,z3::zext(x,3),z3::sext(x,3),
                           q,q.extract(w,1),z3::ite(x<y,x,y),x<=y,x<y,x>=y,x>y,
                           z3::ule(x,y),z3::ult(x,y),z3::uge(x,y),z3::ugt(x,y),x==y,
                           !(x==y),x!=y,(x<y)&&(x!=y),(x>y)||(x==y)}) {
@@ -32,4 +31,35 @@ int main(int argc, char **argv) {
                 }
         }
     }
+    auto a=ctx.bv_const("a",32), b=ctx.bv_const("b",32), c=ctx.bv_const("c",32);
+    auto x=z3::concat(a,b);
+    auto minus=ctx.bv_val(-1,32);
+    auto two=(a+minus*b)==(a+minus*c);
+    assert(ir::linearCandidate(two));
+    assert(!ir::linearCandidate(a+b==a+c));
+    assert(!ir::linearCandidate(a+minus*b==a));
+    assert(!ir::linearCandidate(a*b==b*c));
+    assert(ir::linearUnsat(two && b!=c));
+    assert(!ir::linearUnsat(two && b==c));
+    assert(ir::linearUnsat(x.extract(31,0)!=b));
+    assert(ir::linearUnsat(x.extract(63,32)!=a));
+    assert(!ir::linearUnsat(x.extract(63,32)!=b));
+    assert(!ir::linearUnsat((a*b)!=c));
+    assert(ir::linearUnsat((a*b)!=(a*b)));
+    assert(!ir::linearUnsat(z3::forall(a,a!=a)));
+    assert(!ir::linearUnsat(ctx.int_const("i")==0));
+    assert(!ir::linearUnsat(ctx.bv_const("wide",129)==0));
+    auto wide=z3::zext(x,64);
+    assert(ir::linearUnsat(wide*ctx.bv_val(-1,128)!=-wide));
+    auto deep=a;
+    for (unsigned i=0;i<98;++i) deep=~deep;
+    assert(!ir::linearUnsat(deep!=deep));
+    z3::expr_vector many(ctx);
+    for (unsigned i=0;i<513;++i) many.push_back(ctx.bool_val(false));
+    assert(!ir::linearCandidate(z3::mk_and(many)));
+    assert(!ir::linearUnsat(z3::mk_and(many)));
+    ir::Linear lift(ctx);
+    auto packed=lift.translate(z3::concat(a.extract(23,0),b.extract(7,0)));
+    assert(packed.is_const());
+    assert(lift.bounds.size()==4);
 }

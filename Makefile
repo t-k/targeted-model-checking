@@ -95,7 +95,7 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_prefix
 	cbmc -Isrc tests/core.c --function check_tail --z3
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
-	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail
+	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail
 
 .PHONY: pal-cache
 build/tmc-prepare-pal: tools/prepare_pal.py | build
@@ -190,7 +190,7 @@ build/tmc build/ir.o: src/quotient.hpp
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_access.inc src/ir_scan.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp build/ir.o
@@ -273,10 +273,14 @@ build/witness: tests/witness.cpp src/ir_witness.hpp | build
 build/valid: tests/valid.cpp src/ir_memory.hpp src/ir_forward.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
+build/linear: tests/linear.cpp src/linear.hpp src/generated/TmcCore.h | build
+	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
+
 build/quotient: tests/quotient.cpp src/quotient.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
-test-ir: all build/quotient build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+test-ir: all build/linear build/quotient build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+	build/linear
 	build/quotient
 	build/ir_loop
 	build/batch
@@ -288,7 +292,7 @@ test-ir: all build/quotient build/witness build/valid build/ir_loop build/batch 
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient scan firstbyte threadscan publication timedwait tls; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear scan firstbyte threadscan publication timedwait tls; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -305,6 +309,7 @@ test-ir: all build/quotient build/witness build/valid build/ir_loop build/batch 
 	python3 tests/armcall.py
 	python3 tests/overflow.py
 	python3 tests/quotient.py
+	python3 tests/linear.py
 	python3 tests/flex.py
 	python3 tests/resize.py
 	python3 tests/ir.py
@@ -346,6 +351,8 @@ sanitize-ir: build/tmc
 	pict-check tests/firstbyte.pict tests/firstbyte.seed.tsv build/firstbyte.tsv
 	pict tests/scan.pict /e:tests/scan.seed.tsv >build/scan.tsv
 	pict-check tests/scan.pict tests/scan.seed.tsv build/scan.tsv
+	pict tests/linear.pict /e:tests/linear.seed.tsv >build/linear.tsv
+	pict-check tests/linear.pict tests/linear.seed.tsv build/linear.tsv
 	pict tests/quotient.pict /e:tests/quotient.seed.tsv >build/quotient.tsv
 	pict-check tests/quotient.pict tests/quotient.seed.tsv build/quotient.tsv
 	pict tests/overflow.pict /e:tests/overflow.seed.tsv >build/overflow.tsv
@@ -392,6 +399,7 @@ sanitize-ir: build/tmc
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/armcall.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/overflow.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/quotient.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/linear.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

@@ -175,3 +175,11 @@ let quotientStep (left strict:bool)
       (let lower = if step then x + 1 else x in
        if left then lower > q else lower <= q)}) =
   not (left = strict)
+
+// 法がmask+1のとき、上半分の係数を同じ剰余の負数で表す。0は変換不要を表す。
+let negMagnitude (x mask:U.t)
+  : Tot (n:U.t{(U.v n <> 0 <==> U.v x <= U.v mask /\ 2 * U.v x > U.v mask) /\
+               (U.v n <> 0 ==> U.v x + U.v n == U.v mask + 1)}) =
+  if U.lte x mask && U.lt (U.sub mask x) x
+  then U.add (U.sub mask x) 1UL
+  else 0UL

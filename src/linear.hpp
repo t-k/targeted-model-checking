@@ -1,0 +1,150 @@
+#pragma once
+#include "generated/TmcCore.h"
+#include <z3++.h>
+#include <vector>
+#include <unordered_set>
+#include <unordered_map>
+
+namespace ir {
+// 問い合わせ内で同じ式は同じ整数にする。未対応の部分式は値域だけを残す。
+class Linear {
+    using E=z3::expr;
+    z3::context &ctx;
+    std::unordered_map<unsigned,E> cache;
+    unsigned remaining;
+    E power(unsigned n) {
+        return z3::bv2int(z3::shl(ctx.bv_val(1,n+1),static_cast<int>(n)),false).simplify();
+    }
+    E signedValue(E value,unsigned w) {
+        return z3::ite(value<power(w-1),value,value-power(w));
+    }
+    E coefficient(const E &x) {
+        auto bits=x.get_sort().bv_size();
+        uint64_t n;
+        if (bits<=64 && x.is_numeral_u64(n)) {
+            auto magnitude=TmcCore_negMagnitude(n,UINT64_MAX>>(64-bits));
+            return magnitude ? -ctx.int_val(magnitude) : ctx.int_val(n);
+        }
+        return z3::bv2int(x,true).simplify();
+    }
+    E opaque(const E &x) {
+        auto sort=x.is_bool()?ctx.bool_sort():ctx.int_sort();
+        E v(ctx,Z3_mk_fresh_const(ctx,"linear",sort));
+        if (x.is_bv())
+            bounds.push_back(v>=0 && v<power(x.get_sort().bv_size()));
+        return v;
+    }
+    E evaluate(const E &x,unsigned depth) {
+        if (!x.is_app() || (!x.is_bv() && !x.is_bool()))
+            throw Skip{};
+        auto kind=x.decl().decl_kind();
+        auto w=x.is_bv()?x.get_sort().bv_size():0;
+        if (w>128 || x.num_args()>remaining)
+            throw Skip{};
+        remaining-=x.num_args();
+        auto arg=[&](unsigned i){return translate(x.arg(i),depth+1);};
+        auto sign=[&](unsigned i){return signedValue(arg(i),x.arg(i).get_sort().bv_size());};
+        switch (kind) {
+        case Z3_OP_TRUE: case Z3_OP_FALSE: return x;
+        case Z3_OP_BNUM: return z3::bv2int(x,false).simplify();
+        case Z3_OP_ITE: return z3::ite(arg(0),arg(1),arg(2));
+        case Z3_OP_NOT: return !arg(0);
+        case Z3_OP_EQ: return arg(0)==arg(1);
+        case Z3_OP_DISTINCT: if (x.num_args()==2) return arg(0)!=arg(1); break;
+        case Z3_OP_AND: case Z3_OP_OR: {
+            z3::expr_vector values(ctx);
+            for (unsigned i=0;i<x.num_args();++i) values.push_back(arg(i));
+            return kind==Z3_OP_AND?z3::mk_and(values):z3::mk_or(values);
+        }
+        case Z3_OP_ULT: return arg(0)<arg(1);
+        case Z3_OP_ULEQ: return arg(0)<=arg(1);
+        case Z3_OP_UGT: return arg(0)>arg(1);
+        case Z3_OP_UGEQ: return arg(0)>=arg(1);
+        case Z3_OP_SLT: return sign(0)<sign(1);
+        case Z3_OP_SLEQ: return sign(0)<=sign(1);
+        case Z3_OP_SGT: return sign(0)>sign(1);
+        case Z3_OP_SGEQ: return sign(0)>=sign(1);
+        case Z3_OP_ZERO_EXT: return arg(0);
+        case Z3_OP_SIGN_EXT: return z3::mod(sign(0),power(w));
+        case Z3_OP_BNOT: return power(w)-1-arg(0);
+        case Z3_OP_BNEG: return z3::mod(-arg(0),power(w));
+        case Z3_OP_BSUB: return z3::mod(arg(0)-arg(1),power(w));
+        case Z3_OP_BADD: {
+            auto sum=arg(0);
+            for (unsigned i=1;i<x.num_args();++i) sum=sum+arg(i);
+            return z3::mod(sum,power(w));
+        }
+        case Z3_OP_BMUL:
+            if (x.num_args()==2 && x.arg(0).is_numeral())
+                return z3::mod(coefficient(x.arg(0))*arg(1),power(w));
+            if (x.num_args()==2 && x.arg(1).is_numeral())
+                return z3::mod(coefficient(x.arg(1))*arg(0),power(w));
+            break;
+        case Z3_OP_CONCAT: {
+            auto val=arg(0);
+            for (unsigned i=1;i<x.num_args();++i)
+                val=val*power(x.arg(i).get_sort().bv_size())+arg(i);
+            return val;
+        }
+        case Z3_OP_EXTRACT:
+            return z3::mod(arg(0)/power(x.lo()),power(w));
+        default: break;
+        }
+        return opaque(x);
+    }
+public:
+    struct Skip {};
+    z3::expr_vector bounds;
+    explicit Linear(z3::context &c,unsigned budget=512):ctx(c),remaining(budget),bounds(c){}
+    E translate(const E &x,unsigned depth=0) {
+        if (depth>96) throw Skip{};
+        auto known=cache.find(x.id());
+        if (known!=cache.end()) return known->second;
+        auto result=evaluate(x,depth);
+        // バイト列の合成を各比較に展開せず、等式で同じ整数に結び付ける。
+        if (x.is_bv() && x.decl().decl_kind()==Z3_OP_CONCAT && x.get_sort().bv_size()%32==0 &&
+            x.arg(x.num_args()-1).get_sort().bv_size()==8) {
+            auto word=opaque(x);
+            bounds.push_back(word==result);
+            result=word;
+        }
+        return cache.emplace(x.id(),result).first->second;
+    }
+};
+
+// 分岐合流で生じた広い加減算が複数ある場合に絞る。複雑な式では元の検査を使う。
+inline bool linearCandidate(const z3::expr &goal) {
+    std::vector<z3::expr> nodes{goal};
+    std::unordered_set<unsigned> seen;
+    unsigned adds=0;
+    bool constantProduct=false;
+    for (size_t i=0;i<nodes.size();++i) {
+        auto x=nodes.at(i);
+        if (!seen.insert(x.id()).second || !x.is_app()) continue;
+        auto kind=x.decl().decl_kind();
+        if (kind==Z3_OP_BADD && x.get_sort().bv_size()>=32) ++adds;
+        if (kind==Z3_OP_BMUL && x.arg(0).is_numeral()) constantProduct=true;
+        if (adds>=2 && constantProduct) return true;
+        if (x.num_args()>512-nodes.size()) return false;
+        for (unsigned j=0;j<x.num_args();++j) nodes.push_back(x.arg(j));
+    }
+    return false;
+}
+
+// 緩和後の反例は元の配列や未対応演算と矛盾し得る。充足不能だけを採用する。
+inline bool linearUnsat(const z3::expr &goal) {
+    try {
+        Linear lift(goal.ctx());
+        auto formula=lift.translate(goal);
+
+        z3::solver solver(goal.ctx(),"QF_LIA");
+        solver.set("arith.solver",2u);
+        solver.set("rlimit",1500000u);
+        solver.add(lift.bounds);
+        solver.add(formula.simplify());
+        return solver.check()==z3::unsat;
+    } catch (const Linear::Skip &) {
+        return false;
+    }
+}
+} // namespace ir

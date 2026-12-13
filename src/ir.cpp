@@ -1,3 +1,4 @@
+#include "linear.hpp"
 #include "quotient.hpp"
 #include "ir_entry.hpp"
 #include "ir_loop.hpp"
@@ -125,7 +126,7 @@ class Machine {
     // 経路条件を含む問合せ全体で、入力が同じ剰余を通してしか現れない場合を探す。
     // x%dをxで置き換えてx<dを課すと、得られるモデルは元の式も満たす。
     std::vector<expr> remainders;
-    unsigned residues = 0;
+    unsigned residues = 0, linear = 0;
     expr representative(expr goal) {
         for (auto &rem : remainders) {
             auto x = rem.arg(0);
@@ -155,6 +156,10 @@ class Machine {
         ++queries;
         z3::expr_vector assumptions(ctx);
         assumptions.push_back(representative(g));
+        if (joins && linearCandidate(assumptions[0]) && linearUnsat(assumptions[0])) {
+            ++linear;
+            return false;
+        }
         auto result = solver.check(assumptions);
         need(result != z3::unknown, "inconclusive solver");
         return result == z3::sat;
@@ -896,7 +901,7 @@ class Machine {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                       << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
-                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
+                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " linear=" << linear << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
     }
 };
 
