@@ -61,29 +61,31 @@ class Memory {
         uint64_t upper, lower;
     };
     using Addresses = std::array<std::optional<Decoded>, 64>;
-    std::shared_ptr<Addresses> addresses = std::make_shared<Addresses>();
+    std::shared_ptr<Addresses> addresses;
     const Decoded &decode(const z3::expr &p) const {
         auto &slot = (*addresses)[p.id() % addresses->size()];
         if (!slot || !z3::eq(slot->term, p))
             slot = Decoded{p, concrete(p.extract(127, 64)), concrete(p.extract(63, 0))};
         return *slot;
     }
-    bool numberOf(const z3::expr &p, uint64_t &number) const {
-        if (p.is_numeral() && width(p) == 128) {
-            number = decode(p).lower >> 32;
-            return true;
-        }
-        return id(p).is_numeral_u64(number);
+    bool canDecode(const z3::expr &p) const {
+        return addresses && p.is_numeral() && width(p) == 128;
     }
 
     template <class F> void each(const z3::expr &p, F f) const {
-        uint64_t number;
-        if (numberOf(p, number)) {
+        if (canDecode(p)) {
+            auto number = decode(p).lower >> 32;
             if (number && number <= objects.size())
                 f(number - 1, p.ctx().bool_val(true));
             return;
         }
         auto obj = id(p);
+        uint64_t number;
+        if (obj.is_numeral_u64(number)) {
+            if (number && number <= objects.size())
+                f(number - 1, p.ctx().bool_val(true));
+            return;
+        }
         for (unsigned i = 0; i < objects.size(); ++i)
             f(i, obj == p.ctx().bv_val(i + 1, 32));
     }
@@ -122,8 +124,12 @@ class Memory {
                                         ctx.array_sort(address, ctx.bv_sort(8)));
         auto end = resize(size, 32);
         auto tags = z3::const_array(address, ctx.bv_val(0, 132));
+        // ヒープや大きなスタック領域が現れるまで従来の式を保つ。16バイトは単一ロードの最大幅。
+        uint64_t n;
+        if (!addresses && (kind == Storage::Heap || (kind == Storage::Stack && size.is_numeral_u64(n) && n > 16)))
+            addresses = std::make_shared<Addresses>();
         auto extent = resize(size, 64);
-        if (size.is_numeral() && width(size) != 64)
+        if (addresses && size.is_numeral() && width(size) != 64)
             extent = extent.simplify();
         objects.push_back({extent, ctx.bool_val(true), data, tags, kind, alignment, false});
         return z3::concat(end, ctx.bv_val(uint64_t(objects.size()) << 32, 96)).simplify();
@@ -134,7 +140,7 @@ class Memory {
         return objects.at((n >> 32) - 1);
     }
     z3::expr valid(const z3::expr &p, unsigned bytes, unsigned align, bool write) const {
-        if (p.is_numeral() && width(p) == 128) {
+        if (canDecode(p)) {
             const auto &addr = decode(p);
             auto number = addr.lower >> 32;
             if (!number || number > objects.size())
@@ -217,7 +223,11 @@ class Memory {
     template <class Limit>
     z3::expr load(const z3::expr &p, unsigned n, bool pointer, Limit limit, unsigned *hits=nullptr) const {
         uint64_t number;
-        if (numberOf(p, number) && number && number<=objects.size()) {
+        if (canDecode(p))
+            number = decode(p).lower >> 32;
+        else if (!id(p).is_numeral_u64(number))
+            number = 0;
+        if (number && number<=objects.size()) {
             auto &last=objects[number-1].last;
             if (last && canForward(z3::eq(last->address,p),last->count,n,last->pointer,pointer)) {
                 if (hits)

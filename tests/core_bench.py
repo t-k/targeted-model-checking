@@ -13,7 +13,7 @@ def cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def compare(name, args, expected):
+def compare(name, args, expected, engine="independent"):
     times = {"before": [], "after": []}
     baseline = None
     for i in range(10):
@@ -21,7 +21,7 @@ def compare(name, args, expected):
             binary = before if label == "before" else after
             with tempfile.TemporaryDirectory() as work:
                 start, used = time.perf_counter(), cpu()
-                p = subprocess.run([binary, "--engine", "independent", "--stats",
+                p = subprocess.run([binary, "--engine", engine, "--stats",
                                     "--timeout-ms", "25000", *args],
                                    cwd=work, capture_output=True, text=True, timeout=30)
                 times[label].append(((time.perf_counter()-start)*1000, (cpu()-used)*1000))
@@ -50,4 +50,4 @@ with tempfile.TemporaryDirectory() as tmp:
         compare(f"limit={limit}", [path,"check"], result)
     path.write_text('void check(unsigned n){unsigned a[256];for(unsigned i=0;i<256;i++){'
                     'a[i]=n+i;__CPROVER_assert(a[i]==n+i,"same");}}')
-    compare("access", ["--unwind", "257", path, "check"], 0)
+    compare("access", ["--unwind", "257", path, "check"], 0, "llvm")

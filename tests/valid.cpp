@@ -19,30 +19,41 @@ int main(int argc,char **argv) {
     };
     unsigned rows=0;
     while (input>>pos>>bytes>>align>>action>>state) {
-        ir::Memory mem;
-        auto base=mem.allocate(c.bv_val(16,64),ir::Storage::Heap,4);
-        auto off=offsets.at(pos), n=widths.at(bytes), a=aligns.at(align);
-        bool write=action=="write";
-        auto p=address(1,4,12,off);
-        bool fits=off>=4 && uint64_t(off)+n<=12 && a<=4 && off%a==0;
-        assert(mem.valid(p,n,a,write).is_true()==fits);
-        auto original=mem;
-        if (state=="readonly")
-            mem.object(base).readonly=true;
-        else if (state!="active")
-            mem.release(base);
-        bool expected=fits && (state=="active" || (state=="readonly" && !write));
-        auto concrete=mem.valid(p,n,a,write);
-        assert(concrete.is_true()==expected && concrete.is_false()!=expected);
-        auto width=c.bv_const("width",64);
-        z3::solver solver(c);
-        solver.add(width==c.bv_val(n,64));
-        solver.add(mem.valid(p,width,a,write)!=concrete);
-        assert(solver.check()==z3::unsat);
-        assert(original.valid(p,n,a,write).is_true()==fits);
+        for (auto kind : {ir::Storage::Stack, ir::Storage::Heap}) {
+            ir::Memory mem;
+            auto base=mem.allocate(c.bv_val(16,64),kind,4);
+            auto off=offsets.at(pos), n=widths.at(bytes), a=aligns.at(align);
+            bool write=action=="write";
+            auto p=address(1,4,12,off);
+            bool fits=off>=4 && uint64_t(off)+n<=12 && a<=4 && off%a==0;
+            assert(mem.valid(p,n,a,write).is_true()==fits);
+            auto original=mem;
+            if (state=="readonly")
+                mem.object(base).readonly=true;
+            else if (state!="active")
+                mem.release(base);
+            bool expected=fits && (state=="active" || (state=="readonly" && !write));
+            auto concrete=mem.valid(p,n,a,write);
+            assert(concrete.is_true()==expected && concrete.is_false()!=expected);
+            auto width=c.bv_const("width",64);
+            z3::solver solver(c);
+            solver.add(width==c.bv_val(n,64));
+            solver.add(mem.valid(p,width,a,write)!=concrete);
+            assert(solver.check()==z3::unsat);
+            assert(original.valid(p,n,a,write).is_true()==fits);
+        }
         ++rows;
     }
     assert(rows);
+    ir::Memory globals;
+    auto g=globals.allocate(c.bv_val(24,64),ir::Storage::Global,8);
+    auto large=globals;
+    auto local=large.allocate(c.bv_val(17,128),ir::Storage::Stack,1);
+    assert(large.valid(local,17,1,false).is_true());
+    assert(large.valid(local,18,1,false).is_false());
+    assert(globals.valid(local,1,1,false).is_false());
+    for (const auto *m : {&globals,&large})
+        assert(m->valid(g,24,8,true).is_true() && m->valid(g,25,8,true).is_false());
     ir::Memory mem;
     auto base=mem.allocate(c.bv_val(UINT32_MAX,64),ir::Storage::Stack,8);
     assert(mem.valid(base,UINT32_MAX,1,false).is_true());
