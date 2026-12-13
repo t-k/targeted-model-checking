@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -31,7 +31,14 @@ build/simd: tests/simd.cpp src/simd.hpp build/reuse.o
 build/group: tests/group.cpp src/budget.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-test: all kernel build/simd test-ir build/group
+build/trip: tests/trip.cpp src/trip.hpp | build
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Isrc $< -L$(PREFIX)/lib -lz3 -o $@
+
+test: all kernel build/simd test-ir build/group build/trip
+	build/trip
+	pict tests/loops.pict /e:tests/loops.seed.tsv >build/loops.tsv
+	pict-check tests/loops.pict tests/loops.seed.tsv build/loops.tsv
+	python3 tests/loops.py
 	build/group
 	pict tests/simd.pict /e:tests/simd.seed.tsv > build/simd.tsv
 	pict-check tests/simd.pict tests/simd.seed.tsv build/simd.tsv
@@ -55,6 +62,7 @@ proof: all | build
 	$(LEAN) proof/Memory.lean
 	$(LEAN) proof/Floating.lean
 	$(LEAN) proof/Threads.lean
+	tla2tools -metadir build/loop-states proof/Loop.tla
 	tla2tools -metadir build/threads-states proof/Threads.tla
 	tla2tools -metadir build/forward-states proof/Forward.tla
 	tla2tools -metadir build/condition-states proof/Condition.tla

@@ -75,3 +75,7 @@ out=check('for(unsigned i=0;i<x;++i){for(unsigned j=0;j<i;++j){__CPROVER_assert(
 assert out.count("@iteration")>=2,out
 check('for(unsigned i=0;i<4;++i){if(x){y/=i;}}',10,True)
 print("Loop bounds, overflow, simultaneous recurrences and nested traces passed")
+check('unsigned step=1;for(unsigned i=0;i<4;i+=step){step++;}',124)
+check('for(unsigned i=1;i<4;i+=i){}',124)
+check('unsigned s=x;for(unsigned i=0;i<4;i++){if(y){s+=i;}else{s+=1u;}}'
+      '__CPROVER_assert(s==x+6u,"one arm");',10,True)

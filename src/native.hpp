@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "trip.hpp"
 #include <z3++.h>
 #include <algorithm>
 #include <map>
@@ -127,7 +128,7 @@ inline Range arithmetic(const string &op, Range a, Range b) {
 struct Report {
     string name, key, trace;
     bool hit = false;
-    unsigned queries = 0, intervals = 0, joins = 0, loops = 0, simplified = 0;
+    unsigned queries = 0, intervals = 0, joins = 0, loops = 0, quadratic = 0, simplified = 0;
 };
 
 class Executor : public Cursor {
@@ -138,6 +139,8 @@ class Executor : public Cursor {
     z3::expr path;
     Report &report;
     bool active, induct, int_main = false;
+    bool probe=false;
+    unsigned loopWork=0;
     unsigned unwind;
     z3::expr bv(uint32_t n) { return ctx.bv_val(n, 32); }
     z3::solver &smt() {
@@ -151,15 +154,43 @@ class Executor : public Cursor {
         p.set("som_blowup", 4u);
         return e.simplify(p);
     }
+    // 条件付きの多項式をそのままビット展開すると、高価な乗算が残る。
+    // ガードを両方の定数で置き換えても恒真なら、元の式も恒真である。
+    bool tautology(z3::expr e,unsigned budget) {
+        e=simplify(e);
+        if (e.is_true())
+            return true;
+        if (!budget || e.is_false())
+            return false;
+        std::vector<z3::expr> work{e};
+        std::set<unsigned> seen;
+        while (!work.empty()) {
+            auto node=work.back();
+            work.pop_back();
+            if (!seen.insert(node.id()).second)
+                continue;
+            if (node.is_ite()) {
+                z3::expr_vector from(ctx),yes(ctx),no(ctx);
+                from.push_back(node.arg(0));
+                yes.push_back(ctx.bool_val(true));
+                no.push_back(ctx.bool_val(false));
+                return tautology(e.substitute(from,yes),budget-1) &&
+                       tautology(e.substitute(from,no),budget-1);
+            }
+            for (unsigned i=0;i<node.num_args();++i)
+                work.push_back(node.arg(i));
+        }
+        return false;
+    }
     void verify(const z3::expr &condition, const string &label, bool by_range = false) {
-        if (!active || !report.trace.empty())
+        if (!active || probe || !report.trace.empty())
             return;
         if (by_range) {
             ++report.intervals;
             return;
         }
         auto bad = simplify(path && !condition);
-        if (bad.is_false()) {
+        if (bad.is_false() || (report.loops && tautology(!bad,4))) {
             ++report.simplified;
             return;
         }
@@ -306,9 +337,10 @@ class Executor : public Cursor {
                 v = {z3::ite(test, a.bits, v.bits),
                      {std::min(a.range.lo, v.range.lo), std::max(a.range.hi, v.range.hi)}};
         }
-        ++report.joins;
+        if (!probe)
+            ++report.joins;
     }
-    void loop(bool counted);
+    void loop(bool counted, unsigned depth);
     void block(unsigned depth) {
         require(depth < 64);
         expect("{");
@@ -329,13 +361,11 @@ class Executor : public Cursor {
                 continue;
             }
             if (take("for")) {
-                require(depth == 0);
-                loop(true);
+                loop(true,depth);
                 continue;
             }
             if (take("while")) {
-                require(depth == 0);
-                loop(false);
+                loop(false,depth);
                 continue;
             }
             if (take("__CPROVER_assume")) {
@@ -358,9 +388,16 @@ class Executor : public Cursor {
                 value.uns = true;
                 vars.emplace(name, value);
             } else {
+                bool prefix=peek()=="++" || peek()=="--";
+                auto inc=prefix ? next() : string();
                 auto name = id();
                 require(vars.count(name));
-                auto op = next();
+                auto op = prefix ? inc : next();
+                if (op=="++" || op=="--") {
+                    vars.at(name)=binary(op=="++" ? "+" : "-",vars.at(name),Value{bv(1),{1,1}});
+                    expect(";");
+                    continue;
+                }
                 require(op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=");
                 auto value = expression();
                 if (op != "=")
@@ -402,126 +439,173 @@ class Executor : public Cursor {
     }
 };
 
-// 反復ごとに一定量を加減する変数から v(k) = v(0) + k*d を合成する。
-// kは任意の実行中の反復。本文の途中にある検査もその位置の値で評価する。
-inline void Executor::loop(bool counted) {
+// 最初の2回は候補の生成にだけ使う。任意のkで本文を再実行して保存性を確認する。
+inline void Executor::loop(bool counted, unsigned depth) {
+    require(++loopWork<=4096);
     expect("(");
     string index;
     if (counted) {
         expect("unsigned");
         take("int");
-        index = id();
+        index=id();
         require(!vars.count(index));
         expect("=");
-        require(take("0") || take("0u"));
+        auto start=expression();
+        start.uns=true;
+        vars.emplace(index,start);
         expect(";");
-        vars.emplace(index, Value{bv(0), {0, 0}});
     } else {
-        index = peek();
-        require(vars.count(index) && vars.at(index).range.hi == 0);
+        index=peek();
+        require(vars.count(index));
     }
     expect(index);
-    expect("<");
-    auto limit_name = peek();
-    require(limit_name != index && limit_name != "(" && limit_name != "~");
-    auto limit = atom(0);
-    auto increment = [&] {
-        if (take("++"))
-            expect(index);
-        else {
-            expect(index);
-            expect("++");
-        }
-    };
+    auto cmp=next();
+    require(cmp=="<" || cmp=="<=" || cmp==">" || cmp==">=" || cmp=="!=");
+    auto limitName=peek();
+    require(limitName!=index && limitName!="(" && limitName!="~");
+    auto limit=atom(0).bits;
+    auto start=vars.at(index).bits;
+    bool up=cmp=="<" || cmp=="<=";
+    uint64_t step=1;
     if (counted) {
         expect(";");
-        increment();
+        bool prefix=peek()=="++" || peek()=="--";
+        if (!prefix)
+            expect(index);
+        auto op=next();
+        if (prefix)
+            expect(index);
+        if (op=="-=" || op=="+=") {
+            require(std::isdigit((unsigned char)peek()[0]));
+            auto amount=atom(0);
+            require(amount.range.lo==amount.range.hi && amount.range.lo>0);
+            step=amount.range.lo;
+        } else
+            require(op=="++" || op=="--");
+        bool adding=op=="++" || op=="+=";
+        if (cmp=="!=")
+            up=adding;
+        require(up==adding);
     }
     expect(")");
-    expect("{");
-    size_t body = pos;
-    std::map<string, z3::expr> delta;
-    std::set<string> sources{limit_name, index};
-    bool incremented = counted;
-    while (peek() != "}") {
-        if (take("__CPROVER_assert")) {
-            while (!take(";")) {
-                require(peek() != "}");
-                next();
-            }
+    auto body=pos;
+    auto initial=vars;
+    auto outer=path;
+    auto run=[&] {
+        pos=body;
+        block(depth+1);
+    };
+    auto normal=[&](const z3::expr &e) {
+        z3::params p(ctx);
+        p.set("som",true);
+        p.set("som_blowup",8u);
+        return e.simplify(p);
+    };
+    auto prove=[&](const z3::expr &e) {
+        auto simple=normal(e);
+        if (tautology(simple,4))
+            return;
+        require(!simple.is_false());
+        auto &s=smt();
+        s.push();
+        s.add(!simple);
+        ++report.queries;
+        auto result=s.check();
+        s.pop();
+        require(result==z3::unsat);
+    };
+    auto wasProbe=probe;
+    auto entered=normal(binary(cmp,initial.at(index),Value{limit}).bits!=bv(0));
+    // 閉形式を作れない場合でも、実際に到達する初回の違反は失わない。
+    auto before=report;
+    path=outer && entered;
+    run();
+    path=outer;
+    if (entered.is_false() || !report.trace.empty()) {
+        vars=initial;
+        if (counted)
+            vars.erase(index);
+        probe=wasProbe;
+        if (!probe)
+            ++report.loops;
+        return;
+    }
+    report=std::move(before);
+    probe=true;
+    if (!counted) {
+        auto diff=normal(vars.at(index).bits-start);
+        require(diff.is_numeral_u64(step) && step!=0);
+        if (cmp=="!=")
+            up=step==1;
+        if (!up)
+            step=uint32_t(0-step);
+    }
+    auto stride=up ? bv(step) : -bv(step);
+    auto update=[&] {
+        if (counted)
+            vars.at(index)={normal(vars.at(index).bits+stride)};
+    };
+    update();
+    auto first=vars;
+    run();
+    update();
+
+    auto k=ctx.bv_const(("@iteration"+std::to_string(body)).c_str(),32);
+    auto t=ctx.bv_const(("@triangle"+std::to_string(body)).c_str(),32);
+    std::map<string,std::pair<z3::expr,z3::expr>> differences;
+    bool quadratic=false;
+    for (auto &[name,v] : initial) {
+        auto one=first.at(name).bits;
+        auto d=normal(one-v.bits);
+        auto dd=normal(vars.at(name).bits-one-d);
+        if (tautology(dd==bv(0),4))
+            dd=bv(0);
+        if (name==index) {
+            prove(d==stride && dd==bv(0));
             continue;
         }
-        if (!counted && (peek() == index || peek() == "++")) {
-            increment();
-            expect(";");
-            require(peek() == "}");
-            incremented = true;
-            break;
-        }
-        string name = id();
-        require(vars.count(name) && !delta.count(name));
-        auto op = next();
-        if (op == "++" || op == "--") {
-            delta.emplace(name, op == "++" ? bv(1) : -bv(1));
-        } else {
-            if (op == "=") {
-                expect(name);
-                op = next() + "=";
-            }
-            require(op == "+=" || op == "-=");
-            auto step = peek();
-            require(step != "(" && step != "~" && step != index);
-            sources.insert(step);
-            auto value = atom(0);
-            delta.emplace(name, op == "+=" ? value.bits : -value.bits);
-        }
-        expect(";");
-    }
-    require(incremented);
-    for (auto &item : delta)
-        require(!sources.count(item.first));
-    if (!induct)
-        verify(z3::ult(limit.bits, bv(unwind)), "unwinding assertion", limit.range.hi < unwind);
-
-    auto k = ctx.bv_const(("@iteration" + std::to_string(body)).c_str(), 32);
-    State initial = vars;
-    auto outer = path;
-    path = outer && z3::ult(k, limit.bits);
-    vars.at(index) = {k};
-    for (auto &[name, d] : delta)
-        vars.at(name) = {initial.at(name).bits + k * d};
-
-    pos = body;
-    while (peek() != "}") {
-        if (take("__CPROVER_assert")) {
-            assertion();
+        if (z3::eq(d,bv(0)) && z3::eq(dd,bv(0)))
             continue;
-        }
-        if (!counted && (peek() == index || peek() == "++")) {
-            increment();
-            expect(";");
-            break;
-        }
-        auto name = id();
-        while (!take(";"))
-            next();
-        vars.at(name) = {vars.at(name).bits + delta.at(name)};
+        quadratic |= !z3::eq(dd,bv(0));
+        differences.emplace(name,std::make_pair(d,dd));
     }
-    expect("}");
-    for (auto &[name, d] : delta) {
-        auto start = initial.at(name).bits;
-        auto step = vars.at(name).bits == (start + (k + bv(1)) * d);
-        require(simplify(step).is_true());
-        vars.at(name) = {start + limit.bits * d};
+    auto stateAt=[&](const z3::expr &n,const z3::expr &tri) {
+        auto result=initial;
+        result.at(index)={normal(start+n*stride)};
+        for (auto &[name,d] : differences)
+            result.at(name)={normal(initial.at(name).bits+n*d.first+tri*d.second)};
+        return result;
+    };
+    // 三角数を独立の記号として扱うと、保存性の検査では除算も巨大な積も不要。
+    vars=stateAt(k,t);
+    if (vars.count(limitName))
+        prove(vars.at(limitName).bits==limit);
+    run();
+    update();
+    auto nextState=stateAt(k+bv(1),t+k);
+    for (auto &[name,v] : vars)
+        if (!z3::eq(v.bits,nextState.at(name).bits))
+            prove(normal(v.bits-nextState.at(name).bits)==bv(0));
+    probe=wasProbe;
+
+    require(cmp!="!=" || step==1);
+    auto trips=cmp=="!=" ? Trip{normal(up ? limit-start : start-limit),ctx.bool_val(true)}
+                         : trip(start,limit,up,cmp=="<=" || cmp==">=",step);
+    prove(z3::implies(outer,trips.safe));
+    auto n=trips.count;
+    if (!probe) {
+        if (!induct)
+            verify(z3::ult(n,bv(unwind)),"unwinding assertion");
+        path=outer && z3::ult(k,n);
+        vars=stateAt(k,quadratic ? triangle(k) : bv(0));
+        run();
+        path=outer;
+        ++report.loops;
+        report.quadratic+=quadratic;
     }
+    vars=stateAt(n,quadratic ? triangle(n) : bv(0));
     if (counted)
         vars.erase(index);
-    else {
-        limit.uns = true;
-        vars.at(index) = limit;
-    }
-    path = outer;
-    ++report.loops;
 }
 
 inline std::map<string, Tokens> split(const Tokens &ts) {
@@ -585,7 +669,7 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
         if (stats)
             std::cerr << "native " << name << " queries=" << r.queries << " interval=" << r.intervals
                       << " simplified=" << r.simplified << " joins=" << r.joins
-                      << " induction=" << r.loops << '\n';
+                      << " induction=" << r.loops << " quadratic=" << r.quadratic << '\n';
     }
     return status;
 }
