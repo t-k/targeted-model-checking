@@ -31,3 +31,25 @@ theorem checks {S : Type} (step : S → S) (start : S) (candidate : Nat → S) (
     exact exit
 
 end Tmc.IrLoop
+
+namespace Tmc.IrLoop
+
+-- 逆元の推定を1から始める。誤差が二乗されるので正しい下位ビット数が倍になる。
+def inverse (a : Int) : Nat → Int
+  | 0 => 1
+  | n+1 => let x := inverse a n; x * (2 - a*x)
+
+theorem inverseError (a : Int) (n : Nat) :
+    1 - a * inverse a n = (1-a)^(2^n : Nat) := by
+  induction n with
+  | zero => simp [inverse, Int.pow_one]
+  | succ n ih =>
+    rw [Nat.pow_succ, Int.pow_mul, ← ih, inverse]
+    grind
+
+theorem inverse64 (q : Int) :
+    (2:Int)^64 ∣ 1 - (2*q+1) * inverse (2*q+1) 6 := by
+  rw [inverseError, show 1 - (2*q+1) = 2*(-q) by omega, Int.mul_pow]
+  exact Int.dvd_mul_right _ _
+
+end Tmc.IrLoop

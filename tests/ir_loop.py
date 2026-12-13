@@ -111,9 +111,14 @@ for row in rows:
 print("Relative stride differential cases passed",len(rows))
 for name in ("check","inward"):
     check((root/"examples/stride.c").read_text(),ref=False,name=name)
-check('void check(void){unsigned i=0;while(i!=3u)i+=2;}',10,False,summary=False)
+assert 'unwinding assertion' in check('void check(void){unsigned i=0;while(i!=3u)i+=2;}',10,False,summary=False)
 check('void check(void){unsigned i=5;while(i!=5u){i+=6;__CPROVER_assert(0,"zero");}}',summary=None)
 check('void check(void){unsigned long long i=0,k=0;while(i!=1ull){i+=3ull;++k;}'
       '__CPROVER_assert(k==12297829382473034411ull,"inverse");}',ref=False)
-check('void check(void){unsigned i=0,k=0;while(i!=2u){i+=6;++k;'
+out = check('void check(void){unsigned i=0,k=0;while(i!=2u){i+=6;++k;'
       '__CPROVER_assert(k!=715827883u,"late");}}',10,False)
+assert "iteration = #x2aaaaaaa" in out,out
+check('void check(unsigned n){unsigned i=0;while(i!=n)i+=3u;'
+      '__CPROVER_assert(i==n,"symbolic");}',ref=False)
+check('void check(void){int a=-5,b=6;while(a<b){++a;--b;}'
+      '__CPROVER_assert(a==1 && b==0,"signed");}')
