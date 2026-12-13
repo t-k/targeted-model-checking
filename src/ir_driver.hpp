@@ -40,20 +40,27 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     // 各翻訳単位を一度だけコンパイルし、照合したビットコードそのものを全入口で共有する。
     std::vector<std::unique_ptr<Temp>> bitcode;
     string identity = "tmc-ir-v1" + digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(bound);
-    for (auto &source : sources) {
-        auto bc = std::make_unique<Temp>(".tmc", ".bc");
-        auto cmd = options;
-        cmd.insert(cmd.end(), {"-o", bc->path, "-x", "c", fs::absolute(source)});
-        if (run(cmd, log.path)) {
-            std::cerr << "tmc: clang failed for " << source << '\n';
-            return 2;
+    // 終了順によらず入力順でリンクする。途中で失敗した場合も一時ファイルより先に子を回収する。
+    constexpr size_t batch = 4;
+    for (size_t start = 0; start < sources.size(); start += batch) {
+        std::vector<std::unique_ptr<Child>> jobs;
+        for (size_t i = start; i < sources.size() && i < start + batch; ++i) {
+            bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
+            auto cmd = options;
+            cmd.insert(cmd.end(), {"-o", bitcode.back()->path, "-x", "c", fs::absolute(sources[i])});
+            jobs.push_back(std::make_unique<Child>(cmd, "/dev/null"));
         }
-        auto data = read_file(bc->path);
-        // Darwinではビットコードの先頭にLLVMのラッパーヘッダが付く。
-        if (data.compare(0, 4, "BC\xc0\xde") != 0 && data.compare(0, 4, "\xde\xc0\x17\x0b") != 0)
-            throw runtime_error("missing LLVM bitcode");
-        identity += digest(data);
-        bitcode.push_back(std::move(bc));
+        for (size_t i = 0; i < jobs.size(); ++i) {
+            if (jobs[i]->finish()) {
+                std::cerr << "tmc: clang failed for " << sources[start + i] << '\n';
+                return 2;
+            }
+            auto data = read_file(bitcode[start + i]->path);
+            // Darwinではビットコードの先頭にLLVMのラッパーヘッダが付く。
+            if (data.compare(0, 4, "BC\xc0\xde") != 0 && data.compare(0, 4, "\xde\xc0\x17\x0b") != 0)
+                throw runtime_error("missing LLVM bitcode");
+            identity += digest(data);
+        }
     }
 
     if(!library.empty()) {

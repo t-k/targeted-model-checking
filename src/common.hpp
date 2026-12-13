@@ -86,7 +86,7 @@ inline fs::path program(const string &name) {
     throw runtime_error("missing executable: " + name);
 }
 
-inline int run(const std::vector<string> &args, const fs::path &output, const fs::path &input = {}) {
+inline pid_t launch(const std::vector<string> &args, const fs::path &output, const fs::path &input = {}) {
     std::vector<char *> argv;
     for (auto &a : args)
         argv.push_back(const_cast<char *>(a.c_str()));
@@ -102,9 +102,30 @@ inline int run(const std::vector<string> &args, const fs::path &output, const fs
         execv(argv[0], argv.data());
         _exit(127);
     }
-    int status;
-    while (waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR)
-            throw runtime_error("waitpid");
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 125;
+    return pid;
+}
+
+class Child {
+    pid_t pid;
+  public:
+    Child(const std::vector<string> &args, const fs::path &output, const fs::path &input = {})
+        : pid(launch(args, output, input)) {}
+    Child(const Child &) = delete;
+    Child &operator=(const Child &) = delete;
+    ~Child() {
+        if (pid > 0)
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+    int finish() {
+        int status;
+        while (waitpid(pid, &status, 0) < 0)
+            if (errno != EINTR)
+                throw runtime_error("waitpid");
+        pid = -1;
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 125;
+    }
+};
+
+inline int run(const std::vector<string> &args, const fs::path &output, const fs::path &input = {}) {
+    return Child(args, output, input).finish();
 }

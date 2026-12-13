@@ -50,6 +50,7 @@ proof: all | build
 	$(LEAN) proof/Induction.lean
 	$(LEAN) proof/Memory.lean
 	tla2tools -metadir build/memory-states proof/Memory.tla
+	tla2tools -metadir build/compile-states proof/Compile.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
 	tla2tools -metadir build/states proof/Cache.tla
 	cbmc src/reuse.c tests/kernel.c --unwind 9 --unwinding-assertions

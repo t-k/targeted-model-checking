@@ -38,3 +38,29 @@ with tempfile.TemporaryDirectory() as work:
         assert p.returncode==0 and "PASS check" in p.stdout,p
         samples.append(time.perf_counter()-start)
     print("range wall=%.5fs" % statistics.median(samples))
+
+with tempfile.TemporaryDirectory() as work:
+    units = []
+    body = ""
+    prototypes = ""
+    for i in range(8):
+        other = Path(work)/f"part {i}.c"
+        other.write_text(f"#include <stdint.h>\nuint32_t fn{i}(uint32_t n){{return n+{i}u;}}")
+        units.extend(["--unit",other])
+        prototypes += f"unsigned fn{i}(unsigned);"
+        body += f"n=fn{i}(n);"
+    path = Path(work)/"entry.c"
+    path.write_text(prototypes+"void check(unsigned n){unsigned start=n;"+body+
+                    '__CPROVER_assert(n==start+28u,"sum");}')
+    samples = []
+    for i in range(5):
+        cwd = Path(work)/str(i)
+        cwd.mkdir()
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        start = time.perf_counter()
+        p = subprocess.run([tmc, "--engine", "independent", "--timeout-ms", "15000", *units, path, "check"],
+                           capture_output=True, cwd=cwd, text=True)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        assert p.returncode==0 and "PASS check" in p.stdout,p
+        samples.append((time.perf_counter()-start, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+    print("units wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))

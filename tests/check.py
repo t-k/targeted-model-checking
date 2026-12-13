@@ -79,7 +79,8 @@ with tempfile.TemporaryDirectory() as tmp:
     work = pathlib.Path(tmp)
     (work / "case.c").write_text(source.replace('#include "mask.h"', '#define MASK 1u'))
     with ThreadPoolExecutor(4) as pool:
-        list(pool.map(lambda _: run(tmc, "case.c", "check"), range(4)))
+        for engine in ("auto", "cbmc"):
+            list(pool.map(lambda _: run(tmc, "--engine", engine, "case.c", "check"), range(4)))
     assert "HIT check" in check()
     run(tmc, "case.c", "missing", code=2)
     run(tmc, "--unwind", "0", "case.c", code=2)

@@ -108,3 +108,52 @@ void pass(int x) {
     source.write_text("invalid C")
     drive("pass", code=2)
     print(f"Clang bitcode and driver result checks passed ({len(rows)} rows)")
+
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    (work/"bin").mkdir()
+    wrapper = work/"parallel.cpp"
+    wrapper.write_text('''#include "ir_driver.hpp"
+int main() {
+    std::vector<fs::path> units;
+    for(int i=0;i<6;++i) units.emplace_back(std::to_string(i)+".c");
+    return ir::drive(units,{},{"check"},"8",true,".");
+}''')
+    subprocess.run([os.environ.get("CXX","c++"), "-std=c++17", f'-DLLVM_ROOT="{work}"',
+                    "-I"+str(root/"src"), "-I"+str(prefix/"include"), wrapper,
+                    "-L"+str(prefix/"lib"), "-lcrypto", "-lz3", "-o", work/"driver"], check=True)
+    clang = work/"bin/clang"
+    clang.write_text(f"#!{sys.executable}\n"+'''from pathlib import Path
+import time,sys
+i=int(Path(sys.argv[-1]).stem)
+Path(f"start{i}").touch()
+if i<4:
+    for _ in range(200):
+        if all(Path(f"start{j}").exists() for j in range(4)): break
+        time.sleep(.01)
+    else: sys.exit(2)
+    if Path("start4").exists(): sys.exit(2)
+if i==1 and Path("fail").exists(): sys.exit(2)
+if i==3: time.sleep(.1)
+Path(sys.argv[sys.argv.index("-o")+1]).write_bytes(b"BC\\xc0\\xde"+bytes([i]))
+Path(f"done{i}").touch()
+''')
+    clang.chmod(0o700)
+    solver=work/"tmc-ir"
+    solver.write_text(f"#!{sys.executable}\n"+'''import sys
+from pathlib import Path
+assert [Path(f).read_bytes()[-1] for f in sys.argv[4:]] == list(range(6))
+print("PASS check")
+''')
+    solver.chmod(0o700)
+    flag=work/"fail"
+    flag.touch()
+    p=subprocess.run([work/"driver"],cwd=work,capture_output=True)
+    assert p.returncode==2 and (work/"done3").exists() and not (work/"start4").exists(),p
+    assert not list((work/".tmc").iterdir())
+    for f in work.glob("start*"):
+        f.unlink()
+    flag.unlink()
+    p=subprocess.run([work/"driver"],cwd=work,capture_output=True)
+    assert p.returncode==0 and p.stdout==b"PASS check\n",p
+print("Parallel translation, ordered linking and failure cleanup passed")
