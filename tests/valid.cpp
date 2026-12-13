@@ -111,5 +111,28 @@ int main(int argc,char **argv) {
     fields.write(address(1,0,8,4),word(7));
     fields.reallocate(src,c.bv_val(8,64),c.bool_val(true),c.bool_val(false));
     assert(!fields.regions().back().last);
+    // 任意の位置で、選択した旧領域の先頭部分と新しい領域の値・由来が一致する。
+    ir::Memory symbolic;
+    auto oldSize=c.bv_const("old_size",32), newSize=c.bv_const("new_size",32);
+    auto index=c.bv_const("index",32);
+    auto ok=c.bool_const("success"), drop=c.bool_const("drop");
+    auto left=symbolic.allocate(z3::zext(oldSize,32),ir::Storage::Heap,16);
+    auto right=symbolic.allocate(c.bv_val(16,64),ir::Storage::Heap,16);
+    symbolic.write(right,left,true);
+    auto from=z3::ite(choice,left,right);
+    auto result=symbolic.reallocate(from,z3::zext(newSize,32),ok,drop);
+    auto &regions=symbolic.regions();
+    auto &to=regions.back();
+    auto inside=z3::ult(index,newSize) && z3::ult(index,z3::ite(choice,oldSize,word(16)));
+    auto same=[&](auto field) {
+        auto source=z3::ite(choice,regions[0].*field,regions[1].*field);
+        return z3::select(to.*field,index)==z3::select(source,index);
+    };
+    z3::solver preservation(c);
+    preservation.add(to.live!=ok || ((result!=0)!=ok) ||
+        regions[0].live!=(!(choice && (ok || drop))) ||
+        regions[1].live!=(!(!choice && (ok || drop))) ||
+        (ok && inside && (!same(&ir::Object::bytes) || !same(&ir::Object::tags))));
+    assert(preservation.check()==z3::unsat);
     std::cout<<"Concrete and symbolic access checks passed "<<rows<<" rows\n";
 }
