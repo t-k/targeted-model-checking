@@ -1,0 +1,6 @@
+docs.local/
+.codex/
+build/
+.tmc/
+states/
+*.old

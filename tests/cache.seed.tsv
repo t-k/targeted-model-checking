@@ -1,0 +1,6 @@
+Edit	Bound	Record
+same	same	warm
+header	same	warm
+same	changed	warm
+unrelated	same	warm
+same	same	broken
