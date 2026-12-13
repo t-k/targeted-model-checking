@@ -1,0 +1,3 @@
+Shape: normal, shared, implicit, middle, fall
+Effect: scalar, array, selector
+Expect: correct, caseBad, defaultBad

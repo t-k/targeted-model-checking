@@ -1,0 +1,8 @@
+Shape	Effect	Expect
+normal	scalar	correct
+shared	array	caseBad
+implicit	selector	defaultBad
+middle	array	correct
+fall	selector	correct
+fall	scalar	caseBad
+middle	selector	defaultBad
