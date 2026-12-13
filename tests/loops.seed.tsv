@@ -1,0 +1,5 @@
+Direction	Stride	Guard	Body	Result
+up	one	strict	index	exact
+down	two	inclusive	pair	exact
+up	three	inclusive	branch	wrong
+down	one	strict	nested	exact

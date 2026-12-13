@@ -1,0 +1,5 @@
+Direction: up, down
+Stride: one, two, three
+Guard: strict, inclusive
+Body: index, pair, branch, nested
+Result: exact, wrong

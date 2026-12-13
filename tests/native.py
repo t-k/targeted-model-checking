@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as work:
     check(body(loop+'__CPROVER_assert(s==2u*x,"wrong");'), 10, flags=("--induct",), direct=False)
     check(body(loop.replace('s+=3u;', 's+=3u; __CPROVER_assert(i<100u,"late");')),
           10, flags=("--induct",), direct=False)
-    check(body(loop.replace('s+=3u;', 's+=s;')), 124, flags=("--induct",), direct=False)
+    check(body(loop.replace('s=0u', 's=y').replace('s+=3u;', 's+=s;')), 124, flags=("--induct",), direct=False)
     check(body('unsigned s=0u;for(unsigned i=0;i<4u;++i){s+=y;}'
                '__CPROVER_assert(s==4u*y,"small");'))
     check(body('unsigned i=0u;while(i<x){i++;}__CPROVER_assert(i==x,"counter");'),
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as work:
     check(body('unsigned s=0; for(unsigned i=0;i<3u;i++){s++;}'
                '__CPROVER_assert(s==3u,"count");'))
     check(body('unsigned s=0; for(unsigned i=0;i<3u;i++){s=s+i;}'
-               '__CPROVER_assert(s==3u,"changing delta");'), 124, direct=False)
+               '__CPROVER_assert(s==3u,"changing delta");'))
     check(body('unsigned a=x; if(y<1u){a=1u;} else {a=2u;}'
                '__CPROVER_assert(a>=1u && a<=2u,"join");'))
     check(body('unsigned a=x; if(y<1u){a=1u;} else {a=2u;}'
