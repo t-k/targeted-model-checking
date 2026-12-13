@@ -1,0 +1,3 @@
+Length: small, exact, tail, many
+Change: start, split, last, append, reorder
+Content: zero, sequence
