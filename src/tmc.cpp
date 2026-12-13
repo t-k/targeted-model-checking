@@ -173,14 +173,21 @@ int main(int argc, char **argv) {
     // 子がシグナルで停止しても、監視側がこの実行の一時領域だけを回収する。
     std::error_code ec;
     fs::create_directories(".tmc", ec);
-    if (ec)
+    if (ec) {
+        std::cerr << "tmc: .tmc: " << ec.message() << '\n';
         return 2;
+    }
     auto scratch = fs::absolute(".tmc/run.XXXXXX", ec).string();
-    if (ec || !mkdtemp(scratch.data()))
+    if (ec || !mkdtemp(scratch.data())) {
+        std::cerr << "tmc: .tmc/run: " << (ec ? ec.message() :
+            std::error_code(errno, std::generic_category()).message()) << '\n';
         return 2;
+    }
     int rc = 2;
     if (!setenv("TMC_TEMP", scratch.c_str(), 1) && !setenv("TMPDIR", scratch.c_str(), 1))
         rc = supervised(timeout, argc, argv, worker);
+    else
+        std::perror("tmc: setenv");
     fs::remove_all(scratch, ec);
     if (ec)
         std::cerr << "Cannot remove temporary directory: " << scratch << '\n';

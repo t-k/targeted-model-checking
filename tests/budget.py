@@ -52,6 +52,8 @@ time.sleep(6)
                     os.kill(leader, signal.SIGTERM)
             stdout, stderr = job.communicate(timeout=5)
             assert job.returncode == code, (job.returncode, stderr)
+            if event == "crash":
+                assert b"signal" in stderr, stderr
             if event == "timeout":
                 assert b"UNKNOWN" in stdout + stderr
             assert b"PASS" not in stdout
@@ -69,3 +71,9 @@ time.sleep(6)
     assert not list((work / ".tmc").glob("tmp.*"))
     assert not list((work / ".tmc").glob("run.*"))
 print("Timeout, cancellation and process group checks passed")
+
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    (work/".tmc").write_text("file")
+    p = subprocess.run([tmc,"--timeout-ms","5000","input.c"],cwd=work,capture_output=True)
+    assert p.returncode == 2 and b".tmc" in p.stderr,p

@@ -63,20 +63,24 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
     using namespace std::chrono;
     auto deadline = steady_clock::now() + milliseconds(timeout_ms);
     tmc_budget::Signals signals;
-    if (!signals.install())
+    auto error = [](const char *operation) {
+        std::perror(operation);
         return 2;
+    };
+    if (!signals.install())
+        return error("tmc: sigaction");
 #ifdef __linux__
     if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0)
-        return 2;
+        return error("tmc: prctl");
 #endif
     std::cout.flush();
     std::cerr.flush();
     pid_t pid = fork();
     if (pid < 0)
-        return 2;
+        return error("tmc: fork");
     if (pid == 0) {
         if (setpgid(0, 0))
-            _exit(2);
+            _exit(error("tmc: worker setpgid"));
         signals.restore();
         int rc = worker(argc, argv);
         std::cout.flush();
@@ -85,6 +89,7 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
     }
     // 親と子の両方で設定し、子が検証を始める前の中断にも対応する。
     if (setpgid(pid, pid) && getpgid(pid) != pid) {
+        std::perror("tmc: parent setpgid");
         kill(pid, SIGKILL);
         while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
         }
@@ -105,19 +110,22 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
         if (waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
             if (errno == EINTR)
                 continue;
-            if (errno != ECHILD)
+            bool child = errno != ECHILD;
+            std::perror("tmc: waitid");
+            if (child)
                 tmc_budget::stop(pid);
             return 2;
         }
         if (info.si_pid == pid) {
             if (info.si_code != CLD_EXITED) {
+                std::cerr << "tmc: worker terminated by signal " << info.si_status << '\n';
                 tmc_budget::stop(pid);
                 return 2;
             }
             int status;
             while (waitpid(pid, &status, 0) < 0)
                 if (errno != EINTR)
-                    return 2;
+                    return error("tmc: waitpid");
             return WIFEXITED(status) ? WEXITSTATUS(status) : 2;
         }
         std::this_thread::sleep_for(milliseconds(1));
