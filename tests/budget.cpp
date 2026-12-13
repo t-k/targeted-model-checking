@@ -1,28 +1,47 @@
 #include <unistd.h>
 #include <cerrno>
 #include <cassert>
+#include <iostream>
+#include <thread>
 
 static pid_t parent;
-static bool deny;
+enum class Event { Normal, Denied, ReadError, Interrupted };
+static Event event;
+static ssize_t receive(int fd, void *buf, size_t count) {
+    if (event == Event::Interrupted) {
+        event = Event::Normal;
+        errno = EINTR;
+        return -1;
+    }
+    auto result = read(fd, buf, count);
+    if (event == Event::ReadError) {
+        errno = EIO;
+        return -1;
+    }
+    return result;
+}
 static int configure(pid_t pid, pid_t group) {
     // 子からの設定は常に失敗させ、親による設定の成否を切り替える。
-    if (getpid() != parent || deny) {
+    if (getpid() != parent || event == Event::Denied) {
         errno = EPERM;
         return -1;
     }
     return setpgid(pid, group);
 }
+#define read receive
 #define setpgid configure
 #include "budget.hpp"
 #undef setpgid
+#undef read
 
 static int run(int code, char **) {
     return getpgid(0) == getpid() ? code : 99;
 }
 int main() {
     parent = getpid();
-    for (bool failed : {false, true}) {
-        deny = failed;
+    for (auto scenario : {Event::Normal, Event::Denied, Event::ReadError, Event::Interrupted}) {
+        event = scenario;
+        bool failed = event == Event::Denied || event == Event::ReadError;
         for (int code : {0, 10, 17})
             assert(supervised(3000, code, nullptr, run) == (failed ? 2 : code));
     }
