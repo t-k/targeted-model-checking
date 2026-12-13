@@ -180,7 +180,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         limit(z3::ule(n, bv(UINT32_MAX, 128)), "allocation exceeds object model");
         // Leave the output pointer untouched on failure and write only on success (safe even if output is uninitialized).
         // Separate guards with an exclusive choice variable so return-value merging does not collapse both paths.
-        need(pending.size() < 2048, "path budget");
+        need(pending.size() < maxPaths, "path budget");
         auto okAlloc = fresh("memalign", 1) != 0;
         State failState = s;
         failState.guard = (failState.guard && !okAlloc).simplify();

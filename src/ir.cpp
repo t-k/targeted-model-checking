@@ -935,7 +935,7 @@ class Machine {
         if (!first)
             first.emplace(std::move(s));
         else {
-            need(pending.size() < 2048, "path budget");
+            need(pending.size() < maxPaths, "path budget");
             pending.push_back(std::move(s));
         }
         s = std::move(before);
@@ -1093,7 +1093,7 @@ class Machine {
             s.parked = id;
             other = std::move(s);
         } else {
-            if (base == pending.size() || pending.size() >= 2048)
+            if (base == pending.size() || pending.size() >= maxPaths)
                 return;
             s.parked = id;
             pending.insert(pending.begin()+base, std::move(s));
@@ -1135,7 +1135,9 @@ class Machine {
             access(p, bv(n), read, write, atomic, doAcquire, doRelease, releaseClock);
     }
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
-    void consumeStep() { need(++steps <= 250000, "instruction budget"); }
+    size_t maxSteps = envLimit("TMC_MAX_STEPS", 250000);
+    size_t maxPaths = envLimit("TMC_MAX_PATHS", 2048);
+    void consumeStep() { need(++steps <= maxSteps, "instruction budget"); }
     expr scan(const CallInst &, StringRef, const std::vector<expr> &);
     bool stdlibCall(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
@@ -1719,7 +1721,7 @@ bool Machine::execute(bool inArm) {
                     output(z3::concat(bv(0,1),old));
                     if (!canWrite)
                         return true;
-                    need(pending.size()<2048,"path budget");
+                    need(pending.size()<maxPaths,"path budget");
                     s.reschedule = true;
                     pending.push_back(std::move(s));
                     s = std::move(before);
@@ -1915,7 +1917,7 @@ bool Machine::execute(bool inArm) {
                         if (!readable.empty()) {
                             // Branch over all modification-order-coherent writes for weak atomics.
                             for (size_t ri = 1; ri < readable.size(); ++ri) {
-                                need(pending.size() < 2048, "path budget");
+                                need(pending.size() < maxPaths, "path budget");
                                 State alt = s;
                                 const auto &e = alt.threads.moHistory.at({addr, n})[readable[ri]];
                                 auto &aw = alt.threads.workers[alt.threads.active];

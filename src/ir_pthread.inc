@@ -13,7 +13,7 @@ bool Machine::schedule() {
             first = i;
             continue;
         }
-        need(pending.size()<2048,"path budget");
+        need(pending.size()<maxPaths,"path budget");
         pending.push_back(s);
         auto &next = pending.back();
         next.threads.select(i,next.frames);
@@ -309,7 +309,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
                         bind(&call,bv(EINVAL,32));
                         return;
                     }
-                    need(pending.size()<2048,"path budget");
+                    need(pending.size()<maxPaths,"path budget");
                     pending.push_back(s);
                     auto &rejected = pending.back();
                     rejected.guard = (s.guard && invalid).simplify();
@@ -338,7 +338,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             if (timed && workers.size()==1)
                 return;
             // Split between leaving the wait set before signal and waiting to consume a signal.
-            need(pending.size()<2048,"path budget");
+            need(pending.size()<maxPaths,"path budget");
             pending.push_back(s);
             pending.back().reschedule=true;
             // Even an expired wait can still consume a concurrent signal.
@@ -360,7 +360,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
                     state.threads.workers[i].waiting.reset();
         };
         for (size_t i=1;i<choices.size();++i) {
-            need(pending.size()<2048,"path budget");
+            need(pending.size()<maxPaths,"path budget");
             pending.push_back(s);
             pending.back().reschedule=true;
             wake(pending.back(),choices[i]);

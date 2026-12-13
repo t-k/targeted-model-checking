@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-14
+
+### Added
+
+- CBMC havoc and contract support in `--engine independent`: `__CPROVER_havoc_object`, `__CPROVER_havoc_slice`, `__CPROVER_is_fresh`, `__CPROVER_precondition`, `__CPROVER_forall` / `__CPROVER_exists`, and sound inductive `__CPROVER_loop_invariant` / `__CPROVER_assigns` (with runtime write-footprint checks) / `__CPROVER_decreases`.
+- C11 weak memory orders (`memory_order_relaxed`, `acquire`, `release`, `acq_rel`) with modification-order weak-memory exploration (detecting store-buffering and relaxed message-passing races) and `atomic_thread_fence`.
+- Sound `uintptr_t` pointer-to-integer and integer-to-pointer casts (`ptrtoint`/`inttoptr`) supporting tagged pointers, offset arithmetic, alignment soundness, and forged-pointer rejection.
+- `setjmp`/`longjmp` (`_setjmp`/`_longjmp`, `sigsetjmp`/`siglongjmp`) with frame-liveness and VLA unwinding checks.
+- Bounded formatters (`snprintf`, `sprintf`, `__snprintf_chk`, `__sprintf_chk`), `qsort`, `bsearch`, struct-typed `va_arg` (aggregate and `byval`), and `long double` support.
+- Configurable exploration budgets via `--max-steps`, `--max-paths`, and `--max-objects` (and `TMC_MAX_STEPS` / `TMC_MAX_PATHS` / `TMC_MAX_OBJECTS`).
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

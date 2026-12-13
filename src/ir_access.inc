@@ -28,7 +28,7 @@ void Machine::acquireAt(const expr &p, uint64_t size) {
                 return false;
             auto miss = (s.guard && !match).simplify();
             if (possible(miss)) {
-                need(pending.size() < 2048, "path budget");
+                need(pending.size() < maxPaths, "path budget");
                 pending.push_back(s);
                 pending.back().guard = miss;
                 pending.back().frames.back().pc = current;

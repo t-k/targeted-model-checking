@@ -26,6 +26,15 @@ inline z3::expr resize(const z3::expr &x, unsigned n, bool sign = false) {
 inline z3::expr bit(const z3::expr &cond) {
     return z3::ite(cond, cond.ctx().bv_val(1, 1), cond.ctx().bv_val(0, 1));
 }
+inline size_t envLimit(const char *name, size_t fallback) {
+    if (const char *v = std::getenv(name); v && *v) {
+        char *end = nullptr;
+        unsigned long long parsed = std::strtoull(v, &end, 10);
+        if (end != v && *end == '\0' && parsed > 0)
+            return static_cast<size_t>(parsed);
+    }
+    return fallback;
+}
 inline uint64_t concrete(const z3::expr &x) {
     uint64_t n;
     need(x.simplify().is_numeral_u64(n), "symbolic size");
@@ -129,7 +138,7 @@ class Memory {
     }
     z3::expr allocate(const z3::expr &size, Storage kind, unsigned alignment, bool zero = false) {
         auto &ctx = size.ctx();
-        need(objects.size() < 65536, "object budget");
+        need(objects.size() < envLimit("TMC_MAX_OBJECTS", 65536), "object budget");
         auto address = ctx.bv_sort(32);
         auto data = zero ? z3::const_array(address, ctx.bv_val(0, 8))
                          : ctx.constant(("@bytes." + std::to_string(objects.size())).c_str(),

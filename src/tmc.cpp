@@ -10,7 +10,7 @@ static void usage() {
     std::cerr
         << "usage: tmc [--timeout-ms N] [--engine auto|native|llvm|independent|cbmc|smt] [--interval] "
            "[--loop-contracts] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
-           "[--unwind N] FILE.c [FUNCTION ...]\n";
+           "[--unwind N] [--max-steps N] [--max-paths N] [--max-objects N] FILE.c [FUNCTION ...]\n";
 }
 
 static int worker(int argc, char **argv) try {
@@ -53,8 +53,18 @@ static int worker(int argc, char **argv) try {
             throw runtime_error("cannot execute cbmc");
         } else if (option == "--unwind" && i < argc)
             bound = argv[i++];
-        else if (option == "--version") {
-            std::cout << "tmc 0.1.0\n";
+        else if ((option == "--max-steps" || option == "--max-paths" || option == "--max-objects") && i < argc) {
+            string val = argv[i++];
+            if (val.empty() || !std::all_of(val.begin(), val.end(), [](unsigned char c) { return std::isdigit(c); }) ||
+                val == "0") {
+                usage();
+                return 2;
+            }
+            const char *envName = option == "--max-steps" ? "TMC_MAX_STEPS"
+                                : option == "--max-paths" ? "TMC_MAX_PATHS" : "TMC_MAX_OBJECTS";
+            setenv(envName, val.c_str(), 1);
+        } else if (option == "--version") {
+            std::cout << "tmc 0.2.0\n";
             return 0;
         } else {
             usage();

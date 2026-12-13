@@ -73,6 +73,9 @@ Options must precede the first input file. If no entry function is given, `main`
 | `--engine smt` | Runs CBMC's incremental SMT (Z3) backend without SAT clause reuse. |
 | `--function NAME` | Adds an entry function to verify (repeatable; positional names also accepted). |
 | `--unwind N` | Loop/recursion unwind bound (default `8`). Insufficient unwinding is reported as `FAIL`. |
+| `--max-steps N` | Maximum IR instruction steps per entry (default `250000`, env `TMC_MAX_STEPS`). |
+| `--max-paths N` | Maximum pending symbolic paths per entry (default `2048`, env `TMC_MAX_PATHS`). |
+| `--max-objects N` | Maximum memory objects per entry (default `65536`, env `TMC_MAX_OBJECTS`). |
 | `--induct` | Enables inductive summarization for loops, arrays, and grids (native and LLVM). |
 | `--unit FILE.c` | Adds an extra C translation unit to link (repeatable). |
 | `-Ipath`, `-Dname=value` | Preprocessor include/define flags forwarded to all translation units (no space after `-I`/`-D`). |
@@ -101,17 +104,17 @@ Options must precede the first input file. If no entry function is given, `main`
 
 - **Types & ABI**: Up to 128-bit integers, IEEE 754 `float`/`double`, structs, unions, arrays, flexible array members, symbolic-length VLAs (with row-pointer narrowing in `tmc-clang`), `byval`/`sret` struct arguments/returns, LLVM aggregate values with pointer provenance, entry struct value arguments (pointer-free), and function pointer dispatch over reachable definitions.
 - **Intrinsics & Assumptions**: Bit manipulation (`ctlz`/`cttz`/`ctpop`/`bswap`/`bitreverse`/`fshl`/`fshr`), overflow/saturating arithmetic, integer/FP `min`/`max`, FP rounding, non-atomic `volatile` memory operations, and `llvm.assume` (including `"align"` operand bundles).
-- **CBMC Predicates**: `__CPROVER_assert`, `__CPROVER_assume`, `__CPROVER_r_ok`, `__CPROVER_w_ok`, `__CPROVER_OBJECT_SIZE`, `__CPROVER_POINTER_OFFSET`, `__CPROVER_same_object` / `__CPROVER_SAME_OBJECT`, `__CPROVER_live_object` / `__CPROVER_LIVE_OBJECT`, `__CPROVER_nondet_*`, `__VERIFIER_nondet_*`.
-- **Standard Library**: `malloc`, `calloc`, `realloc`, `free`, `aligned_alloc` (C17 DR 460), `posix_memalign` (Darwin non-NULL size-0 semantics), `memcpy`, `memmove`, `memset`, `bzero`, `bcmp`, `strlen`, `strnlen`, `strchr`, `strrchr`, `memchr`, `memcmp`, `strcmp`, `strncmp`, `strcpy`, `stpcpy`, `strncpy`, `strcat`, `strncat` (including macOS `__*_chk`), `strdup`, `strndup`, `abs`/`labs`/`llabs`/`imaxabs`, `abort`, `exit`, `_Exit`.
-- **Variadic Functions**: `va_start`, `va_arg`, `va_end`, `va_copy`, and `va_list` forwarding (ARM64 pointer `va_list` ABI) with bounds, lifetime, LLVM type-category/width mismatch, and data-race checks.
-- **Concurrency**: `pthread_create`/`join`/`exit`/`self`/`equal`, `pthread_mutex_*`, `pthread_cond_*` (including `timedwait`), `pthread_rwlock_*`, `pthread_once` (static and `_Thread_local` control objects, `pthread_exit` rollback and waiter retry), `_Thread_local`, sequentially consistent atomics, data races, and deadlocks.
+- **CBMC Contracts & Predicates**: `__CPROVER_assert`, `__CPROVER_assume`, `__CPROVER_precondition`, `__CPROVER_r_ok`, `__CPROVER_w_ok`, `__CPROVER_is_fresh`, `__CPROVER_OBJECT_SIZE`, `__CPROVER_POINTER_OFFSET`, `__CPROVER_same_object` / `__CPROVER_SAME_OBJECT`, `__CPROVER_live_object` / `__CPROVER_LIVE_OBJECT`, `__CPROVER_havoc_object`, `__CPROVER_havoc_slice`, `__CPROVER_forall` / `__CPROVER_exists`, explicit inductive loop contracts (`__CPROVER_loop_invariant`, `__CPROVER_assigns` with runtime write-footprint enforcement, `__CPROVER_decreases`), `__CPROVER_nondet_*`, `__VERIFIER_nondet_*`.
+- **Standard Library & Control Flow**: `malloc`, `calloc`, `realloc`, `free`, `aligned_alloc` (C17 DR 460), `posix_memalign` (Darwin non-NULL size-0 semantics), `memcpy`, `memmove`, `memset`, `bzero`, `bcmp`, `strlen`, `strnlen`, `strchr`, `strrchr`, `memchr`, `memcmp`, `strcmp`, `strncmp`, `strcpy`, `stpcpy`, `strncpy`, `strcat`, `strncat` (including macOS `__*_chk`), `strdup`, `strndup`, `snprintf`/`sprintf` (including `__snprintf_chk`/`__sprintf_chk`), `qsort`, `bsearch`, `abs`/`labs`/`llabs`/`imaxabs`, `abort`, `exit`, `_Exit`, `setjmp`/`longjmp` (`_setjmp`/`_longjmp`, `sigsetjmp`/`siglongjmp`).
+- **Pointers & Variadic Functions**: Sound `uintptr_t` pointer-to-integer / tagged-pointer casts (`ptrtoint`/`inttoptr`), `va_start`, `va_arg` (scalars, pointers, and structs), `va_end`, `va_copy`, and `va_list` forwarding (ARM64 pointer `va_list` ABI) with bounds, lifetime, LLVM type-category/width mismatch, and data-race checks.
+- **Concurrency**: `pthread_create`/`join`/`exit`/`self`/`equal`, `pthread_mutex_*`, `pthread_cond_*` (including `timedwait`), `pthread_rwlock_*`, `pthread_once` (static and `_Thread_local` control objects, `pthread_exit` rollback and waiter retry), `_Thread_local`, C11 atomics (`relaxed`, `acquire`, `release`, `acq_rel`, `seq_cst`) with modification-order weak-memory exploration and `atomic_thread_fence`, data races, and deadlocks.
 
-### Known Limitations (Planned for `v0.2.0`)
+### Known Limitations
 
-- **CBMC Contract Extensions**: `__CPROVER_havoc_object`/`__CPROVER_havoc_slice`, `__CPROVER_forall`/`__CPROVER_exists`, and explicit `__CPROVER_loop_invariant` in `--engine independent` (currently CBMC backend only).
-- **Weak Memory & Pointer-Int Casts**: Non-SC memory orders (`relaxed`/`acquire`/`release`/`acq_rel`) and `uintptr_t` pointer-to-integer arithmetic return `UNKNOWN` rather than relaxing soundness.
-- **Additional C/POSIX Features**: `setjmp`/`longjmp`, formatted I/O (`snprintf`/`sscanf`), `qsort`/`bsearch`, struct-typed `va_arg`, and `long double` on non-ARM64 targets.
-- **Default Exploration Budgets**: 250,000 IR steps, 2,048 pending paths, 65,536 memory objects, and 32-bit object sizes per entry (exceeding a budget returns `UNKNOWN`).
+- `snprintf`/`sprintf` currently require concrete format strings and concrete integer format arguments.
+- `va_list` assumes the ARM64 pointer-type `va_list` ABI (`char *`); `long double` assumes ARM64 64-bit IEEE 754 `double`.
+- Loop contracts (`__CPROVER_loop_invariant`) require `__CPROVER_assigns` and reject top-level `break`/`continue`/`goto`/`return` inside the loop body.
+- External OS syscalls, file I/O, signals, and `volatile atomic` hardware MMIO remain out of scope and return `UNKNOWN`.
 
 ## Development & Verification Targets
 
