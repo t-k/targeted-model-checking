@@ -6,14 +6,17 @@
 #include <optional>
 #include <set>
 
-static string proof_dependencies(const fs::path &bin,bool independent) {
+struct ProofKeys {
+    string pulse, backend;
+};
+
+static ProofKeys proof_dependencies(const fs::path &bin,bool independent) {
     if (!getenv("PAL_ROOT") && !getenv("HOME"))
         throw runtime_error("missing PAL_ROOT");
     fs::path root = getenv("PAL_ROOT") ? string(getenv("PAL_ROOT"))
                                        : string(getenv("HOME")) + "/.local/share/toolchains/pal";
     std::set<fs::path> files{root / "test/include/pal.h", program("pal"), program("fstar.exe"),
-                             independent ? bin/"tmc-ir" : program("cbmc")};
-    if(independent) files.insert(fs::path(LLVM_ROOT)/"bin/clang");
+                             bin/"tmc-prove", bin/"tmc"};
     for (auto &f : fs::recursive_directory_iterator(root / "pulse"))
         if (f.is_regular_file())
             files.insert(f.path());
@@ -23,24 +26,51 @@ static string proof_dependencies(const fs::path &bin,bool independent) {
     string hashes = digest(read_file(version.path));
     for (auto &file : files)
         hashes += digest(file.string()) + digest(read_file(file));
-    return digest(hashes);
+    auto engine = independent ? bin/"tmc-ir" : program("cbmc");
+    string backend = digest(engine.string()) + digest(read_file(engine));
+    if (independent)
+        backend += digest(read_file(fs::path(LLVM_ROOT)/"bin/clang"));
+    return {digest(hashes), digest(backend)};
 }
 
 namespace pal_contract {
 struct Proof {
     Module module;
-    fs::path record;
-    string expected;
+    fs::path record, pulseRecord;
+    string expected, pulseExpected;
     // 例外時にも子の回収が入力とログの削除より先になるようにする。
-    std::optional<Temp> input, log;
+    std::optional<Temp> generated, log;
     std::optional<Child> child;
 
+    void start(const fs::path &script, const string &source, const ProofKeys &keys) {
+        Temp input(".tmc",".c");
+        input.write(source);
+        generated.emplace(".tmc",".fst");
+        log.emplace(".tmc");
+        if (run({"/bin/sh",script,"translate",input.path,module.name,
+                 std::to_string(module.conditions.size()),generated->path},log->path)) {
+            std::cerr << read_file(log->path);
+            throw runtime_error("PAL proof failed");
+        }
+        auto text = read_file(generated->path);
+        if (text.empty())
+            throw runtime_error("missing generated Pulse module");
+        auto key = digest("pulse1" + keys.pulse + digest(module.name) + digest(text));
+        pulseRecord = fs::path(".tmc") / (key + ".pulse");
+        pulseExpected = digest("verified:" + key);
+        if (fs::exists(pulseRecord) && read_file(pulseRecord)==pulseExpected)
+            return;
+        child.emplace(std::vector<string>{"/bin/sh",script,"verify",generated->path,module.name},log->path);
+    }
+
     void finish(const fs::path &bin, bool independent) {
-        if (!child) {
+        if (!generated) {
             std::cout << "PAL HIT " << module.name << '\n';
             return;
         }
-        if (child->finish()) {
+        if (!child)
+            std::cout << "PULSE HIT " << module.name << '\n';
+        else if (child->finish()) {
             std::cerr << read_file(log->path);
             throw runtime_error("PAL proof failed");
         }
@@ -55,6 +85,9 @@ struct Proof {
             std::cerr << read_file(log->path);
             throw runtime_error("CBMC equivalence proof failed");
         }
+        // 生成物が同一でもC側の照合には別の入力と検証器を使う。
+        if (child)
+            publish(pulseRecord, pulseExpected);
         publish(record, expected);
         std::cout << "PROVED " << module.name << '\n';
     }
@@ -65,7 +98,8 @@ inline string library(const std::vector<fs::path> &paths, bool full, const fs::p
     if (paths.empty())
         return {};
     std::set<string> names;
-    string out = typedefs(), dependencies;
+    string out = typedefs();
+    ProofKeys keys;
     auto script = bin / "tmc-prove";
     std::deque<Proof> pending;
     size_t running = 0, peak = 0;
@@ -86,10 +120,9 @@ inline string library(const std::vector<fs::path> &paths, bool full, const fs::p
         out += module.function(module.name,!full,true);
         if (full)
             continue;
-        if (dependencies.empty())
-            dependencies = digest(read_file(script)) + digest(read_file(bin / "tmc")) +
-                           proof_dependencies(bin,independent);
-        auto key = digest("pal1" + digest(source) + dependencies);
+        if (keys.pulse.empty())
+            keys = proof_dependencies(bin,independent);
+        auto key = digest("pal2" + digest(source) + keys.pulse + keys.backend);
         auto &job = pending.emplace_back();
         job.module = std::move(module);
         job.record = fs::path(".tmc") / (key + ".pal");
@@ -99,11 +132,9 @@ inline string library(const std::vector<fs::path> &paths, bool full, const fs::p
         // PALの入力は互いに独立。等価性の検査と証明記録の公開は指定順に行う。
         while (running>=4)
             finish();
-        job.input.emplace(".tmc",".c").write(source);
-        job.log.emplace(".tmc");
-        job.child.emplace(std::vector<string>{"/bin/sh",script,job.input->path,job.module.name,
-                          std::to_string(job.module.conditions.size())},job.log->path);
-        peak = std::max(peak,++running);
+        job.start(script,source,keys);
+        if (job.child)
+            peak = std::max(peak,++running);
     }
     if (stats && !full)
         std::cerr << "pal workers=" << peak << '\n';

@@ -67,7 +67,6 @@ exit "${TEST_EXIT:-0}"
         if hit:
             pal = work/"pal"
             real = shutil.which("pal")
-            pal.chmod(0o700)
             env["REAL_PAL"]=real
             pal.write_text("""#!/bin/sh
 for arg do
@@ -75,6 +74,7 @@ for arg do
 done
 exec "$REAL_PAL" "$@"
 """)
+            pal.chmod(0o700)
             (work/"template").write_text(original)
             verify(work,original+"\n",env,engine)
             before = set((work/".tmc").glob("*.pal"))
