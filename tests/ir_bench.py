@@ -1,5 +1,6 @@
 """同じ入力の初回検査を独自エンジンとCBMCで測定する。"""
 from pathlib import Path
+import os
 import resource
 import statistics
 import subprocess
@@ -182,3 +183,36 @@ with tempfile.TemporaryDirectory() as work:
         p = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=30)
         assert p.returncode == 10 and trace in p.stdout, p
     print("Counterexample after 20 calls confirmed")
+
+# 同じ入力でプロセスの構成だけを切り替え、初回と変更なしの再検証を対で測る。
+for units, count in [(1, 1), (2, 1), (9, 1), (1, 8)]:
+    with tempfile.TemporaryDirectory() as tmp:
+        files = [Path(tmp)/f"unit{i}.c" for i in range(units)]
+        args = []
+        for i, src in enumerate(files[1:]):
+            src.write_text(f"#include <stdint.h>\nuint32_t f{i}(uint32_t x){{return x+1;}}")
+            args.extend(["--unit", src])
+        entries = [f"check{j}" for j in range(count)]
+        proto = "".join(f"unsigned f{i}(unsigned);" for i in range(units-1))
+        calls = "".join(f"x=f{i}(x);" for i in range(units-1))
+        files[0].write_text(proto+"".join(
+            f'void {name}(unsigned x){{unsigned y=x;{calls}__CPROVER_assert(x==y+{units-1}u,"sum");}}'
+            for name in entries))
+        for mode in ("external", "batch"):
+            samples = {"PASS": [], "HIT": []}
+            for _ in range(5):
+                with tempfile.TemporaryDirectory() as cwd:
+                    for verdict, times in samples.items():
+                        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                        start = time.perf_counter()
+                        p = subprocess.run([tmc, "--engine", "llvm", "--stats", *args, files[0], *entries],
+                                           env=dict(os.environ, TMC_CLANG=mode), cwd=cwd,
+                                           capture_output=True, text=True, timeout=30)
+                        wall = time.perf_counter()-start
+                        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                        assert p.returncode == 0 and p.stdout.splitlines() == [
+                            f"{verdict} {name}" for name in entries], p
+                        assert ("clang batch" in p.stderr) == (mode == "batch"), p
+                        times.append((wall, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+            print(f"units={units} entries={count} {mode} cold/warm wall,cpu ms",
+                  *(round(1000*statistics.median(xs), 2) for times in samples.values() for xs in zip(*times)))

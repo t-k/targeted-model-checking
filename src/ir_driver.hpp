@@ -3,6 +3,7 @@
 #include "ir_batch.hpp"
 #include "ir_identity.hpp"
 #include <memory>
+#include <set>
 #include <z3.h>
 
 namespace ir {
@@ -48,6 +49,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     std::vector<std::unique_ptr<Temp>> bitcode;
     string identity = inputPrefix(engine,bound);
     std::vector<std::pair<int,string>> results;
+    std::set<string> unsuccessful;
     auto record = [&](const fs::path &path) {
         auto data = read_file(path);
         // Darwinではビットコードの先頭にLLVMのラッパーヘッダが付く。
@@ -81,7 +83,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             auto text = read_file(replies[i]->path);
             if (text=="CACHED "+entries[i]+"\n" && InputProof(identity,entries[i]).known()) {
                 // 公開前にも再照合する。記録が消えた場合に未検査の入口を成功にしない。
-                results.emplace_back(2,"");
+                results.emplace_back(0,"");
                 continue;
             }
             int rc = batchCode(text,entries[i]);
@@ -91,6 +93,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                 std::cerr << "tmc: invalid result for " << entries[i] << '\n';
                 return 2;
             }
+            if (rc)
+                unsuccessful.insert(entries[i]);
             results.emplace_back(rc,std::move(report));
         }
     }
@@ -128,7 +132,10 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     for (size_t index=0; index<entries.size(); ++index) {
         const auto &entry = entries[index];
         InputProof proof(identity,entry);
-        if (proof.known()) {
+        // 同じ入口の成功が別の応答の反例や不明を隠さないようにする。
+        if (combined && results[index].first==0 && unsuccessful.count(entry))
+            continue;
+        if ((!combined || results[index].first==0) && proof.known()) {
             std::cout << "HIT " << entry << '\n';
             continue;
         }

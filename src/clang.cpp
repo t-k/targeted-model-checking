@@ -68,6 +68,8 @@ int main(int argc, char **argv) try {
         } else {
             std::ostringstream text;
             int status = ir::runEntry(check.size(), check.data(), text);
+            if (status == 2)
+                return 2;
             report << status << '\n' << text.str();
         }
         report.close();

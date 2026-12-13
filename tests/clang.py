@@ -53,6 +53,9 @@ with tempfile.TemporaryDirectory() as temp:
             single=run([bin_dir/"tmc-ir","8","1",name,*paths],cwd=work,capture_output=True)
             assert single.returncode==(0 if name=="ok" else {"pass":0,"fail":10,"unknown":124}[outcome])
             assert (work/(name+".out")).read_bytes()==str(single.returncode).encode()+b"\n"+single.stdout,row
+    later=work/"later.out"
+    invalid=run([*cmd[:-4],"undefined_entry",work/"error.out","check",later],cwd=work,capture_output=True)
+    assert invalid.returncode==2 and not later.exists(),invalid
 print("Clang bitcode and verification parity passed",len(rows))
 
 with tempfile.TemporaryDirectory() as temp:
@@ -107,3 +110,25 @@ Path(sys.argv[-1]).write_text({'bad':'0\\nPASS second\\ninvalid\\n','fake':'0\\n
               env=dict(os.environ,TMC_CLANG="batch"),capture_output=True)
         assert p.returncode==2 and not list((work/".tmc").iterdir()),p
 print("Malformed batch and interrupted publication checks passed")
+
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    shutil.copy2(bin_dir/"tmc",work/"tmc")
+    helper=work/"tmc-clang"
+    helper.write_text(f"#!{sys.executable}\n"+"""from pathlib import Path
+import sys
+Path(sys.argv[-5]).write_bytes(b'BC\\xc0\\xde')
+Path(sys.argv[-3]).write_text('0\\nPASS x\\n'+'e'*64+'\\n')
+Path(sys.argv[-1]).write_bytes(Path('response').read_bytes())
+""")
+    helper.chmod(0o700)
+    (work/"test.c").write_text("void x(void){}")
+    for response,expected in [("10\nFAIL x\nTrace for x\nassertion\n",10),
+                              ("124\nUNKNOWN x (reason)\n",124),
+                              ("124\nUNKNOWN x (\n",2),("124\nUNKNOWN x ()\n",2),
+                              ("10\nFAIL x\nTrace for x\n",2),("10\nFAIL x\nTrace for x\nreason",2)]:
+        (work/"response").write_text(response)
+        p=run([work/"tmc","--engine","llvm","test.c","x","x"],cwd=work,
+              env=dict(os.environ,TMC_CLANG="batch"),capture_output=True)
+        assert p.returncode==expected and not list((work/".tmc").iterdir()),p
+print("Conflicting duplicate and truncated replies rejected")
