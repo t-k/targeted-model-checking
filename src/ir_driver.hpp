@@ -90,7 +90,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
 
     // 各翻訳単位を一度だけコンパイルし、照合したビットコードそのものを全入口で共有する。
     std::vector<std::unique_ptr<Temp>> bitcode;
-    string identity = inputPrefix(engine,bound);
+    const auto stamp = engineStamp(engine,bound);
+    string identity = inputPrefix(stamp);
     std::vector<std::pair<int,string>> results;
     std::set<string> unsuccessful;
     auto record = [&](const fs::path &path) {
@@ -140,7 +141,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             int rc = batchCode(text,entries[i]);
             auto report = text.substr(text.find('\n')+1);
             auto copy = report;
-            if (rc==2 || (rc==0 && !acceptSlice(copy,engine,bound,entries[i],false))) {
+            if (rc==2 || (rc==0 && !acceptSlice(copy,stamp,entries[i],false))) {
                 std::cerr << "tmc: invalid result for " << entries[i] << '\n';
                 return 2;
             }
@@ -202,7 +203,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             rc = run(cmd, log.path);
             report = read_file(log.path);
         }
-        if (rc == 0 && acceptSlice(report, engine, bound, entry)) {
+        if (rc == 0 && acceptSlice(report, stamp, entry)) {
             publish(proof.file, proof.marker);
         } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
             if (!status)

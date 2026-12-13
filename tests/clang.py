@@ -224,3 +224,22 @@ void other(void){__CPROVER_assert(table[0].x==0,"zero");}
     assert p.stderr.count("clang cached")==2 and "FAIL changed" in p.stdout,p
     assert verify(["stable","other"],0,0).stdout=="HIT stable\nHIT other\n"
 print("Shared linking, reversed entries, partial cache and changed globals passed")
+
+with tempfile.TemporaryDirectory() as tmp:
+    work=Path(tmp)
+    src,unit=work/"read.c",work/"def.c"
+    src.write_text("""extern unsigned table[];
+void valid(unsigned i){__CPROVER_assert(table[i&1]==(i&1),"index");}
+void end(void){__CPROVER_assert(table[2]==2,"end");}
+void negative(void){__CPROVER_assert(table[-1]==0,"negative");}""")
+    for values,name,expected in [("0,1,2","end",0),("0,1","end",10),("0,1","valid",0),("0,1","negative",10)]:
+        unit.write_text("unsigned table[]={"+values+"};")
+        p=run([bin_dir/"tmc","--engine","independent","--unit",unit,src,name],
+              cwd=work,capture_output=True,timeout=15)
+        assert p.returncode==expected,p
+        if expected:
+            assert b"Trace for" in p.stdout,p
+        ref=run(["cbmc",src,unit,"--function",name,"--unwind","8","--unwinding-assertions"],
+                cwd=work,capture_output=True,timeout=20)
+        assert ref.returncode==expected,ref
+print("Linked incomplete arrays, changed extent and boundary cases passed")

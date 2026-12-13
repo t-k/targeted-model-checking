@@ -157,6 +157,15 @@ class Machine {
     expr address(const GEPOperator &gep) {
         auto p = eval(gep.getPointerOperand());
         auto *ty = gep.getSourceElementType();
+        // extern配列の添字計算にはリンク後も長さ0の宣言型が残る。
+        if (auto *decl = dyn_cast<ArrayType>(ty); decl && !decl->getNumElements()) {
+            auto *global = dyn_cast<GlobalVariable>(gep.getPointerOperand());
+            auto *array = global ? dyn_cast<ArrayType>(global->getValueType()) : nullptr;
+            auto *index = gep.getNumIndices() ? dyn_cast<ConstantInt>(gep.getOperand(1)) : nullptr;
+            if (array && !global->isDeclaration() && array->getNumElements() &&
+                array->getElementType()==decl->getElementType() && index && index->isZero())
+                ty = array;
+        }
         auto move = [&](const expr &amount) {
             p = s.mem.advance(p, amount, [&](auto pred, auto why) { check(pred, why); });
         };
@@ -1027,26 +1036,30 @@ bool Machine::execute() {
     return true;
 }
 
-int driver(int argc, char **argv, std::ostream &out) {
-    LLVMContext context;
-    SMDiagnostic diagnostic;
-    std::unique_ptr<Module> module;
-    for (int i = 4; i < argc; ++i) {
-        auto input = parseIRFile(argv[i], diagnostic, context);
-        if (!input) {
-            diagnostic.print("tmc-ir", errs());
-            return 2;
+int Program::driver(const string &name, std::ostream &out) {
+    if (!linked) {
+        if (stats)
+            std::cerr << "llvm link units=" << files.size() << "\n";
+        SMDiagnostic diagnostic;
+        for (const auto &path : files) {
+            auto input = parseIRFile(path,diagnostic,context);
+            if (!input) {
+                diagnostic.print("tmc-ir",errs());
+                return 2;
+            }
+            if (!linked)
+                linked = std::move(input);
+            else if (Linker::linkModules(*linked,std::move(input)))
+                return 2;
         }
-        if (!module)
-            module = std::move(input);
-        else if (Linker::linkModules(*module, std::move(input)))
+        if (!linked || verifyModule(*linked,&errs()))
             return 2;
     }
-    if (verifyModule(*module, &errs()))
-        return 2;
-    auto *entry = module->getFunction(argv[3]);
+    // internalizeとGlobalDCEが他の入口の定義を削除しないよう、複数入口だけ複製する。
+    auto module = shared ? CloneModule(*linked) : std::move(linked);
+    auto *entry = module->getFunction(name);
     if (!entry || entry->isDeclaration()) {
-        std::cerr << "entry not defined: " << argv[3] << "\n";
+        std::cerr << "entry not defined: " << name << "\n";
         return 2;
     }
     need(!module->getGlobalVariable("llvm.global_ctors") &&
@@ -1058,7 +1071,6 @@ int driver(int argc, char **argv, std::ostream &out) {
     GlobalDCEPass().run(*module, analyses);
     if (verifyModule(*module, &errs()))
         return 2;
-    bool stats = string(argv[2]) == "1";
     if (stats)
         std::cerr << "llvm functions=" << count << " retained=" << module->size() << "\n";
     // 行番号の変化は検査結果に影響しない。反例を表示する実行用IRには位置情報を残す。
@@ -1070,29 +1082,27 @@ int driver(int argc, char **argv, std::ostream &out) {
         WriteBitcodeToFile(*copy, stream);
         return digest(string_view(data.data(), data.size()));
     }();
-    if (knownSlice(sliceKey(argv[0], argv[1], argv[3], fingerprint))) {
+    if (knownSlice(sliceKey(stamp, name, fingerprint))) {
         if (stats)
             std::cerr << "llvm slice hit\n";
-        out << "HIT " << argv[3] << "\n" << fingerprint << "\n";
+        out << "HIT " << name << "\n" << fingerprint << "\n";
         return 0;
     }
-    Machine machine(module->getDataLayout(), std::stoul(argv[1]), stats, StringRef(argv[1]).ends_with("i"));
+    Machine machine(module->getDataLayout(), std::stoul(bound), stats, StringRef(bound).ends_with("i"));
     machine.run(*module, entry);
-    out << "PASS " << argv[3] << "\n" << fingerprint << "\n";
+    out << "PASS " << name << "\n" << fingerprint << "\n";
     return 0;
 }
 } // namespace ir
 
-int ir::runEntry(int argc, char **argv, std::ostream &out) {
-    if (argc < 5)
-        return 2;
+int ir::Program::runEntry(const std::string &name, std::ostream &out) {
     try {
-        return ir::driver(argc, argv, out);
+        return driver(name, out);
     } catch (const ir::Failure &e) {
-        out << "FAIL " << argv[3] << "\nTrace for " << argv[3] << "\n" << e.reason;
+        out << "FAIL " << name << "\nTrace for " << name << "\n" << e.reason;
         return 10;
     } catch (const std::domain_error &e) {
-        out << "UNKNOWN " << argv[3] << " (" << e.what() << ")\n";
+        out << "UNKNOWN " << name << " (" << e.what() << ")\n";
         return 124;
     } catch (const std::exception &e) {
         std::cerr << "tmc-ir: " << e.what() << "\n";

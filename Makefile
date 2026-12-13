@@ -77,7 +77,8 @@ core-generate: | build
 core-check: all | build
 	sh proof/extract.sh check
 	cbmc -Isrc tests/core.c --function main
-	build/tmc --engine independent -Isrc tests/core.c main
+	cbmc -Isrc tests/core.c --function check_receipt
+	build/tmc --engine independent -Isrc tests/core.c main check_receipt
 
 proof: all core-check | build
 	$(LEAN) proof/Simd.lean
@@ -111,6 +112,7 @@ bench: all build/simd
 	build/simd --bench
 	python3 tests/bench.py
 	python3 tests/ir_bench.py
+	python3 tests/reuse_bench.py
 
 TMFSTAR ?= tmfstar
 .PHONY: mutation sanitize
@@ -138,9 +140,9 @@ LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
+build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp build/ir.o
@@ -167,7 +169,7 @@ build/ir_math: tests/ir_math.cpp src/ir_math.hpp | build
 build/ir_float: tests/ir_float.cpp src/ir_float.hpp src/ir_memory.hpp src/ir_forward.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
-build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/common.hpp | build
+build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/ir_identity.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
 .PHONY: test-ir

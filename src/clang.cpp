@@ -53,8 +53,9 @@ int main(int argc, char **argv) try {
         return 2;
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
-    std::vector<char *> check{argv[0], argv[1], argv[2], nullptr};
-    auto identity = ir::inputPrefix(argv[0],argv[1]);
+    std::vector<string> files;
+    auto stamp = ir::engineStamp(argv[0],argv[1]);
+    auto identity = ir::inputPrefix(stamp);
     std::vector<const char *> base(argv+5,argv+start);
     string sdk;
     if (argv[4][0]=='+') {
@@ -94,10 +95,10 @@ int main(int argc, char **argv) try {
     // 翻訳の完了順はリンク順やキャッシュの識別子に影響させない。
     for (int i=start; i<end; i+=2) {
         identity += digest(read_file(argv[i+1]));
-        check.push_back(argv[i+1]);
+        files.emplace_back(argv[i+1]);
     }
+    ir::Program program(std::move(files),stamp,argv[1],string_view(argv[2])=="1",argc-end>2);
     for (int i=end; i<argc; i+=2) {
-        check[3] = argv[i];
         std::ofstream report(argv[i+1],std::ios::binary);
         report.exceptions(std::ios::failbit | std::ios::badbit);
         if (ir::InputProof(identity, argv[i]).known()) {
@@ -106,7 +107,7 @@ int main(int argc, char **argv) try {
             report << "CACHED " << argv[i] << '\n';
         } else {
             std::ostringstream text;
-            int status = ir::runEntry(check.size(), check.data(), text);
+            int status = program.runEntry(argv[i],text);
             if (status == 2)
                 return 2;
             report << status << '\n' << text.str();

@@ -35,6 +35,11 @@ static inline bool TmcCore_separate(uint64_t a, uint64_t n, uint64_t b, uint64_t
   return a < b ? n <= b - a : b < a ? m <= a - b : n == 0ULL || m == 0ULL;
 }
 
+static inline uint32_t TmcCore_receipt(bool pass, bool hit, bool known, bool commit)
+{
+  return pass == hit ? 0U : hit ? known ? 1U : 0U : commit ? 2U : 1U;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

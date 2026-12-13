@@ -23,3 +23,12 @@ let separate (a n b m:U.t)
   if U.lt a b then U.lte n (U.sub b a)
   else if U.lt b a then U.lte m (U.sub a b)
   else U.eq n 0UL || U.eq m 0UL
+
+// 0は拒否、1は受理、2は受理して新しい証明記録を公開する。
+let receipt (pass hit known commit:bool)
+  : Tot (r:W.t{W.v r <= 2 /\
+    (W.v r <> 0 <==> ((pass /\ ~hit) \/ (hit /\ ~pass /\ known))) /\
+    (W.v r = 2 <==> pass /\ ~hit /\ commit)}) =
+  if pass = hit then 0ul
+  else if hit then (if known then 1ul else 0ul)
+  else if commit then 2ul else 1ul

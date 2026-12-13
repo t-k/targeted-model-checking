@@ -3,9 +3,11 @@
 #include <z3.h>
 
 namespace ir {
-inline string inputPrefix(const fs::path &engine, const string &bound) {
-    return "tmc-ir-v1" + digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(bound);
+inline string engineStamp(const fs::path &engine, const string &bound) {
+    return digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(bound);
 }
+
+inline string inputPrefix(const string &stamp) { return "tmc-ir-v1" + stamp; }
 
 // 同じ翻訳単位の列でも、入口ごとに成功の記録を分ける。
 struct InputProof {
