@@ -30,3 +30,27 @@ theorem moduloBounds (lo x hi m : Nat) (a : lo ≤ x) (b : x ≤ hi)
   omega
 
 end Tmc.Returns
+
+namespace Tmc.Returns
+
+-- 各入力が抜ける反復は一つ。終了時のメモリとレジスタの組を同じ条件で選ぶ。
+def exits {S : Type} (atExit : Nat → S) (actual : Nat) : Nat → S
+  | 0 => atExit 0
+  | n+1 => if actual ≤ n then exits atExit actual n else atExit (n+1)
+
+theorem allExits {S : Type} (atExit : Nat → S) (actual n : Nat) (h : actual ≤ n) :
+    exits atExit actual n = atExit actual := by
+  induction n with
+  | zero => have : actual = 0 := by omega
+            simp [this, exits]
+  | succ n ih =>
+    rw [exits]
+    split
+    · exact ih (by omega)
+    · rw [show actual = n+1 by omega]
+
+theorem forward {S V : Type} (read : S → V) (a b : S) (p : Prop) [Decidable p] :
+    read (if p then a else b) = if p then read a else read b := by
+  split <;> rfl
+
+end Tmc.Returns

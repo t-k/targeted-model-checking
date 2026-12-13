@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[1]
 tmc = Path(os.environ.get("TMC_IR_TEST", root/"build/tmc")).resolve()
 
 
-def check(source, expected=0, reference=True):
+def check(source, expected=0, reference=True, witness=None):
     with tempfile.TemporaryDirectory() as work:
         path = Path(work)/"returns.c"
         path.write_text(source)
@@ -20,6 +20,8 @@ def check(source, expected=0, reference=True):
         assert p.returncode == expected, (source, p)
         if expected == 10:
             assert "Trace for check" in p.stdout, p
+            if witness:
+                assert witness in p.stdout,p
         if reference:
             other = subprocess.run(["cbmc", path, "--function", "check", "--unwind", "8",
                                     "--unwinding-assertions", "--slice-formula"], cwd=work,
@@ -146,8 +148,14 @@ check('void check(unsigned n){__CPROVER_assume(n<=5);unsigned i=0;'
 check('void check(unsigned n){__CPROVER_assume(n<=9);unsigned i=0;while(i<n)++i;}',10)
 check('void check(unsigned n){__CPROVER_assume(n<=4);unsigned i=0;'
       'while(i<n){if(i==2)break;++i;}__CPROVER_assert(i==(n<2?n:2),"break");}')
-stats = check('void check(unsigned n){unsigned sum=0;'+''.join(
-    f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10))+
-    '__CPROVER_assert(sum<=30,"many");}',reference=False)
+sequence = 'void check(unsigned n){unsigned sum=0;'+''.join(
+    f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10))
+stats = check(sequence+'__CPROVER_assert(sum<=30,"many");}',reference=False)
 assert "paths=1 " in stats and "exits=30 " in stats,stats
+assert int(re.search(r"forwarded=(\d+)",stats)[1])>=141,stats
+check(sequence+'__CPROVER_assert(sum<30,"last");}',10,False,"n.0 = #x000fffff")
+stats = check('#include <stdlib.h>\nvoid check(unsigned n){__CPROVER_assume(n<=1);'
+              'unsigned *p=malloc(sizeof(unsigned));__CPROVER_assume(p!=0);'
+              'for(unsigned i=0;i<n;i++){free(p);}if(n==0)free(p);}')
+assert "exits=0 " in stats,stats
 print("Loop exit scheduling and sequential loops passed")

@@ -73,8 +73,17 @@ class Memory {
             auto &no = objects[i];
             const auto &other = yes.objects[i];
             need(z3::eq(no.live, other.live) && z3::eq(no.size, other.size), "incompatible lifetimes");
-            if (!z3::eq(no.bytes, other.bytes) || !z3::eq(no.tags, other.tags))
-                no.last.reset();
+            // 両経路が同じ位置に同じ型で書いた場合は転送値にも同じ選択条件を適用する。
+            if (!z3::eq(no.bytes, other.bytes) || !z3::eq(no.tags, other.tags)) {
+                if (no.last && other.last &&
+                    canForward(z3::eq(no.last->address,other.last->address),
+                               no.last->count,other.last->count,no.last->pointer,other.last->pointer)) {
+                    if (!z3::eq(no.last->value,other.last->value))
+                        no.last->value = z3::ite(condition,other.last->value,no.last->value);
+                } else {
+                    no.last.reset();
+                }
+            }
             if (!z3::eq(no.bytes, other.bytes))
                 no.bytes = z3::ite(condition, other.bytes, no.bytes);
             if (!z3::eq(no.tags, other.tags))
