@@ -5,7 +5,7 @@ set -eu
 sdk=$(xcrun --show-sdk-path)
 resource=$(/usr/bin/clang++ -print-resource-dir)
 export LLVM_ROOT PREFIX
-for name in ir_cache ir_float ir_math atomic race cond trip array grid range batch ir_loop witness pal_parser; do
+for name in ir_cache ir_float ir_math atomic race cond trip array grid range batch ir_loop witness pal_parser pulse_cache; do
     export name
     case "$name" in
         atomic|race|cond|range|batch|witness) header=ir_$name ;;
@@ -19,7 +19,7 @@ for name in ir_cache ir_float ir_math atomic race cond trip array grid range bat
     fi
     profile=targeted
     # 逆元の更新演算とPALの固定幅型の選択も変異させる。
-    if [ "$name" = ir_loop ] || [ "$name" = pal_parser ]; then profile=full; fi
+    if [ "$name" = ir_loop ] || [ "$name" = pal_parser ] || [ "$name" = pulse_cache ]; then profile=full; fi
     tmtc analyze --mutators "$profile" --format text -j 3 \
         --build-cmd 'mkdir -p build && "$CXX" -std=c++17 -O1 -Isrc -isystem "$PREFIX/include" -isystem "$LLVM_ROOT/include" -L"$PREFIX/lib" -L"$LLVM_ROOT/lib" -Wl,-rpath,"$LLVM_ROOT/lib" "tests/$name.cpp" -lz3 -lcrypto -lLLVM-22 -o "build/${name}_mut"' \
         --test-cmd "$test_cmd" \

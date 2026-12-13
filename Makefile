@@ -43,7 +43,8 @@ build/trip: tests/trip.cpp src/trip.hpp | build
 build/budget: tests/budget.cpp src/budget.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-test: all kernel build/pal_parser build/budget build/simd test-ir build/group build/trip build/array build/grid
+test: all kernel build/pulse_cache build/pal_parser build/budget build/simd test-ir build/group build/trip build/array build/grid
+	build/pulse_cache
 	build/pal_parser
 	build/trip
 	build/array
@@ -220,6 +221,9 @@ endif
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
+build/pulse_cache: tests/pulse_cache.cpp src/pulse_cache.hpp src/common.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -o $@
 
 build/pal_parser: tests/pal_parser.cpp src/pal_parser.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -o $@
