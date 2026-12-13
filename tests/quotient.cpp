@@ -40,8 +40,12 @@ int main() {
         assert(z3::eq(ir::reduceQuotient(simple),simple));
         assert(z3::eq(ir::reduceQuotient(shared),shared));
         assert(z3::eq(ir::reduceQuotient(product),product));
-        assert(z3::eq(ir::reduceQuotient(product && simple,1),product && simple));
-        for (auto test : {simple,z3::ult(x,q),z3::uge(x,q),z3::ugt(x,q)}) {
+        auto goal=product && simple;
+        assert(z3::eq(ir::reduceQuotient(goal,9),goal));
+        assert(!z3::eq(ir::reduceQuotient(goal,10),goal));
+        auto bound=z3::expr(ctx,Z3_mk_bound(ctx,0,x.get_sort()));
+        assert(z3::eq(ir::reduceQuotient(bound),bound));
+        for (auto test : {simple,z3::ult(x,q),z3::uge(x,q),z3::ugt(x,q),z3::ult(q,x)}) {
             auto original=(product==test) && test;
             auto reduced=ir::reduceQuotient(original);
             assert(reduced.to_string().find("bvudiv")==std::string::npos);

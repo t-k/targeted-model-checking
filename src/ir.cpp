@@ -1,3 +1,4 @@
+#include "quotient.hpp"
 #include "ir_entry.hpp"
 #include "ir_loop.hpp"
 #include "ir_math.hpp"
@@ -1187,7 +1188,20 @@ bool Machine::execute(bool inArm) {
             a = resize(a, 64);
             b = resize(b, 64);
         }
-        output(integerCompare(inst->getPredicate(), a, b));
+        // bindで上位と下位の比較に分かれる前に、1回だけ使う商を処理する。
+        auto singleDivision = [](const Value *v) {
+            auto *op = dyn_cast<BinaryOperator>(v);
+            return op && op->getOpcode() == Instruction::UDiv && op->hasOneUse();
+        };
+        auto pred = inst->getPredicate();
+        if (CmpInst::isUnsigned(pred) &&
+            (singleDivision(inst->getOperand(0)) || singleDivision(inst->getOperand(1)))) {
+            if (pred == CmpInst::ICMP_UGT || pred == CmpInst::ICMP_UGE)
+                std::swap(a,b);
+            output(math::bit(ordered(a,b,CmpInst::isStrictPredicate(pred))));
+        } else {
+            output(integerCompare(pred,a,b));
+        }
     } else if (auto *inst = dyn_cast<BinaryOperator>(current)) {
         auto *wrap = dyn_cast<OverflowingBinaryOperator>(inst);
         if (pointerDifference(inst)) {

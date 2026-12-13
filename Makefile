@@ -186,7 +186,7 @@ LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/tmc build/ir.o build/ir_math: src/quotient.hpp
+build/tmc build/ir.o: src/quotient.hpp
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
 

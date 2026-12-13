@@ -186,6 +186,7 @@ class Executor : public Cursor {
     z3::expr path;
     Report &report;
     bool active, induct, int_main = false;
+    bool hasDivision = false;
     bool probe = false, firstTrial = false;
     uint64_t stores = 0;
     unsigned loopWork = 0;
@@ -237,7 +238,8 @@ class Executor : public Cursor {
             ++report.intervals;
             return;
         }
-        auto bad = simplify(path && !condition);
+        auto goal = path && !condition;
+        auto bad = simplify(hasDivision ? ir::reduceQuotient(goal) : goal);
         if (bad.is_false() || (report.loops && tautology(!bad,4))) {
             ++report.simplified;
             return;
@@ -292,13 +294,13 @@ class Executor : public Cursor {
             return op == "==" ? cmp(x == y, eq, ne) : cmp(x != y, ne, eq);
         }
         if (op == "<")
-            return cmp(ir::ordered(x,y,true), l.hi < r.lo, l.lo >= r.hi);
+            return cmp(z3::ult(x, y), l.hi < r.lo, l.lo >= r.hi);
         if (op == ">")
-            return cmp(ir::ordered(y,x,true), l.lo > r.hi, l.hi <= r.lo);
+            return cmp(z3::ugt(x, y), l.lo > r.hi, l.hi <= r.lo);
         if (op == "<=")
-            return cmp(ir::ordered(x,y,false), l.hi <= r.lo, l.lo > r.hi);
+            return cmp(z3::ule(x, y), l.hi <= r.lo, l.lo > r.hi);
         if (op == ">=")
-            return cmp(ir::ordered(y,x,false), l.lo >= r.hi, l.hi < r.lo);
+            return cmp(z3::uge(x, y), l.lo >= r.hi, l.hi < r.lo);
         require(a.uns || b.uns);
         auto bounds = arithmetic(op, l, r);
         if (op == "+")
@@ -314,6 +316,7 @@ class Executor : public Cursor {
         if (op == "^")
             return {x ^ y};
         if (op == "/" || op == "%") {
+            if (op == "/") hasDivision = true;
             verify(y != bv(0), "division by zero", r.lo > 0);
             return {op == "/" ? z3::udiv(x, y) : z3::urem(x, y), bounds};
         }

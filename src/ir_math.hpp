@@ -1,5 +1,4 @@
 #pragma once
-#include "quotient.hpp"
 #include "ir_intervals.hpp"
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/Instruction.h>
@@ -64,13 +63,13 @@ inline z3::expr compare(unsigned predicate, const z3::expr &a, const z3::expr &b
     case P::ICMP_NE:
         return math::bit(a != b);
     case P::ICMP_UGT:
-        return math::bit(ordered(b,a,true));
+        return math::bit(z3::ugt(a, b));
     case P::ICMP_UGE:
-        return math::bit(ordered(b,a,false));
+        return math::bit(z3::uge(a, b));
     case P::ICMP_ULT:
-        return math::bit(ordered(a,b,true));
+        return math::bit(z3::ult(a, b));
     case P::ICMP_ULE:
-        return math::bit(ordered(a,b,false));
+        return math::bit(z3::ule(a, b));
     case P::ICMP_SGT:
         return math::bit(z3::sgt(a, b));
     case P::ICMP_SGE:
