@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import tempfile
 import time
@@ -35,6 +36,43 @@ def sequence(count, limit):
                    "case 2:s+=2;break;default:s+=3;}" for i in range(count))
     return 'void check(unsigned x){unsigned s=0;'+body+f'__CPROVER_assert(s<={limit},"sum");}}'
 
+
+def cpu():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def scale():
+    for limit in (48,47):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"switch.c"
+            path.write_text(sequence(16,limit))
+            commands = {
+                "tmc":[tmc,"--engine","llvm","--stats","--timeout-ms","15000",path,"check"],
+                "cbmc":["cbmc",path,"--function","check","--unwind","8","--unwinding-assertions",
+                        "--slice-formula","--trace"],
+            }
+            runs = {name:[] for name in commands}
+            for i in range(5):
+                for name in (list(commands) if i%2==0 else list(reversed(commands))):
+                    with tempfile.TemporaryDirectory() as work:
+                        start,used = time.perf_counter(),cpu()
+                        p = subprocess.run(commands[name],cwd=work,capture_output=True,text=True,timeout=20)
+                        runs[name].append((1000*(time.perf_counter()-start),1000*(cpu()-used)))
+                        assert p.returncode==(0 if limit==48 else 10),p
+                        if name=="tmc":
+                            assert "paths=1 joins=48 " in p.stderr,p
+                            assert ("PASS check" if limit==48 else "#xffffffff") in p.stdout,p
+                        else:
+                            assert ("VERIFICATION SUCCESSFUL" if limit==48 else "4294967295u") in p.stdout,p
+            for name,values in runs.items():
+                wall,used = map(statistics.median,zip(*values))
+                print(f"{limit} {name} wall={wall:.2f}ms cpu={used:.2f}ms",flush=True)
+
+
+if sys.argv[1:]==["--scale"]:
+    scale()
+    sys.exit(0)
 
 if len(sys.argv)==2:
     before = Path(sys.argv[1]).resolve()
@@ -109,3 +147,9 @@ for bound,result in ((2,0),(3,10)):
     if result==0:
         assert stats["paths"]==1 and stats["joins"]>=1,stats
 print("Short circuit and guarded array reads passed")
+
+stats,_,_ = check('void check(unsigned x){unsigned y=0;switch(x){case 1:y=1;break;'
+                  'case 2:case 3:y=2;break;default:y=4;}'
+                  '__CPROVER_assert(y==(x==1?1:x-2u<=1u?2:4),"shared later");}')
+assert stats["joins"]>=2,stats
+print("Shared noninitial destination passed")
