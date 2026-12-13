@@ -703,10 +703,16 @@ class Machine {
                 s = before;
             auto incoming = (before.guard && when).simplify();
             s.guard = incoming;
-            enter(start,from);
             try {
+                enter(start,from);
                 while (frame().pc->getParent()!=end)
                     need(execute(true),"unexpected return during arm");
+            } catch (const std::domain_error &) {
+                // 未対応命令に到達し得る場合や、到達不能を証明できない場合は検査を中止する。
+                if (possible(incoming))
+                    throw;
+                filtered = true;
+                continue;
             } catch (const Infeasible &) {
                 filtered = true;
                 continue;

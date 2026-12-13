@@ -107,3 +107,12 @@ for bad in (False,True):
     stats,_=run(signed,10 if bad else 0,engine="independent")
     assert stats["paths"]==1 and stats["joins"]==6,stats
 print("Local guards and 24 conditional checks passed")
+
+# 未対応命令が到達不能なときだけ枝を除外する。兄弟の枝と合流後の表明は検査する。
+cast='if(x){__CPROVER_assert(1,"dead");g=(unsigned long)&x;}'
+head='unsigned long g; void check(unsigned x){'
+for condition,status in (("!x",10),("x",124)):
+    run(head+f'__CPROVER_assume({condition});'+cast+'__CPROVER_assert(0,"live");}',status,reference=status!=124)
+run(head+'__CPROVER_assume(!x);'+cast+'__CPROVER_assert(!x,"live");}',0)
+run(head+'__CPROVER_assume(!x);'+cast+'else{__CPROVER_assert(0,"sibling");}}',10)
+print("Infeasible arm with unsupported cast passed")
