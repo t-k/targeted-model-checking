@@ -221,4 +221,30 @@ void check(void) {
     pthread_join(t1, 0); pthread_join(t2, 0);
 }""", 0)
 
+# Two distinct subobjects of the same object cast to uintptr_t return UNKNOWN (ambiguous subobject bounds).
+check("""
+#include <stdint.h>
+void check(void) {
+    struct { char pad; char a[4]; char b[4]; } s = {0, {1, 2, 3, 4}, {5, 6, 7, 8}};
+    uintptr_t ua = (uintptr_t)s.a;
+    uintptr_t ub = (uintptr_t)s.b;
+    *(char *)(ua + 4) = 9;
+    (void)ub;
+}""", 124, "ambiguous subobject address cast")
+
+# 3-thread C11 release sequence: release store -> relaxed RMW -> acquire load synchronizes data.
+check("""
+#include <pthread.h>
+#include <stdatomic.h>
+int data = 0;
+atomic_int x = 0;
+void *t1(void *p) { (void)p; data = 123; atomic_store_explicit(&x, 1, memory_order_release); return 0; }
+void *t2(void *p) { (void)p; if (atomic_load_explicit(&x, memory_order_relaxed) == 1) atomic_fetch_add_explicit(&x, 1, memory_order_relaxed); return 0; }
+void *t3(void *p) { (void)p; if (atomic_load_explicit(&x, memory_order_acquire) == 2) __CPROVER_assert(data == 123, "relseq"); return 0; }
+void check(void) {
+    pthread_t a, b, c;
+    pthread_create(&a, 0, t1, 0); pthread_create(&b, 0, t2, 0); pthread_create(&c, 0, t3, 0);
+    pthread_join(a, 0); pthread_join(b, 0); pthread_join(c, 0);
+}""", 0)
+
 print("Weak atomics and uintptr_t pointer-int checks passed")

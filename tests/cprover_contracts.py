@@ -219,4 +219,25 @@ void check(void) {
     A(ok);
 }""", 10, "assertion")
 
+# Unsigned quantifier bounds above LLONG_MAX must not be treated as negative.
+check("""
+void check(void) {
+    int ok = __CPROVER_forall { unsigned long long i;
+        (9223372036854775808ULL <= i && i < 9223372036854775809ULL) ==> (i == 0ULL) };
+    A(ok);
+}""", 10, "assertion")
+
+# __CPROVER_object_whole(&s.b) permits writing to the entire enclosing struct including s.a.
+check("""
+void check(unsigned n) {
+    struct { unsigned a; unsigned b; } s = {0, 0};
+    unsigned i = 0;
+    while (i < n)
+      __CPROVER_assigns(i, __CPROVER_object_whole(&s.b))
+      __CPROVER_loop_invariant(i <= n && s.a == i)
+      __CPROVER_decreases(n - i)
+    { s.a++; s.b++; i++; }
+    A(s.a == n);
+}""", 0)
+
 print("CBMC contracts, havoc, and quantifier checks passed")

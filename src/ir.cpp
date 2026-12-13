@@ -1397,6 +1397,10 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
     } else if (name == "__tmc_assigns_allow") {
         need(!s.assignsScopes.empty() && a.size() == 2 && width(a[0]) == 128 && width(a[1]) <= 64, "assigns allow");
         s.assignsScopes.back().allowed.emplace_back(a[0], resize(a[1], 64));
+    } else if (name == "__tmc_assigns_allow_whole") {
+        need(!s.assignsScopes.empty() && a.size() == 1 && width(a[0]) == 128, "assigns allow whole");
+        auto base = z3::concat(a[0].extract(127, 32), bv(0, 32)).simplify();
+        s.assignsScopes.back().allowed.emplace_back(base, s.mem.objectSize(a[0]));
     } else if (name == "__tmc_assigns_end") {
         need(!s.assignsScopes.empty(), "assigns end");
         s.assignsScopes.pop_back();
@@ -1691,34 +1695,40 @@ bool Machine::execute(bool inArm) {
         auto &wkr = s.threads.workers[s.threads.active];
         bool rel = isReleaseOrder(succOrd) || wkr.releaseFence.has_value();
         Clock relClk = isReleaseOrder(succOrd) ? wkr.clock : (wkr.releaseFence ? *wkr.releaseFence : wkr.clock);
-        if (acqSucc)
-            acquireAt(p,n);
-        else if (s.threads.workers.size() > 1) {
-            uint64_t addr;
-            if (resize(p, 64).simplify().is_numeral_u64(addr) &&
-                s.threads.races.released.count({addr, addr + n})) {
+        auto recordPending = [&](uint64_t addr) {
+            if (s.threads.workers.size() > 1 && s.threads.races.released.count({addr, addr + n})) {
                 const auto &rc = s.threads.races.released.at({addr, addr + n});
-                if (!wkr.pendingAcquire) wkr.pendingAcquire = rc;
-                else wkr.pendingAcquire->acquire(rc);
+                auto &cw = s.threads.workers[s.threads.active];
+                if (!cw.pendingAcquire) cw.pendingAcquire = rc;
+                else cw.pendingAcquire->acquire(rc);
             }
+        };
+        // Propagate C11 release sequence through a relaxed RMW/CAS-success write.
+        uint64_t cAddr = 0;
+        bool hasCAddr = s.threads.workers.size() > 1 && resize(p, 64).simplify().is_numeral_u64(cAddr);
+        if (!rel && hasCAddr && s.threads.races.released.count({cAddr, cAddr + n})) {
+            rel = true;
+            relClk = s.threads.races.released.at({cAddr, cAddr + n});
         }
         auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); },&forwarded);
         auto recordMo = [&](const expr &written) {
-            uint64_t addr;
-            if (s.threads.workers.size() > 1 && resize(p, 64).simplify().is_numeral_u64(addr)) {
-                auto &hist = s.threads.moHistory[{addr, n}];
+            if (hasCAddr) {
+                auto &hist = s.threads.moHistory[{cAddr, n}];
                 if (hist.empty())
                     hist.push_back({old, pointer, pointer ? 128u : bits(ty), 0u, 0u, false, Clock{}});
                 need(hist.size() <= 64, "atomic modification-order budget");
                 {
                     auto &cw = s.threads.workers[s.threads.active];
-                    Clock rc = isReleaseOrder(succOrd) ? cw.clock : (cw.releaseFence ? *cw.releaseFence : cw.clock);
+                    Clock rc = isReleaseOrder(succOrd) ? cw.clock
+                             : (cw.releaseFence ? *cw.releaseFence : relClk);
                     hist.push_back({written, pointer, pointer ? 128u : bits(ty),
                                     s.threads.active, cw.clock.stamps[s.threads.active], rel, rc});
                 }
             }
         };
         if (rmw) {
+            if (acqSucc) acquireAt(p, n);
+            else if (hasCAddr) recordPending(cAddr);
             auto updated = update(rmw->getOperation(),old,value);
             access(p,n,true,true,true,acqSucc,rel,rel ? &relClk : nullptr);
             s.mem.write(p,updated,pointer);
@@ -1731,13 +1741,15 @@ bool Machine::execute(bool inArm) {
                 s.mem.write(p,z3::ite(success,arg(2),old),pointer);
                 output(z3::concat(bit(success),old));
             } else {
-                // A failed compare-exchange performs only a read; only the succeeding path publishes a write.
+                // A failed compare-exchange performs only a read; apply acquire/release per branch.
                 auto accept = (s.guard && success).simplify();
                 auto reject = (s.guard && !success).simplify();
                 bool canWrite = possible(accept);
                 if (possible(reject)) {
                     auto before = s;
                     s.guard = reject;
+                    if (acqFail) acquireAt(p, n);
+                    else if (hasCAddr) recordPending(cAddr);
                     access(p,n,true,false,true,acqFail,false);
                     output(z3::concat(bv(0,1),old));
                     if (!canWrite)
@@ -1748,6 +1760,8 @@ bool Machine::execute(bool inArm) {
                     s = std::move(before);
                 }
                 s.guard = accept;
+                if (acqSucc) acquireAt(p, n);
+                else if (hasCAddr) recordPending(cAddr);
                 access(p,n,true,true,true,acqSucc,rel,rel ? &relClk : nullptr);
                 s.mem.write(p,arg(2),pointer);
                 recordMo(arg(2));
@@ -2373,7 +2387,7 @@ int Program::driver(const string &name, std::ostream &out) {
                               "__CPROVER_LIVE_OBJECT","__CPROVER_live_object",
                               "__CPROVER_havoc_object","__CPROVER_havoc_slice",
                               "__CPROVER_is_fresh","__CPROVER_precondition",
-                              "__tmc_assigns_begin","__tmc_assigns_allow","__tmc_assigns_end",
+                              "__tmc_assigns_begin","__tmc_assigns_allow","__tmc_assigns_allow_whole","__tmc_assigns_end",
                               "__tmc.row","\01__tmc.row"}) {
                 auto *symbol = input->getNamedValue(name);
                 if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {

@@ -374,12 +374,14 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
                           q.type.find("uint") != std::string::npos;
         std::string wideTy = isUnsigned ? "unsigned long long" : "long long";
         // Iterate in a wider integer type so out-of-range bounds cannot truncate and create false matches.
-        // For unsigned types, clamp negative signed lower bounds to 0 and treat negative upper bounds as empty.
+        // Preserve the signedness of lo/hi via __typeof__ so ULLONG_MAX is never misread as negative.
         std::string loInit = isUnsigned
-            ? "((long long)(" + lo + ") < 0 ? 0ULL : (unsigned long long)(" + lo + "))"
+            ? "(((__typeof__(" + lo + "))-1 > (__typeof__(" + lo + "))0) ? (unsigned long long)(" + lo +
+              ") : ((" + lo + ") < 0 ? 0ULL : (unsigned long long)(" + lo + ")))"
             : "(long long)(" + lo + ")";
         std::string hiCond = isUnsigned
-            ? "((long long)(" + hi + ") >= 0 && " + idxVar + " " + cmpOp + " (unsigned long long)(" + hi + "))"
+            ? "((((__typeof__(" + hi + "))-1 > (__typeof__(" + hi + "))0) || (" + hi + ") >= 0) && " +
+              idxVar + " " + cmpOp + " (unsigned long long)(" + hi + "))"
             : "(" + idxVar + " " + cmpOp + " (long long)(" + hi + "))";
         std::string bindCheck = q.type + " " + q.var + " = (" + q.type + ")" + idxVar + "; " +
                                 "if ((" + wideTy + ")" + q.var + " != " + idxVar + ") continue; ";
@@ -551,10 +553,9 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
                                         }
                                     } else if (target.rfind("__CPROVER_object_whole(", 0) == 0 && target.back() == ')') {
                                         auto ptr = trim(target.substr(23, target.size() - 24));
-                                        capStmts += "void *" + pVar + " = (void *)((char *)(" + ptr + ") - __CPROVER_POINTER_OFFSET(" + ptr + ")); "
-                                                    "unsigned long " + nVar + " = __CPROVER_OBJECT_SIZE(" + pVar + "); ";
+                                        capStmts += "void *" + pVar + " = (void *)(" + ptr + "); ";
                                         havocStmts += "__CPROVER_havoc_object(" + pVar + "); ";
-                                        allowStmts += "__tmc_assigns_allow(" + pVar + ", " + nVar + "); ";
+                                        allowStmts += "__tmc_assigns_allow_whole(" + pVar + "); ";
                                     } else {
                                         capStmts += "void *" + pVar + " = (void *)&(" + target + "); "
                                                     "unsigned long " + nVar + " = sizeof(" + target + "); ";
@@ -610,10 +611,11 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
             "  }\n"
             "  unsigned char __tmc_eq_diff = 0;\n"
             "  for (unsigned long i = 0; i + 1 < nmemb; ++i) {\n"
-            "    unsigned char d = 0;\n"
-            "    for (unsigned long k = 0; k < size; ++k) d |= (unsigned char)(b[i * size + k] ^ b[(i + 1) * size + k]);\n"
-            "    int eq = (compar(b + i * size, b + (i + 1) * size) == 0);\n"
-            "    if (d && eq) __tmc_eq_diff = 1;\n"
+            "    if (compar(b + i * size, b + (i + 1) * size) == 0) {\n"
+            "      unsigned char d = 0;\n"
+            "      for (unsigned long k = 0; k < size; ++k) d |= (unsigned char)(b[i * size + k] ^ b[(i + 1) * size + k]);\n"
+            "      if (d) __tmc_eq_diff = 1;\n"
+            "    }\n"
             "  }\n"
             "  if (__tmc_eq_diff) {\n"
             "    for (unsigned long rs = 0; rs < nmemb; ) {\n"
@@ -681,39 +683,7 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
         changed = true;
     }
 
-    // Preserve per-translation-unit quoted #include "..." resolution when compiling from .tmc/.
-    if (changed && !sourceDir.empty()) {
-        std::string resolved;
-        size_t pos = 0;
-        while (pos < out.size()) {
-            size_t nl = out.find('\n', pos);
-            size_t end = nl == std::string::npos ? out.size() : nl + 1;
-            std::string line = out.substr(pos, end - pos);
-            size_t p = 0;
-            while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
-            if (p < line.size() && line[p] == '#') {
-                size_t q = p + 1;
-                while (q < line.size() && (line[q] == ' ' || line[q] == '\t')) ++q;
-                if (line.compare(q, 7, "include") == 0) {
-                    size_t r = q + 7;
-                    while (r < line.size() && (line[r] == ' ' || line[r] == '\t')) ++r;
-                    if (r < line.size() && line[r] == '"') {
-                        size_t closeQ = line.find('"', r + 1);
-                        if (closeQ != std::string::npos) {
-                            std::string inc = line.substr(r + 1, closeQ - r - 1);
-                            auto cand = std::filesystem::path(sourceDir) / inc;
-                            if (!inc.empty() && inc[0] != '/' && std::filesystem::exists(cand))
-                                line = line.substr(0, r + 1) + cand.string() + line.substr(closeQ);
-                        }
-                    }
-                }
-            }
-            resolved += line;
-            pos = end;
-        }
-        out = std::move(resolved);
-    }
-
+    (void)sourceDir;
     return {out, changed};
 }
 

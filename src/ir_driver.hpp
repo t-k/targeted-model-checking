@@ -77,6 +77,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                "void __CPROVER_precondition(_Bool, const char *);\n"
                "void __tmc_assigns_begin(void);\n"
                "void __tmc_assigns_allow(const void *, unsigned long);\n"
+               "void __tmc_assigns_allow_whole(const void *);\n"
                "void __tmc_assigns_end(void);\n"
                "int __CPROVER_nondet_int(void);\n"
                "unsigned int __CPROVER_nondet_uint(void);\n"
@@ -87,28 +88,35 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
 
     std::vector<std::unique_ptr<Temp>> rewrittenTemps;
     std::vector<fs::path> effectiveSources;
+    std::vector<string> perFileQuoteDir;
+    bool anyRewritten = false;
     effectiveSources.reserve(sources.size());
+    perFileQuoteDir.reserve(sources.size());
     for (const auto &srcPath : sources) {
         if (!fs::exists(srcPath)) {
             effectiveSources.push_back(srcPath);
+            perFileQuoteDir.push_back("");
             continue;
         }
         auto text = read_file(srcPath);
         auto absDir = fs::absolute(srcPath).parent_path();
         auto [rewritten, changed] = rewriteCproverContracts(text, absDir.string());
         if (changed) {
+            anyRewritten = true;
             auto t = std::make_unique<Temp>(".tmc", ".c");
             t->write("#line 1 \"" + fs::absolute(srcPath).string() + "\"\n" + rewritten);
             effectiveSources.push_back(t->path);
+            perFileQuoteDir.push_back(absDir.string());
             rewrittenTemps.push_back(std::move(t));
         } else {
             effectiveSources.push_back(srcPath);
+            perFileQuoteDir.push_back("");
         }
     }
 
     auto clang = fs::path(LLVM_ROOT) / "bin/clang";
     auto mode = getenv("TMC_CLANG");
-    bool combined = allowBatch && fs::exists(bin/"tmc-clang") &&
+    bool combined = allowBatch && !(anyRewritten && sources.size() > 1) && fs::exists(bin/"tmc-clang") &&
                     (!mode || string_view(mode) != "external") && !getenv("CCC_OVERRIDE_OPTIONS");
     auto engine = bin / (combined ? "tmc-clang" : "tmc-ir");
     // Run the O1 frontend to emit lifetime markers while disabling LLVM optimization passes.
@@ -129,6 +137,10 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     options.insert(options.end(), {"-isysroot", sdk});
 #endif
     auto baseOptions=options;
+    if (combined && anyRewritten && !perFileQuoteDir.empty() && !perFileQuoteDir[0].empty()) {
+        options.push_back("-iquote");
+        options.push_back(perFileQuoteDir[0]);
+    }
     options.insert(options.end(), flags.begin(), flags.end());
 
     // Compile each translation unit once and share the verified bitcode across all entry points.
@@ -211,6 +223,10 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         for (size_t i = start; i < effectiveSources.size() && i < start + batch; ++i) {
             bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
             auto cmd = options;
+            if (!perFileQuoteDir[i].empty()) {
+                cmd.push_back("-iquote");
+                cmd.push_back(perFileQuoteDir[i]);
+            }
             cmd.insert(cmd.end(), {"-o", bitcode.back()->path, "-x", "c", fs::absolute(effectiveSources[i])});
             jobs.push_back(std::make_unique<Child>(cmd, "/dev/null"));
         }

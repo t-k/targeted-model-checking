@@ -234,15 +234,24 @@ class Memory {
                 o.intBase = (c.bv_val(uint64_t(i + 1) << 36, 64) | aligned31).simplify();
             }
             uint64_t objSz = 0;
+            bool concreteSize = o.size.simplify().is_numeral_u64(objSz);
             if (!hasSub) {
+                if (z3::eq(p.extract(95, 64).simplify(), c.bv_val(0, 32)) &&
+                    z3::eq(p.extract(127, 96).simplify(), resize(o.size, 32).simplify()))
+                    o.castWholeObject = true;
+                else
+                    limitFn(!match, "symbolic subobject address cast");
+            } else if (!concreteSize) {
                 limitFn(!match, "symbolic subobject address cast");
-            } else if (o.size.simplify().is_numeral_u64(objSz) && (loVal > 0 || hiVal < objSz)) {
+            } else if (loVal > 0 || hiVal < objSz) {
                 auto sb = std::make_pair(uint32_t(loVal), uint32_t(hiVal));
                 if (std::find(o.castSubBounds.begin(), o.castSubBounds.end(), sb) == o.castSubBounds.end())
                     o.castSubBounds.push_back(sb);
             } else {
                 o.castWholeObject = true;
             }
+            if (o.castSubBounds.size() > 1 || (o.castWholeObject && !o.castSubBounds.empty()))
+                limitFn(!match, "ambiguous subobject address cast");
             matched = matched || match;
             res = z3::ite(match, (*o.intBase + off).simplify(), res);
         });
