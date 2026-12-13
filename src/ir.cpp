@@ -53,6 +53,8 @@ class Machine {
     std::map<const GlobalVariable *, expr> globals;
     std::map<const Function *, std::unique_ptr<LoopInfo>> loops;
     std::map<string, expr> inputs;
+    std::vector<Function *> targets;
+    std::map<const Function *, expr> code;
     const Instruction *current = nullptr;
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats;
@@ -153,6 +155,10 @@ class Machine {
         }
         if (isa<ConstantPointerNull>(v))
             return bv(0, 128);
+        if (auto *f = dyn_cast<Function>(v)) {
+            need(code.count(f), "unknown function address");
+            return code.at(f);
+        }
         if (auto *g = dyn_cast<GlobalVariable>(v)) {
             need(globals.count(g), "unresolved global");
             return globals.at(g);
@@ -300,27 +306,54 @@ class Machine {
         ++joins;
         return true;
     }
+    // 分岐と間接呼び出しで共通の探索順・経路上限を使う。
+    template<class Transition>
+    void forkPath(std::optional<State> &first, const expr &condition, Transition transition) {
+        auto guard = (s.guard && condition).simplify();
+        if (!possible(guard))
+            return;
+        State before = s;
+        s.guard = guard;
+        transition();
+        if (!first)
+            first.emplace(std::move(s));
+        else {
+            need(pending.size() < 2048, "path budget");
+            pending.push_back(std::move(s));
+        }
+        s = std::move(before);
+    }
+    void resume(std::optional<State> &first) {
+        if (!first)
+            throw Infeasible{};
+        s = std::move(*first);
+    }
     void choose(const std::vector<std::pair<expr, const BasicBlock *>> &edges) {
         auto *from = current->getParent();
         std::optional<State> first;
         for (auto &[condition, target] : edges) {
-            auto guard = (s.guard && condition).simplify();
-            if (!possible(guard))
-                continue;
-            State before = s;
-            s.guard = guard;
-            enter(target, from);
-            if (!first)
-                first.emplace(std::move(s));
-            else {
-                need(pending.size() < 2048, "path budget");
-                pending.push_back(std::move(s));
-            }
-            s = std::move(before);
+            auto *dest = target;
+            forkPath(first, condition, [&] { enter(dest, from); });
         }
-        if (!first)
-            throw Infeasible{};
-        s = std::move(*first);
+        resume(first);
+    }
+    void dispatch(const CallInst &call, const std::vector<expr> &args) {
+        auto p = eval(call.getCalledOperand());
+        check(p != 0, "null function pointer");
+        auto covered = ctx.bool_val(false);
+        std::optional<State> first;
+        for (auto *f : targets) {
+            auto match = p == code.at(f);
+            forkPath(first, match, [&] {
+                need(f->getFunctionType() == call.getFunctionType() &&
+                         f->getCallingConv() == call.getCallingConv() && !f->isDeclaration(),
+                     "incompatible or external callback");
+                covered = covered || match;
+                push(f, &call, args);
+            });
+        }
+        limit(covered, "unresolved function pointer");
+        resume(first);
     }
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
     bool execute();
@@ -329,6 +362,12 @@ class Machine {
     Machine(const DataLayout &dl, unsigned b, bool verbose) : layout(dl), bound(b), stats(verbose) {}
     void run(Module &m, Function *entry) {
         need(layout.isLittleEndian() && layout.getPointerSizeInBits() == 64, "target layout");
+        // データ領域の番号と重複しない上位ビットを関数に割り当てる。
+        for (auto &f : m)
+            if (f.hasAddressTaken()) {
+                targets.push_back(&f);
+                code.emplace(&f, bv((uint64_t(1) << 63) | targets.size(), 128));
+            }
         loadGlobals(m);
         std::vector<expr> arguments;
         for (auto &a : entry->args()) {
@@ -519,11 +558,13 @@ bool Machine::execute() {
         output(inst->getIndices()[0] == 0 ? packed.extract(w - 1, 0) : packed.extract(w, w));
     } else if (auto *inst = dyn_cast<CallInst>(current)) {
         auto *f = inst->getCalledFunction();
-        need(f && !inst->hasOperandBundles(), "indirect call or operand bundle");
+        need(!inst->hasOperandBundles(), "operand bundle");
         std::vector<expr> arguments;
         for (auto &a : inst->args())
             arguments.push_back(eval(a));
-        if (f->isDeclaration())
+        if (!f)
+            dispatch(*inst, arguments);
+        else if (f->isDeclaration())
             external(*inst, *f, arguments);
         else
             push(f, inst, arguments);

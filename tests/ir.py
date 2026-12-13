@@ -5,7 +5,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 
 root = Path(__file__).resolve().parents[1]
-tmc = root / "build/tmc"
+tmc = Path(os.environ.get("TMC_IR_TEST", root / "build/tmc")).resolve()
 
 
 def check(source, code=0, name="check", bound=8, reference=True, extra=()):
@@ -130,3 +130,23 @@ with TemporaryDirectory() as tmp:
            root/"src/reuse.c",root/"tests/kernel.c"],cwd=tmp,env=env,text=True,capture_output=True)
     assert r.returncode==0 and not (work/"cbmc-invoked").exists(),r
 print("Standalone CLI and TMC's own C kernel passed")
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    case = work/"dispatch.c"
+    functions = """typedef unsigned (*Op)(unsigned);
+    unsigned inc(unsigned x){return x+1u;}
+    unsigned dec(unsigned x){return x-1u;}
+    unsigned apply(Op f,unsigned x){return f(x);}
+    """
+    for declaration, selection in [("", "Op f=n?inc:dec;"),
+                                   ("Op ops[2]={dec,inc};", "Op f=ops[n!=0];")]:
+        source = functions+declaration
+        check(source+body(selection+'__CPROVER_assert(apply(f,n)==(n?n+1u:n-1u),"choice");'))
+        for result in ["n+1u","n-1u"]:
+            check(source+body(selection+f'__CPROVER_assert(apply(f,n)=={result},"wrong");'),10)
+    check(functions+body("Op f=n?inc:0; apply(f,n);"),10)
+    check(functions+body("Op f=n?inc:0; if(f)apply(f,n);"))
+    check(functions+"extern unsigned missing(unsigned);"+body("apply(missing,n);"),124,reference=False)
+    check(functions+"int wrong(void){return 0;}"+body("apply((Op)wrong,n);"),124,reference=False)
+print("Guarded callback dispatch passed")

@@ -48,6 +48,7 @@ LEAN ?= $(HOME)/.elan/bin/lean +leanprover/lean4:v4.36.0
 proof: all | build
 	$(LEAN) proof/Simd.lean
 	$(LEAN) proof/Induction.lean
+	$(LEAN) proof/Memory.lean
 	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
 	tla2tools -metadir build/states proof/Cache.tla
@@ -100,3 +101,13 @@ test-ir: all build/ir_math
 	build/ir_math build/math.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" PREFIX="$(PREFIX)" python3 tests/ir_driver.py build/driver.tsv
 	python3 tests/ir.py
+
+.PHONY: sanitize-ir
+sanitize: sanitize-ir
+sanitize-ir: build/tmc
+	mkdir -p build/san-ir
+	pict tests/ir.pict /e:tests/ir.seed.tsv >build/ir.tsv
+	pict-check tests/ir.pict tests/ir.seed.tsv build/ir.tsv
+	cp build/tmc build/san-ir/
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

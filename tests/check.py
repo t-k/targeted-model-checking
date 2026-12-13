@@ -20,6 +20,7 @@ def check(bound="8", code=0):
     run("cbmc", *args, code=code)
     direct=run(tmc, "--unwind", bound, "case.c", "check", code=code)
     legacy=run(tmc, "--engine", "cbmc", "--unwind", bound, "case.c", "check", code=code)
+    assert ("HIT check" in direct) == ("HIT check" in legacy), (direct,legacy)
     return direct+legacy
 
 
