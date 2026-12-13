@@ -65,6 +65,27 @@ with tempfile.TemporaryDirectory() as temp:
     later=work/"later.out"
     invalid=run([*cmd[:-4],"undefined_entry",work/"error.out","check",later],cwd=work,capture_output=True)
     assert invalid.returncode==2 and not later.exists(),invalid
+    # 要約は別の名前で再作成しても同じビットコードになる。呼び出し側だけのマクロは渡さない。
+    caller = work/"caller.c"
+    caller.write_text("unsigned divide(unsigned);void test(void){(void)divide(ARG);}")
+    previous = None
+    for index,(mode,divisor) in enumerate((("serial",1),("batch",1),("batch",0))):
+        module = work/f"summary-{index}.c"
+        module.write_text("unsigned divide(unsigned d){return 5u/d;}")
+        options = [*base,"-Dd=0",f"-DARG={divisor}"]
+        summary_bc = work/"summary.bc"
+        reply = work/"answer"
+        command = [bin_dir/"tmc-clang","8","1",f"pal:{len(base)}:{len(options)}","2",*options,
+                   caller,work/"caller.bc",module,summary_bc,"test",reply]
+        result = run(command,cwd=work,env=dict(os.environ,TMC_CLANG=mode),capture_output=True)
+        assert result.returncode==0,result
+        if previous is not None:
+            assert summary_bc.read_bytes()==previous
+        previous = summary_bc.read_bytes()
+        assert reply.read_text().startswith("0\nPASS test" if divisor else "10\nFAIL test"),reply.read_text()
+    module.write_text("unsigned divide(unsigned d){return d;}")
+    run(command,cwd=work,capture_output=True,check=True)
+    assert reply.read_text().startswith("0\nPASS test") and summary_bc.read_bytes()!=previous
 print("Clang bitcode and verification parity passed",len(rows))
 
 with tempfile.TemporaryDirectory() as temp:
