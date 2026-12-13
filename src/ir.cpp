@@ -43,6 +43,7 @@ struct State {
     Memory mem;
     std::vector<Frame> frames;
     expr guard;
+    std::vector<std::pair<expr,expr>> fixed;
     explicit State(z3::context &ctx) : guard(ctx.bool_val(true)) {}
 };
 
@@ -65,6 +66,12 @@ class Machine {
     const Instruction *current = nullptr;
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats;
+    unsigned fixedCount = 0, roundTrips = 0;
+    struct ExactConversion {
+        expr encoded, original;
+        bool isSigned;
+    };
+    std::map<unsigned, ExactConversion> conversions;
     Frame &frame() { return s.frames.back(); }
     expr bv(uint64_t n, unsigned bits = 64) { return ctx.bv_val(n, bits); }
     unsigned bits(Type *t) {
@@ -229,7 +236,33 @@ class Machine {
             s.mem.object(p).readonly = g->isConstant();
         }
     }
-    void bind(const Value *v, const expr &e) { frame().values.insert_or_assign(v, e.simplify()); }
+    void bind(const Value *v, const expr &e) {
+        auto value = e.simplify();
+        if (!s.fixed.empty() && !value.is_numeral()) {
+            z3::expr_vector from(ctx), to(ctx);
+            for (auto &[x, constant] : s.fixed) {
+                from.push_back(x);
+                to.push_back(constant);
+            }
+            value = value.substitute(from, to).simplify();
+        }
+        frame().values.insert_or_assign(v, value);
+    }
+    void propagate(const Value *condition) {
+        auto *cmp = dyn_cast<FCmpInst>(condition);
+        if (!cmp || cmp->getPredicate() != CmpInst::FCMP_OEQ)
+            return;
+        auto x = eval(cmp->getOperand(0)), value = eval(cmp->getOperand(1));
+        if (x.is_numeral())
+            std::swap(x, value);
+        if (!value.is_numeral() || x.is_numeral())
+            return;
+        // 数値としての等号では符号付きゼロを区別できない。ビット列の一意性を別途検査する。
+        if (!possible(s.guard && x != value)) {
+            s.fixed.emplace_back(x, value);
+            ++fixedCount;
+        }
+    }
     void push(Function *f, const CallInst *call, const std::vector<expr> &args) {
         need(!f->isDeclaration() && !f->isVarArg() && args.size() == f->arg_size(), "call signature");
         unsigned depth = 0;
@@ -405,7 +438,8 @@ class Machine {
     ~Machine() {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
-                      << " queries=" << queries << "\n";
+                      << " queries=" << queries << " fixed=" << fixedCount
+                      << " roundtrips=" << roundTrips << "\n";
     }
 };
 
@@ -423,6 +457,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         s.guard = (s.guard && a[0] != 0).simplify();
         if (!possible(s.guard))
             throw Infeasible{};
+        propagate(call.getArgOperand(0));
     } else if (name == "__assert_rtn" || name == "__assert_fail" || name == "__assert" ||
                name == "__VERIFIER_error" || f.getIntrinsicID() == Intrinsic::trap) {
         check(ctx.bool_val(false), "assertion");
@@ -587,7 +622,24 @@ bool Machine::execute() {
             return true;
         }
         if (inst->getSrcTy()->isFloatingPointTy() || inst->getType()->isFloatingPointTy()) {
-            output(fpCast(op, arg(0), bits(inst->getType()), verify));
+            auto x = arg(0);
+            auto w = bits(inst->getType());
+            if (op == Instruction::FPToSI || op == Instruction::FPToUI) {
+                auto it = conversions.find(x.id());
+                if (it != conversions.end() && z3::eq(it->second.encoded, x) &&
+                    it->second.isSigned == (op == Instruction::FPToSI) &&
+                    width(it->second.original) == w) {
+                    ++roundTrips;
+                    output(it->second.original);
+                    return true;
+                }
+            }
+            auto result = fpCast(op, x, w, verify).simplify();
+            // 隠れビットを含む仮数の幅以内なら、全入力を丸めずに表現できる。
+            if ((op == Instruction::SIToFP || op == Instruction::UIToFP) &&
+                width(x) <= (w == 32 ? 24u : 53u))
+                conversions.emplace(result.id(), ExactConversion{result, x, op == Instruction::SIToFP});
+            output(result);
             return true;
         }
         need(op == Instruction::ZExt || op == Instruction::SExt || op == Instruction::Trunc,

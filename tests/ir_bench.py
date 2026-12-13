@@ -103,3 +103,24 @@ for _ in range(5):
                     assert "HIT main" in p.stdout and "slice hit" in p.stderr, p
                 samples.append((elapsed, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
 print("unrelated edit wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))
+
+for label, body, counter in [
+    ("assume", 'void check(double x){__CPROVER_assume(x==3);__CPROVER_assert(-((x+2)*4-2)/3==-6,"arith");}', "fixed=1"),
+    ("convert", 'void check(int x){double a=x;__CPROVER_assert((int)a==x,"exact");}', "roundtrips=1"),
+]:
+    samples = []
+    for _ in range(3):
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work)/"numeric.c"
+            source.write_text(body)
+            before = resource.getrusage(resource.RUSAGE_CHILDREN)
+            start = time.perf_counter()
+            p = subprocess.run([tmc, "--engine", "independent", "--stats", "--timeout-ms", "30000",
+                                source, "check"], cwd=work, capture_output=True, text=True)
+            elapsed = time.perf_counter()-start
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            assert p.returncode == 0 and "PASS check" in p.stdout,p
+            if len(sys.argv)==1:
+                assert counter in p.stderr,p
+            samples.append((elapsed,after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+    print(label+" wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))),flush=True)

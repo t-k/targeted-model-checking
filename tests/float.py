@@ -59,3 +59,31 @@ with TemporaryDirectory() as work:
     check('void check(double x){__CPROVER_assume(x==9);'
           '__CPROVER_assert(__builtin_sqrt(x)==3,"sqrt");}',reference=False)
 print(f"IEEE floating-point comparisons and arithmetic passed ({len(rows)} rows)")
+
+with TemporaryDirectory() as work:
+    case = Path(work)/"facts.c"
+    check('void check(double x){__CPROVER_assume(x==0.0);unsigned long long bits;'
+          '__builtin_memcpy(&bits,&x,8);__CPROVER_assert(bits==0,"minus zero");}',10,False)
+    check('void check(double x){__CPROVER_assume(x!=3.0);__CPROVER_assert(x==3.0,"ne");}',10)
+    check('void check(double x,unsigned n){if(n){__CPROVER_assume(3.0==x);}'
+          '__CPROVER_assert(x==3.0,"scope");}',10)
+    check('void check(double x){__CPROVER_assume(3.0==x);x=7;__CPROVER_assert(x==7,"write");}')
+    check('void check(int x){double d=x;unsigned y=(unsigned)d;}',10,False)
+    check('void check(int x){float d=x;__CPROVER_assume(x==16777217);'
+          '__CPROVER_assert((int)d==x,"precision");}',10)
+    check('void check(unsigned x){double d=x;__CPROVER_assert((unsigned)d==x,"unsigned");}')
+    case.write_text('void check(double x){__CPROVER_assume(x==3);'
+                    '__CPROVER_assert(-((x+2)*4-2)/3==-6,"arith");}')
+    p = run([tmc, "--engine", "independent", "--stats", case, "check"], cwd=work,
+            capture_output=True,text=True,timeout=30)
+    assert p.returncode==0 and "fixed=1" in p.stderr,p
+print("Floating-point equality scope and signed zero passed")
+
+with TemporaryDirectory() as work:
+    case = Path(work)/"roundtrip.c"
+    for ty in ("int", "unsigned"):
+        case.write_text(f'void check({ty} x){{double a=x;__CPROVER_assert(({ty})a==x,"exact");}}')
+        p = run([tmc, "--engine", "llvm", "--stats", case, "check"], cwd=work,
+                capture_output=True, text=True, timeout=15)
+        assert p.returncode == 0 and "roundtrips=1" in p.stderr,p
+print("Exact integer conversions through memory passed")

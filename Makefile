@@ -49,6 +49,7 @@ proof: all | build
 	$(LEAN) proof/Simd.lean
 	$(LEAN) proof/Induction.lean
 	$(LEAN) proof/Memory.lean
+	$(LEAN) proof/Floating.lean
 	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/compile-states proof/Compile.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
@@ -94,11 +95,15 @@ build/tmc-ir: src/ir.cpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/i
 build/ir_math: tests/ir_math.cpp src/ir_math.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
+build/ir_float: tests/ir_float.cpp src/ir_float.hpp src/ir_memory.hpp | build
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
+
 build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
 .PHONY: test-ir
-test-ir: all build/ir_math build/ir_cache
+test-ir: all build/ir_math build/ir_cache build/ir_float
+	build/ir_float
 	cd build && ./ir_cache
 	@set -e; for name in ir driver math transfer impact float; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \

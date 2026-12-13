@@ -66,8 +66,9 @@ z3::expr fpCast(unsigned op, const z3::expr &x, unsigned w, Verify verify) {
     using I = llvm::Instruction;
     auto &ctx = x.ctx();
     switch (op) {
-    case I::SIToFP: return fpBits(z3::sbv_to_fpa(x, fpSort(ctx,w)));
-    case I::UIToFP: return fpBits(z3::ubv_to_fpa(x, fpSort(ctx,w)));
+    // 整数からの変換ではNaNが発生しない。分岐を挟まず、メモリ経由でも元の式を復元できるようにする。
+    case I::SIToFP: return z3::sbv_to_fpa(x, fpSort(ctx,w)).mk_to_ieee_bv();
+    case I::UIToFP: return z3::ubv_to_fpa(x, fpSort(ctx,w)).mk_to_ieee_bv();
     case I::FPTrunc:
     case I::FPExt: return fpBits(z3::fpa_to_fpa(fp(x), fpSort(ctx,w)));
     case I::FPToSI:
