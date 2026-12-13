@@ -39,9 +39,15 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     }
     if (name=="pthread_exit") {
         need(id && a.size()==1 && width(a[0])==128,"thread exit");
-        for (auto &fr : s.frames)
+        for (auto &fr : s.frames) {
+            if (fr.onceFinish) {
+                auto &once = threads.onces.at(*fr.onceFinish);
+                once.state = 0;
+                once.owner.reset();
+            }
             for (auto &p : fr.locals)
                 s.mem.release(p);
+        }
         s.frames.clear();
         finishWorker(a[0]);
         return;
@@ -119,6 +125,10 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     if (name == "pthread_once") {
         need(a.size() == 2 && width(a[1]) == 128, "once signature");
         check(s.mem.valid(a[0], sizeof(pthread_once_t), alignof(pthread_once_t), true), "invalid once_t");
+        uint64_t objId = concrete(a[0].extract(63, 32));
+        check(ctx.bool_val(objId > 0 && objId <= s.mem.regions().size() &&
+                           s.mem.regions()[objId - 1].storage == Storage::Global),
+              "pthread_once non-static storage");
         static const pthread_once_t initial = PTHREAD_ONCE_INIT;
         if (!threads.onces.count(key)) {
             need(initialized(initial, true), "once initializer");

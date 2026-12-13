@@ -184,6 +184,19 @@ class Memory {
         });
         return ok.simplify();
     }
+    z3::expr aligned(const z3::expr &p, const z3::expr &al, const z3::expr &off) const {
+        auto &c = p.ctx();
+        auto pow2 = al != 0 && (al & (al - c.bv_val(1, 64))) == 0;
+        auto mask = al - c.bv_val(1, 64);
+        auto rel = resize(offset(p), 64) - off;
+        auto ok = p == 0 && off == 0;
+        each(p, [&](unsigned i, const z3::expr &match) {
+            const auto &o = objects[i];
+            ok = ok || (match && pow2 && z3::ule(al, c.bv_val(o.alignment, 64)) &&
+                        (rel & mask) == 0);
+        });
+        return ok.simplify();
+    }
     // CBMCの__CPROVER_r_ok/__CPROVER_w_okは部分オブジェクト境界ではなく割当てオブジェクト全体で判定する。
     z3::expr objectValid(const z3::expr &p, const z3::expr &bytes, bool write) const {
         auto &c = p.ctx();

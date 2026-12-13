@@ -120,7 +120,7 @@ Clangに`__CPROVER__`を定義し、寿命情報と一部の未定義動作の�
 - 最大64ビットの大小比較と等値比較で、条件付きの値、ゼロ拡張、連結、マスク、論理右シフト、符号なし剰余、加減乗算の範囲を利用します。折り返し回数が異なる場合や符号付きの順序に変換するときに符号境界をまたぐ場合は全範囲に戻します。式の深さ128、部分式512個を上限に、区間で結果が確定した比較を`ranges`に数えます。確定できなければ元の記号比較を使います。
 - 入口ごとに実行命令25万、保留経路2,048、領域65,536を上限とします。領域のサイズと位置は32ビットです。処理上限に達した場合はUNKNOWNです。ループや再帰の展開不足はFAILです。
 
-volatile、一部の型変換やライブラリ呼び出しは未対応です。Cの型情報や部分領域の境界が翻訳時に失われる場合があります。初期化されていないバイトは記号値として扱い、読み出し自体を一律に違反とはしません。PASSはこのモデルと指定した上限での結果です。Cの全未定義動作を網羅する保証はありません。
+一部の型変換、MMIOなどのハードウェア固有効果、`volatile atomic`や未対応のライブラリ呼び出しは対象外です。Cの型情報や部分領域の境界が翻訳時に失われる場合があります。初期化されていないバイトは記号値として扱い、読み出し自体を一律に違反とはしません。PASSはこのモデルと指定した上限での結果です。Cの全未定義動作を網羅する保証はありません。
 
 ### 可変長配列の寿命
 
@@ -144,7 +144,9 @@ void check(unsigned n) {
 
 - Clangの`vla-bound`検査でゼロや負の要素数を検出します。確保サイズが32ビットのバイト数に収まることを確認できない場合は`UNKNOWN`です。
 - 保存位置は直接の復元と、外部に渡らない専用のローカル変数を経由する復元に使えます。整数への変換など、保存位置の値そのものを観測する操作は`UNKNOWN`です。
-- 構造体の値渡し（`byval`）・値返し（`sret`および16バイト以下のLLVM Aggregate値）、ビット操作・飽和算術・浮動小数点丸め組込み関数、`__CPROVER_r_ok`/`__CPROVER_w_ok`/`__CPROVER_OBJECT_SIZE`/`__CPROVER_POINTER_OFFSET`/`__CPROVER_same_object`/`__CPROVER_live_object`、`__CPROVER_nondet_*`、`bzero`/`bcmp`に対応します。モデル内メモリに対する非アトミックな`volatile`読み書きも受理します（`volatile atomic`およびMMIOなどのハードウェア固有効果は対象外です）。エントリ関数の引数には整数・浮動小数点数に加え、ポインタを含まない固定サイズの構造体値引数（ARM64の小型構造体および`byval`引数）を受理します。
+- 構造体の値渡し（`byval`）・値返し（`sret`および16バイト以下のLLVM Aggregate値）、ビット操作・飽和算術・浮動小数点丸め組込み関数、`__CPROVER_r_ok`/`__CPROVER_w_ok`/`__CPROVER_OBJECT_SIZE`/`__CPROVER_POINTER_OFFSET`/`__CPROVER_same_object`/`__CPROVER_live_object`、`__CPROVER_nondet_*`、`bzero`/`bcmp`、`strcpy`/`stpcpy`/`strncpy`/`strcat`/`strncat`（macOSの`__*_chk`含む）・`strrchr`・`strdup`/`strndup`・`aligned_alloc`・`posix_memalign`・`abs`/`labs`/`llabs`/`imaxabs`・`abort`・`exit`/`_Exit`、`llvm.assume`の`align`オペランドバンドルに対応します。モデル内メモリに対する非アトミックな`volatile`読み書きも受理します（`volatile atomic`およびMMIOなどのハードウェア固有効果は対象外です）。エントリ関数の引数には整数・浮動小数点数に加え、ポインタを含まない固定サイズの構造体値引数（ARM64の小型構造体および`byval`引数）を受理します。
+- 可変長引数関数（`va_start`/`va_arg`/`va_end`/`va_copy`および別関数への`va_list`受け渡し）に対応します。ARM64のポインタ型`va_list`（`char *`）を前提とし、個数超過、`va_end`後の誤用、整数・浮動小数点・ポインタ間の型不整合、関数復帰後のダングリング`va_list`を検出します。
+- 並行実行では`pthread_mutex_*`に加えて`pthread_rwlock_init`/`destroy`/`rdlock`/`tryrdlock`/`wrlock`/`trywrlock`/`unlock`および`pthread_once`に対応します。読取り共有・書込み排他・自己デッドロック・未所有アンロック・保持中破棄の遷移判定は`proof/TmcCore.fst`でF*証明してKaRaMeL抽出し、`proof/RwLock.tla`でTLA+モデル検査しています。`pthread_once_t`は静的記憶域（`Storage::Global`）を要求し、初期化関数内の`pthread_exit`時は未実行状態へ戻して後続スレッドの再実行を許します。
 - 多次元可変長配列では、既定の内蔵Clang経路（`tmc-clang`）が配列からポインタへの暗黙変換を検出して行のバイト範囲を限定します。例えば`unsigned a[n][n]; unsigned *p = a[0];`で`p[n]`を読むと行外アクセスとして検出します。一方、`unsigned (*q)[n] = &a[0];`のような行アドレスの取得では配列全体の範囲を保つため行間移動できます。`TMC_CLANG=external`で外部Clangを直接使う場合は平坦化後のIRを受け取るため行境界は限定されません。ループや再帰には引き続き探索上限が適用されます。
 
 #### 初回検査の比較

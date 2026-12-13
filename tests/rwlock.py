@@ -108,4 +108,22 @@ unsigned shared=0;
 void *w(void *p){(void)p; pthread_rwlock_rdlock(&rw); shared=1; pthread_rwlock_unlock(&rw); return 0;}
 void check(void){pthread_t t1,t2; pthread_create(&t1,0,w,0); pthread_create(&t2,0,w,0); pthread_join(t1,0); pthread_join(t2,0);}
 """, 10, "data race")
+# 自動記憶域のpthread_once_tはPOSIX UBとして検出する。
+check("void f(void){} void check(void){pthread_once_t c=PTHREAD_ONCE_INIT; pthread_once(&c,f);}", 10, "pthread_once non-static storage")
+# pthread_once初期化中にpthread_exitした場合、別スレッドが再試行して完了できる。
+check("""
+pthread_once_t once_ctl=PTHREAD_ONCE_INIT;
+unsigned calls=0, done=0;
+void init_fn(void){
+    calls+=1;
+    if(calls==1) pthread_exit(0);
+    done=1;
+}
+void *w(void *p){(void)p; pthread_once(&once_ctl,init_fn); return 0;}
+void check(void){
+    pthread_t t1,t2;
+    pthread_create(&t1,0,w,0); pthread_join(t1,0);
+    pthread_create(&t2,0,w,0); pthread_join(t2,0);
+    A(calls==2 && done==1);
+}""")
 print("RwLock lifecycle, deadlock and data race checks passed")

@@ -13,20 +13,23 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         for (uint64_t i = 0; i < 256; ++i) {
             auto active = (live && z3::ult(bv(i, 64), lim)).simplify();
             if (!possible(s.guard && active))
-                return result.simplify();
+                break;
             auto cur = z3::concat(p.extract(127, 32), (p.extract(31, 0) + bv(i, 32)).simplify()).simplify();
             check(!active || s.mem.valid(cur, 1, 1, false), "string read out of bounds");
-            if (concurrent)
-                access(cur, bv(1, 64), true, false, false);
             auto b = s.mem.load(cur, 1, false, [&](auto cond, auto why) { limit(!active || cond, why); });
             auto isNul = (b == 0).simplify();
             result = z3::ite(active && isNul, bv(i, 64), result).simplify();
             live = (live && !isNul).simplify();
             if (!possible(s.guard && live))
-                return result.simplify();
+                break;
         }
         need(!possible(s.guard && live && z3::ult(bv(256, 64), lim)), "string length budget");
-        return result.simplify();
+        auto res = result.simplify();
+        if (concurrent) {
+            auto readLen = z3::ite(z3::ult(res, lim), res + bv(1, 64), lim).simplify();
+            access(p, readLen, true, false, false);
+        }
+        return res;
     };
     auto checkNoOverlap = [&](const expr &p1, const expr &n1, const expr &p2, const expr &n2) {
         auto same = p1.extract(63, 32) == p2.extract(63, 32);
@@ -94,7 +97,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         if (fortified)
             check(z3::ule(totalLen, resize(a.back(), 64)), "strcat destination bounds");
         check(s.mem.valid(dstEnd, writeLen, 1, true), "strcat destination bounds");
-        checkNoOverlap(a[0], totalLen, a[1], writeLen);
+        checkNoOverlap(a[0], totalLen, a[1], bounded ? slen : writeLen);
         if (s.threads.workers.size() > 1)
             access(dstEnd, writeLen, false, true, false);
         s.mem.transfer(dstEnd, a[1], slen, false);
@@ -109,19 +112,21 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         bool concurrent = s.threads.workers.size() > 1;
         auto target = resize(a[1], 8).simplify();
         auto found = bv(0, 128);
+        auto readCount = bv(0, 64);
         auto live = ctx.bool_val(true);
         for (uint64_t i = 0; i < 256; ++i) {
             if (!possible(s.guard && live))
                 break;
             auto cur = z3::concat(a[0].extract(127, 32), (a[0].extract(31, 0) + bv(i, 32)).simplify()).simplify();
             check(!live || s.mem.valid(cur, 1, 1, false), "strrchr read out of bounds");
-            if (concurrent)
-                access(cur, bv(1, 64), true, false, false);
             auto b = s.mem.load(cur, 1, false, [&](auto cond, auto why) { limit(!live || cond, why); });
+            readCount = z3::ite(live, bv(i + 1, 64), readCount).simplify();
             found = z3::ite(live && b == target, cur, found).simplify();
             live = (live && b != 0).simplify();
         }
         need(!possible(s.guard && live), "strrchr length budget");
+        if (concurrent)
+            access(a[0], readCount, true, false, false);
         ret(found);
         return true;
     }
@@ -145,10 +150,12 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         need(a.size() == 2 && width(a[0]) <= 64 && width(a[1]) <= 64 && call.getType()->isPointerTy(),
              "aligned_alloc signature");
         auto alignVal = concrete(resize(a[0], 64));
-        check(ctx.bool_val(alignVal > 0 && (alignVal & (alignVal - 1)) == 0 && alignVal <= 4096),
-              "invalid aligned_alloc alignment");
+        need(alignVal <= 4096, "large aligned_alloc alignment");
+        if (alignVal == 0 || (alignVal & (alignVal - 1)) != 0) {
+            ret(bv(0, 128));
+            return true;
+        }
         auto n = resize(a[1], 128);
-        check(z3::urem(n, bv(alignVal, 128)) == 0, "aligned_alloc size multiple");
         limit(z3::ule(n, bv(UINT32_MAX, 128)), "allocation exceeds object model");
         auto p = s.mem.allocate(n, Storage::Heap, unsigned(alignVal), false);
         auto ok = fresh("allocation", 1) != 0;
@@ -160,19 +167,24 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         need(a.size() == 3 && width(a[0]) == 128 && width(a[1]) <= 64 && width(a[2]) <= 64 &&
              call.getType()->isIntegerTy(32), "posix_memalign signature");
         auto alignVal = concrete(resize(a[1], 64));
-        if (alignVal < 8 || (alignVal & (alignVal - 1)) != 0 || alignVal > 4096) {
+        need(alignVal <= 4096, "large posix_memalign alignment");
+        if (alignVal < 8 || (alignVal & (alignVal - 1)) != 0) {
             ret(bv(22, 32)); // EINVAL
             return true;
         }
         check(s.mem.valid(a[0], 8, 8, true), "posix_memalign output pointer");
         auto n = resize(a[2], 128);
         limit(z3::ule(n, bv(UINT32_MAX, 128)), "allocation exceeds object model");
+        // 失敗経路では出力先を変更せず、成功経路でのみ書き込む（未初期化出力先も安全に扱う）。
+        need(pending.size() < 2048, "path budget");
+        State failState = s;
+        failState.frames.back().values.insert_or_assign(&call, bv(12, 32));
+        pending.push_back(std::move(failState));
         auto p = s.mem.allocate(n, Storage::Heap, unsigned(alignVal), false);
-        auto ok = fresh("allocation", 1) != 0;
-        s.mem.object(p).live = ok;
-        auto cur = s.mem.load(a[0], 8, true, [&](auto cond, auto why) { limit(cond, why); });
-        s.mem.write(a[0], z3::ite(ok, p, cur).simplify(), true);
-        ret(z3::ite(ok, bv(0, 32), bv(12, 32))); // 0 or ENOMEM
+        if (s.threads.workers.size() > 1)
+            access(a[0], 8, false, true, false);
+        s.mem.write(a[0], p, true);
+        ret(bv(0, 32));
         return true;
     }
     if (name == "abs" || name == "labs" || name == "llabs" || name == "imaxabs") {
@@ -188,6 +200,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         return true;
     }
     if (name == "exit" || name == "_Exit") {
+        s.exited = true;
         s.frames.clear();
         return true;
     }

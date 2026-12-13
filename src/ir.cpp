@@ -63,10 +63,11 @@ struct Frame {
 
 struct State {
     Threads<Frame> threads;
-    bool reschedule = false;
+    bool reschedule = false, exited = false;
     uint64_t syncEpoch = 0, parked = 0;
     Memory mem;
     std::vector<Frame> frames;
+    std::map<uint64_t, std::vector<std::pair<unsigned, unsigned>>> varargTypes;
     expr guard;
     std::vector<std::pair<expr,expr>> fixed;
     explicit State(z3::context &ctx) : guard(ctx.bool_val(true)) {}
@@ -573,10 +574,15 @@ class Machine {
             size_t extra = args.size() - fixedCount;
             auto base = s.mem.allocate(bv(uint64_t(extra) * 8, 64), Storage::Stack, 8);
             frame().locals.push_back(base);
+            uint64_t regionId = concrete(base.extract(63, 32));
+            auto &types = s.varargTypes[regionId];
+            types.clear();
             for (size_t k = 0; k < extra; ++k) {
                 auto *argTy = call->getArgOperand(unsigned(fixedCount + k))->getType();
                 need(argTy->isIntegerTy() || argTy->isFloatingPointTy() || argTy->isPointerTy(),
                      "unsupported vararg type");
+                unsigned kind = argTy->isPointerTy() ? 2u : (argTy->isFloatingPointTy() ? 1u : 0u);
+                types.emplace_back(kind, bits(argTy));
                 auto slot = z3::concat(base.extract(127, 32), bv(uint64_t(k) * 8, 32)).simplify();
                 bool isPtr = argTy->isPointerTy();
                 s.mem.write(slot, isPtr ? args[fixedCount + k] : resize(args[fixedCount + k], 64), isPtr);
@@ -1108,6 +1114,8 @@ class Machine {
                     bool running = execute();
                     if (!running)
                         check(ctx.bool_val(s.threads.atomicOwner!=s.threads.active),"unclosed atomic section");
+                    if (s.exited)
+                        break;
                     if (!running && s.threads.active == 0) {
                         for (size_t i=1; i<s.threads.workers.size(); ++i)
                             need(s.threads.workers[i].result.has_value(),"entry returned with live threads");
@@ -1175,8 +1183,19 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 2, "assert signature");
         check(a[0] != 0, "assertion");
     } else if (f.getIntrinsicID() == Intrinsic::assume) {
-        need(a.size() == 1 && !call.hasOperandBundles(), "assume bundles");
+        need(a.size() == 1, "assume signature");
         check(a[0] != 0, "violated LLVM assumption");
+        for (unsigned i = 0; i < call.getNumOperandBundles(); ++i) {
+            auto bundle = call.getOperandBundleAt(i);
+            need(bundle.getTagName() == "align" &&
+                     (bundle.Inputs.size() == 2 || bundle.Inputs.size() == 3),
+                 "assume bundles");
+            auto ptr = eval(bundle.Inputs[0].get());
+            auto al = resize(eval(bundle.Inputs[1].get()), 64);
+            auto off = bundle.Inputs.size() == 3 ? resize(eval(bundle.Inputs[2].get()), 64) : bv(0, 64);
+            need(width(ptr) == 128, "assume align pointer");
+            check(s.mem.aligned(ptr, al, off), "violated LLVM assumption");
+        }
     } else if (name == "__CPROVER_assume") {
         need(a.size() == 1, "assume signature");
         s.guard = (s.guard && a[0] != 0).simplify();
@@ -1298,14 +1317,22 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 1 && width(a[0]) == 128 && frame().varargs.has_value(),
              "va_start outside variadic function");
         check(s.mem.valid(a[0], 8, 8, true), "invalid va_list");
+        if (s.threads.workers.size() > 1)
+            access(a[0], 8, false, true, false);
         s.mem.write(a[0], *frame().varargs, true);
     } else if (f.getIntrinsicID() == Intrinsic::vaend) {
         need(a.size() == 1 && width(a[0]) == 128, "va_end signature");
         check(s.mem.valid(a[0], 8, 8, true), "invalid va_list");
+        if (s.threads.workers.size() > 1)
+            access(a[0], 8, false, true, false);
         s.mem.write(a[0], bv(0, 128), true);
     } else if (f.getIntrinsicID() == Intrinsic::vacopy) {
         need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) == 128, "va_copy signature");
         check(s.mem.valid(a[1], 8, 8, false) && s.mem.valid(a[0], 8, 8, true), "invalid va_list");
+        if (s.threads.workers.size() > 1) {
+            access(a[1], 8, true, false, false);
+            access(a[0], 8, false, true, false);
+        }
         auto cur = s.mem.load(a[1], 8, true, [&](auto cond, auto why) { limit(cond, why); });
         s.mem.write(a[0], cur, true);
     } else if (rawName == "\01__tmc.row" || rawName == "__tmc.row") {
@@ -1639,12 +1666,26 @@ bool Machine::execute(bool inArm) {
     } else if (auto *inst = dyn_cast<VAArgInst>(current)) {
         auto ap = arg(0);
         check(s.mem.valid(ap, 8, 8, true), "invalid va_list");
+        if (s.threads.workers.size() > 1)
+            access(ap, 8, true, true, false);
         auto cur = s.mem.load(ap, 8, true, [&](auto cond, auto why) { limit(cond, why); });
         check(s.mem.valid(cur, 8, 8, false), "va_arg out of bounds");
         auto *ty = inst->getType();
         bool pointer = ty->isPointerTy();
         unsigned w = bits(ty), n = pointer ? 8 : (w + 7) / 8;
         need(pointer || n <= 8, "wide va_arg type");
+        unsigned reqKind = pointer ? 2u : (ty->isFloatingPointTy() ? 1u : 0u);
+        uint64_t regId = 0, offVal = 0;
+        if (cur.extract(63, 32).simplify().is_numeral_u64(regId) &&
+            cur.extract(31, 0).simplify().is_numeral_u64(offVal)) {
+            if (auto it = s.varargTypes.find(regId); it != s.varargTypes.end()) {
+                size_t slotIdx = offVal / 8;
+                check(ctx.bool_val(offVal % 8 == 0 && slotIdx < it->second.size() &&
+                                   it->second[slotIdx].first == reqKind &&
+                                   (reqKind == 2u || it->second[slotIdx].second == w)),
+                      "va_arg type mismatch");
+            }
+        }
         auto val = resize(s.mem.load(cur, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w);
         auto next = s.mem.advance(cur, bv(8, 128), [&](auto cond, auto why) { check(cond, why); });
         s.mem.write(ap, next, true);
@@ -1868,7 +1909,8 @@ bool Machine::execute(bool inArm) {
         output(res.simplify());
     } else if (auto *inst = dyn_cast<CallInst>(current)) {
         auto *f = inst->getCalledFunction();
-        need(!inst->hasOperandBundles(), "operand bundle");
+        need(!inst->hasOperandBundles() || (f && f->getIntrinsicID() == Intrinsic::assume),
+             "operand bundle");
         std::vector<expr> arguments;
         std::vector<std::map<unsigned, expr>> argPtrs;
         for (auto &a : inst->args()) {

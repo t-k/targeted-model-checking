@@ -80,10 +80,10 @@ for row in rows:
         check(src, 10 if fail else 0, reference=False)
     elif func == "aligned":
         if case == "overflow":
-            src = 'void check(void){void *p=aligned_alloc(16,12); if(p) free(p);}' if fail else 'void check(void){void *p=aligned_alloc(16,32); if(p){A(__CPROVER_OBJECT_SIZE(p)==32); free(p);}}'
+            src = 'void check(void){volatile unsigned al=3; void *p=aligned_alloc(al,16); A(p!=0);}' if fail else 'void check(void){void *p=aligned_alloc(16,32); if(p){A(__CPROVER_OBJECT_SIZE(p)==32); free(p);}}'
             check(src, 10 if fail else 0, reference=False)
         elif case == "edge":
-            src = f'void check(void){{void *p=0; int r=posix_memalign(&p,16,32); if(r==0){{A(p!=0 && __CPROVER_OBJECT_SIZE(p)=={16 if fail else 32}); free(p);}} else {{A(r==12 && p==0);}}}}'
+            src = f'void check(void){{void *p; int r=posix_memalign(&p,16,32); if(r==0){{A(p!=0 && __CPROVER_OBJECT_SIZE(p)=={16 if fail else 32}); free(p);}} else {{A(r==12);}}}}'
             check(src, 10 if fail else 0, reference=False)
         else:
             src = f'void check(void){{void *p=0; int r=posix_memalign(&p,3,16); A(r=={0 if fail else 22} && p==0);}}'
@@ -96,4 +96,10 @@ check("void check(void){(void)abs(-2147483647-1);}", 10, "signed abs overflow", 
 check("void check(void){abort();}", 10, "abort", reference=False)
 check("void check(unsigned x){if(x==0) exit(0); A(x!=0);}")
 check("void check(unsigned x){if(x==0) _Exit(0); A(x!=0);}", reference=False)
+# 隣接配列へのstrncat、strncat(buf,buf,0)、未初期化出力先のposix_memalign、ワーカーからのexit。
+check('void check(void){struct {char src[1]; char dst[2];} s={{\'x\'}, ""}; strncat(s.dst, s.src, 1); A(s.dst[0]==\'x\' && s.dst[1]==0);}', reference=False)
+check('void check(void){char b[4]="ab"; strncat(b, b, 0); A(strcmp(b,"ab")==0);}', reference=False)
+check('#include <pthread.h>\nvoid *w(void *p){(void)p; exit(0); return 0;} void check(void){pthread_t t; pthread_create(&t,0,w,0); pthread_join(t,0);}', reference=False)
+check('void check(void){volatile unsigned al=64; void *p=aligned_alloc(al,64); if(p){A(__CPROVER_OBJECT_SIZE(p)==64); free(p);}}', reference=False)
+check('void check(void){char b[32]; void *p=__builtin_assume_aligned(b+1,16); A(p!=0);}', 10, "violated LLVM assumption", reference=False)
 print("Stdlib abs, abort and exit checks passed")

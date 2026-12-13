@@ -79,7 +79,7 @@ class Visibility {
                 return !privateSlot(call->getArgOperand(call->arg_size()-1));
             return true;
         }
-        return isa<AtomicRMWInst,AtomicCmpXchgInst,FenceInst,ReturnInst>(inst);
+        return isa<AtomicRMWInst,AtomicCmpXchgInst,FenceInst,ReturnInst,VAArgInst>(inst);
     }
 };
 

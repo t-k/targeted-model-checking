@@ -183,4 +183,27 @@ int read_empty(int n, ...) {
 }
 void check(void) { (void)read_empty(0); }
 """, 10, "va_arg out of bounds", reference=False)
+# intを渡してdoubleとして取り出す型不一致UBを検出する。
+check("""
+double bad_type(int n, ...) {
+    va_list ap; va_start(ap, n);
+    double v = va_arg(ap, double);
+    va_end(ap); return v;
+}
+void check(void) { (void)bad_type(1, 0); }
+""", 10, "va_arg type mismatch", reference=False)
+# 共有va_listへの並行va_argのデータ競合を検出する。
+check("""
+#include <pthread.h>
+void *worker(void *p) { va_list *ap = p; (void)va_arg(*ap, int); return 0; }
+void run(int n, ...) {
+    va_list ap; va_start(ap, n);
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, worker, &ap);
+    pthread_create(&t2, 0, worker, &ap);
+    pthread_join(t1, 0); pthread_join(t2, 0);
+    va_end(ap);
+}
+void check(void) { run(2, 10, 20); }
+""", 10, "data race", reference=False)
 print("Varargs lifetime and empty bounds checks passed")
