@@ -1,0 +1,4 @@
+Direction: up, down
+Step: one, two, three
+Target: pointer, global, field
+Expect: exact, late, final

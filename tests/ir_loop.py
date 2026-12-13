@@ -1,0 +1,75 @@
+"""LLVMのループ要約を小さい入力のCBMC全展開と照合する。"""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+tmc = Path(os.environ.get("TMC_IR_TEST", root/"build/tmc")).resolve()
+
+
+def check(source, code=0, ref=True, summary=True, name="check", mode="batch"):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"test.c"
+        path.write_text(source)
+        args = [tmc, "--engine", "llvm", "--induct", "--stats", "--timeout-ms", "10000", path, name]
+        p = subprocess.run(args, cwd=tmp, text=True, capture_output=True,
+                           env=dict(os.environ, TMC_CLANG=mode, PATH="/usr/bin:/bin"))
+        assert p.returncode==code, (source,p)
+        if summary:
+            assert "induction=1 " in p.stderr,p
+        if code:
+            assert "Trace for" in p.stdout and not list((Path(tmp)/".tmc").glob("*.ir")),p
+        if ref:
+            r = subprocess.run(["cbmc",path,"--function",name,"--unwind","8","--unwinding-assertions",
+                                "--slice-formula"],cwd=tmp,capture_output=True,text=True,timeout=20)
+            assert r.returncode==code,(source,r.stdout[-600:],r.stderr)
+        return p.stdout+p.stderr
+
+
+rows = (root/"build/ir_loop.tsv").read_text().splitlines()[1:]
+for row in rows:
+    direction, step, target, expect = row.split()
+    stride = {"one":1, "two":2, "three":3}[step]
+    shape = (f"unsigned i=0;i<{6*stride}u;i+={stride}u" if direction=="up" else
+             f"unsigned i={6*stride}u;i>0;i-={stride}u")
+    pre, location, arg = {
+        "pointer": ("unsigned a;","*p","&a"),
+        "global": ("unsigned g;unsigned a;","g","&a"),
+        "field": ("struct S {unsigned b,v;} a;", "*p","&a.v")
+    }[target]
+    assertion = f'__CPROVER_assert(i!={4*stride}u,"late");' if expect=="late" else ""
+    src = f"""{pre}
+void count(unsigned *p,unsigned seed){{{location}=seed;
+for({shape}){{{assertion}{location}+=7u;}}
+__CPROVER_assert({location}==seed+{41 if expect=="final" else 42}u,"total");}}
+void check(unsigned seed){{count({arg},seed);}}"""
+    check(src, 0 if expect=="exact" else 10)
+print("LLVM induction differential cases passed",len(rows))
+
+demo=(root/"examples/ir_loop.c").read_text()
+for mode in ("batch","external"):
+    check(demo,ref=False,mode=mode)
+    assert "iteration" in check(demo,10,False,name="late",mode=mode)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"loop.c"
+        path.write_text(demo)
+        for options,code,verdict in [(["--induct"],0,"PASS"),([],10,"unwinding assertion"),
+                                     (["--induct"],0,"HIT")]:
+            p=subprocess.run([tmc,"--engine","independent","--unwind","3",*options,path,"check"],
+                             cwd=tmp,capture_output=True,text=True,env=dict(os.environ,TMC_CLANG=mode))
+            assert p.returncode==code and verdict in p.stdout,p
+
+check('void check(void){unsigned x=1;for(unsigned i=0;i<6;i++){x+=x;}'
+      '__CPROVER_assert(x==64,"nonlinear");}', summary=False)
+check('void check(void){unsigned a[5];for(unsigned i=0;i<5;i++){a[i]=i;}'
+      '__CPROVER_assert(a[4]==4,"moving");}',summary=False)
+check('void check(void){unsigned x=0;for(unsigned i=0;i<6;i++){x+=i==4?2u:1u;}'
+      '__CPROVER_assert(x==6,"changed");}',10,summary=False)
+check('void check(void){unsigned x=0;for(unsigned i=0;i<0;i++){__CPROVER_assert(0,"unreachable");}}',
+      summary=False)
+check('void check(void){unsigned x=0;for(unsigned i=0;i<6;i++){x+=i;}'
+      '__CPROVER_assert(x==15,"sum");}')
+check('void f(unsigned *a,unsigned *b){for(unsigned i=0;i<6;i++){*a+=2u;*b+=3u;}}'
+      'void check(void){unsigned x=0;f(&x,&x);__CPROVER_assert(x==30,"alias");}')
+print("LLVM induction cache, counterexamples, alias and fallback passed")

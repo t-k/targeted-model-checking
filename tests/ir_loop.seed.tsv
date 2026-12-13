@@ -1,0 +1,5 @@
+Direction	Step	Target	Expect
+up	one	pointer	exact
+down	two	field	late
+up	three	global	final
+down	one	pointer	exact
