@@ -108,6 +108,15 @@ class Seen {
                     ptr(v);
                     term(x);
                 }
+                put(frame.aggPtrs.size());
+                for (auto &[v,slots] : frame.aggPtrs) {
+                    ptr(v);
+                    put(slots.size());
+                    for (auto &[off,p] : slots) {
+                        put(off);
+                        term(p);
+                    }
+                }
                 put(frame.iterations.size());
                 for (auto &[block,n] : frame.iterations) {
                     ptr(block);

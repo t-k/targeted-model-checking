@@ -1,0 +1,3 @@
+Shape: pair,nested,ptr_field
+Op: return,pass,branch
+Outcome: pass,fail,oob

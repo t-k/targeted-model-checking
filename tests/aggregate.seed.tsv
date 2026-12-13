@@ -1,0 +1,6 @@
+Shape	Op	Outcome
+pair	return	pass
+nested	pass	pass
+ptr_field	return	pass
+ptr_field	branch	oob
+pair	pass	fail

@@ -46,6 +46,7 @@ struct Frame {
     const Instruction *pc;
     const CallInst *caller;
     std::map<const Value *, expr> values;
+    std::map<const Value *, std::map<unsigned, expr>> aggPtrs;
     std::map<const BasicBlock *, unsigned> iterations;
     std::vector<expr> locals;
     std::vector<unsigned> dynamicLocals;
@@ -112,8 +113,44 @@ class Machine {
             return 128;
         if (t->isFloatTy() || t->isDoubleTy())
             return t->isFloatTy() ? 32 : 64;
-        need(t->isIntegerTy() && t->getIntegerBitWidth() <= 128, "non-integer scalar");
-        return t->getIntegerBitWidth();
+        if (t->isIntegerTy() && t->getIntegerBitWidth() <= 128)
+            return t->getIntegerBitWidth();
+        if (auto *st = dyn_cast<StructType>(t)) {
+            need(st->getNumElements() > 0, "empty struct value");
+            unsigned total = 0;
+            for (unsigned i = 0; i < st->getNumElements(); ++i) {
+                unsigned fw = bits(st->getElementType(i));
+                need(total + fw <= 2048, "large aggregate value");
+                total += fw;
+            }
+            return total;
+        }
+        if (auto *arr = dyn_cast<ArrayType>(t)) {
+            auto n = arr->getNumElements();
+            need(n > 0 && n <= 256, "aggregate array length");
+            unsigned ew = bits(arr->getElementType());
+            need(n * ew <= 2048, "large aggregate value");
+            return unsigned(n * ew);
+        }
+        throw std::domain_error("non-integer scalar");
+    }
+    std::pair<unsigned, Type *> aggregateSlice(Type *ty, ArrayRef<unsigned> indices) {
+        unsigned offset = 0;
+        for (unsigned idx : indices) {
+            if (auto *st = dyn_cast<StructType>(ty)) {
+                need(idx < st->getNumElements(), "aggregate struct index");
+                for (unsigned i = 0; i < idx; ++i)
+                    offset += bits(st->getElementType(i));
+                ty = st->getElementType(idx);
+            } else if (auto *arr = dyn_cast<ArrayType>(ty)) {
+                need(idx < arr->getNumElements(), "aggregate array index");
+                offset += idx * bits(arr->getElementType());
+                ty = arr->getElementType();
+            } else {
+                throw std::domain_error("invalid aggregate index");
+            }
+        }
+        return {offset, ty};
     }
     uint64_t sizeOf(Type *t) {
         need(t->isSized() && !layout.getTypeAllocSize(t).isScalable(), "unsized type");
@@ -287,6 +324,26 @@ class Machine {
         }
         if (isa<ConstantPointerNull>(v))
             return bv(0, 128);
+        if (isa<ConstantAggregateZero>(v))
+            return bv(0, bits(v->getType()));
+        if (isa<UndefValue>(v))
+            return fresh("undef", bits(v->getType()));
+        if (auto *ca = dyn_cast<ConstantAggregate>(v)) {
+            auto n = ca->getNumOperands();
+            need(n > 0, "empty constant aggregate");
+            expr acc = eval(ca->getOperand(0));
+            for (unsigned i = 1; i < n; ++i)
+                acc = z3::concat(eval(ca->getOperand(i)), acc);
+            return acc.simplify();
+        }
+        if (auto *cds = dyn_cast<ConstantDataSequential>(v)) {
+            auto n = cds->getNumElements();
+            need(n > 0, "empty constant data");
+            expr acc = eval(cds->getElementAsConstant(0));
+            for (unsigned i = 1; i < n; ++i)
+                acc = z3::concat(eval(cds->getElementAsConstant(i)), acc);
+            return acc.simplify();
+        }
         if (auto *f = dyn_cast<Function>(v)) {
             need(code.count(f), "unknown function address");
             return code.at(f);
@@ -446,7 +503,8 @@ class Machine {
             ++fixedCount;
         }
     }
-    void push(Function *f, const CallInst *call, const std::vector<expr> &args) {
+    void push(Function *f, const CallInst *call, const std::vector<expr> &args,
+              const std::vector<std::map<unsigned, expr>> &argPtrs = {}) {
         need(!f->isDeclaration() && !f->isVarArg() && args.size() == f->arg_size(), "call signature");
         unsigned depth = 0;
         for (auto &fr : s.frames)
@@ -493,6 +551,8 @@ class Machine {
                 bind(&arg, x);
             } else {
                 bind(&arg, x);
+                if (idx < argPtrs.size() && !argPtrs[idx].empty())
+                    frame().aggPtrs.insert_or_assign(&arg, argPtrs[idx]);
             }
         }
     }
@@ -508,10 +568,20 @@ class Machine {
                 check(ctx.bool_val(++count < bound), "unwinding assertion");
         }
         std::map<const Value *, expr> incoming;
-        for (auto &phi : dest->phis())
-            incoming.emplace(&phi, eval(phi.getIncomingValueForBlock(from)));
-        for (auto &[v, x] : incoming)
+        std::map<const Value *, std::map<unsigned, expr>> incomingPtrs;
+        for (auto &phi : dest->phis()) {
+            auto *inVal = phi.getIncomingValueForBlock(from);
+            incoming.emplace(&phi, eval(inVal));
+            if (auto it = f.aggPtrs.find(inVal); it != f.aggPtrs.end())
+                incomingPtrs.emplace(&phi, it->second);
+        }
+        for (auto &[v, x] : incoming) {
             bind(v, x);
+            if (auto it = incomingPtrs.find(v); it != incomingPtrs.end())
+                f.aggPtrs.insert_or_assign(v, std::move(it->second));
+            else
+                f.aggPtrs.erase(v);
+        }
         f.pc = &*dest->getFirstNonPHIIt();
     }
     // 両腕が直線的に同一点へ到達する場合、別々に安全性を検査してから合流する。
@@ -801,7 +871,8 @@ class Machine {
         }
         resume(first);
     }
-    void dispatch(const CallInst &call, const std::vector<expr> &args) {
+    void dispatch(const CallInst &call, const std::vector<expr> &args,
+                  const std::vector<std::map<unsigned, expr>> &argPtrs = {}) {
         auto p = eval(call.getCalledOperand());
         check(p != 0, "null function pointer");
         auto covered = ctx.bool_val(false);
@@ -813,7 +884,7 @@ class Machine {
                          f->getCallingConv() == call.getCallingConv() && !f->isDeclaration(),
                      "incompatible or external callback");
                 covered = covered || match;
-                push(f, &call, args);
+                push(f, &call, args, argPtrs);
             });
         }
         limit(covered, "unresolved function pointer");
@@ -841,6 +912,19 @@ class Machine {
             if (hasValue) {
                 auto &value = frame().values.at(dest);
                 value = z3::ite(other.guard, other.frames.back().values.at(dest), value).simplify();
+                auto itA = frame().aggPtrs.find(dest);
+                auto itB = other.frames.back().aggPtrs.find(dest);
+                if (itA != frame().aggPtrs.end() || itB != other.frames.back().aggPtrs.end()) {
+                    if (itA == frame().aggPtrs.end() || itB == other.frames.back().aggPtrs.end() ||
+                        itA->second.size() != itB->second.size())
+                        return;
+                    for (auto &[off, pa] : itA->second) {
+                        auto pb = itB->second.find(off);
+                        if (pb == itB->second.end())
+                            return;
+                        pa = z3::ite(other.guard, pb->second, pa).simplify();
+                    }
+                }
             }
             s.fixed.clear();
             s.guard = (s.guard || other.guard).simplify();
@@ -1221,30 +1305,133 @@ bool Machine::execute(bool inArm) {
         if (inst->isAtomic())
             sequential(inst->getOrdering(), inst->getSyncScopeID());
         auto value = arg(0), p = arg(1);
-        unsigned w = bits(inst->getValueOperand()->getType());
+        auto *valTy = inst->getValueOperand()->getType();
+        unsigned w = bits(valTy);
         need(width(value) == w, "store width");
-        bool pointer = inst->getValueOperand()->getType()->isPointerTy();
-        check(s.mem.valid(p, pointer ? 8 : (w + 7) / 8, inst->getAlign().value(), true),
-              "invalid write");
-        if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand()))
-            access(p,pointer ? 8 : (w+7)/8,false,true,inst->isAtomic());
-        if (writes)
-            writes->emplace_back(p,value);
-        s.mem.write(p, value, pointer);
+        if (valTy->isAggregateType()) {
+            need(!inst->isAtomic(), "atomic aggregate");
+            auto totalSize = sizeOf(valTy);
+            check(s.mem.valid(p, totalSize, inst->getAlign().value(), true), "invalid write");
+            if (s.threads.workers.size() > 1 && !visibility.privateSlot(inst->getPointerOperand()))
+                access(p, totalSize, false, true, false);
+            const std::map<unsigned, expr> *srcPtrs = nullptr;
+            if (auto it = frame().aggPtrs.find(inst->getValueOperand()); it != frame().aggPtrs.end())
+                srcPtrs = &it->second;
+            auto storeAgg = [&](auto &self, const expr &base, const expr &v, Type *ty, unsigned baseBit) -> void {
+                if (auto *st = dyn_cast<StructType>(ty)) {
+                    auto *sl = layout.getStructLayout(st);
+                    unsigned bitOff = 0;
+                    for (unsigned i = 0; i < st->getNumElements(); ++i) {
+                        auto *ft = st->getElementType(i);
+                        unsigned fw = bits(ft);
+                        auto fp = z3::concat(base.extract(127, 32),
+                                             (base.extract(31, 0) + bv(sl->getElementOffset(i), 32)).simplify()).simplify();
+                        self(self, fp, v.extract(bitOff + fw - 1, bitOff), ft, baseBit + bitOff);
+                        bitOff += fw;
+                    }
+                } else if (auto *arr = dyn_cast<ArrayType>(ty)) {
+                    auto *et = arr->getElementType();
+                    unsigned ew = bits(et);
+                    auto esz = sizeOf(et);
+                    for (unsigned i = 0; i < arr->getNumElements(); ++i) {
+                        auto ep = z3::concat(base.extract(127, 32),
+                                             (base.extract(31, 0) + bv(i * esz, 32)).simplify()).simplify();
+                        self(self, ep, v.extract(i * ew + ew - 1, i * ew), et, baseBit + i * ew);
+                    }
+                } else {
+                    if (srcPtrs && ty->isIntegerTy(64)) {
+                        if (auto pit = srcPtrs->find(baseBit); pit != srcPtrs->end()) {
+                            if (writes)
+                                writes->emplace_back(base, pit->second);
+                            s.mem.write(base, pit->second, true);
+                            return;
+                        }
+                    }
+                    if (writes)
+                        writes->emplace_back(base, v);
+                    s.mem.write(base, v, ty->isPointerTy());
+                }
+            };
+            storeAgg(storeAgg, p, value, valTy, 0);
+        } else {
+            bool pointer = valTy->isPointerTy();
+            check(s.mem.valid(p, pointer ? 8 : (w + 7) / 8, inst->getAlign().value(), true),
+                  "invalid write");
+            if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand()))
+                access(p,pointer ? 8 : (w+7)/8,false,true,inst->isAtomic());
+            if (writes)
+                writes->emplace_back(p,value);
+            s.mem.write(p, value, pointer);
+        }
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
         need(!inst->isVolatile(), "volatile load");
         if (inst->isAtomic())
             sequential(inst->getOrdering(), inst->getSyncScopeID());
-        bool pointer = inst->getType()->isPointerTy();
-        auto w = bits(inst->getType()), n = pointer ? 8 : (w + 7) / 8;
+        auto *valTy = inst->getType();
         auto p = arg(0);
-        check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
-        if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand())) {
-            if (inst->isAtomic())
-                acquireAt(p,n);
-            access(p,n,true,false,inst->isAtomic());
+        if (valTy->isAggregateType()) {
+            need(!inst->isAtomic(), "atomic aggregate");
+            auto totalSize = sizeOf(valTy);
+            check(s.mem.valid(p, totalSize, inst->getAlign().value(), false), "invalid read");
+            if (s.threads.workers.size() > 1 && !visibility.privateSlot(inst->getPointerOperand()))
+                access(p, totalSize, true, false, false);
+            std::map<unsigned, expr> loadedPtrs;
+            auto loadAgg = [&](auto &self, const expr &base, Type *ty, unsigned baseBit) -> expr {
+                if (auto *st = dyn_cast<StructType>(ty)) {
+                    auto *sl = layout.getStructLayout(st);
+                    unsigned bitOff = 0;
+                    auto *ft0 = st->getElementType(0);
+                    expr acc = self(self,
+                                    z3::concat(base.extract(127, 32),
+                                               (base.extract(31, 0) + bv(sl->getElementOffset(0), 32)).simplify()).simplify(),
+                                    ft0, baseBit);
+                    bitOff += bits(ft0);
+                    for (unsigned i = 1; i < st->getNumElements(); ++i) {
+                        auto *ft = st->getElementType(i);
+                        auto fp = z3::concat(base.extract(127, 32),
+                                             (base.extract(31, 0) + bv(sl->getElementOffset(i), 32)).simplify()).simplify();
+                        acc = z3::concat(self(self, fp, ft, baseBit + bitOff), acc);
+                        bitOff += bits(ft);
+                    }
+                    return acc.simplify();
+                } else if (auto *arr = dyn_cast<ArrayType>(ty)) {
+                    auto *et = arr->getElementType();
+                    unsigned ew = bits(et);
+                    auto esz = sizeOf(et);
+                    expr acc = self(self, base, et, baseBit);
+                    for (unsigned i = 1; i < arr->getNumElements(); ++i) {
+                        auto ep = z3::concat(base.extract(127, 32),
+                                             (base.extract(31, 0) + bv(i * esz, 32)).simplify()).simplify();
+                        acc = z3::concat(self(self, ep, et, baseBit + i * ew), acc);
+                    }
+                    return acc.simplify();
+                } else if (ty->isIntegerTy(64)) {
+                    auto [raw, ptr] = s.mem.loadRawOrPointer(base, [&](auto cond, auto why) { limit(cond, why); });
+                    if (ptr)
+                        loadedPtrs.insert_or_assign(baseBit, *ptr);
+                    return raw;
+                } else {
+                    bool pointer = ty->isPointerTy();
+                    unsigned fw = bits(ty), fn = pointer ? 8 : (fw + 7) / 8;
+                    return resize(s.mem.load(base, fn, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), fw);
+                }
+            };
+            output(loadAgg(loadAgg, p, valTy, 0));
+            if (!loadedPtrs.empty())
+                frame().aggPtrs.insert_or_assign(current, std::move(loadedPtrs));
+            else
+                frame().aggPtrs.erase(current);
+        } else {
+            bool pointer = valTy->isPointerTy();
+            auto w = bits(valTy), n = pointer ? 8 : (w + 7) / 8;
+            check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
+            if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand())) {
+                if (inst->isAtomic())
+                    acquireAt(p,n);
+                access(p,n,true,false,inst->isAtomic());
+            }
+            output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w));
         }
-        output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w));
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));
     } else if (auto *inst = dyn_cast<FCmpInst>(current)) {
@@ -1372,38 +1559,96 @@ bool Machine::execute(bool inArm) {
         need(op == Instruction::ZExt || op == Instruction::SExt || op == Instruction::Trunc,
              "unsupported cast");
         output(resize(arg(0), bits(inst->getType()), op == Instruction::SExt));
-    } else if (isa<SelectInst>(current)) {
-        output(z3::ite(arg(0) != 0, arg(1), arg(2)));
+    } else if (auto *inst = dyn_cast<SelectInst>(current)) {
+        auto cond = arg(0) != 0;
+        output(z3::ite(cond, arg(1), arg(2)));
+        auto itT = frame().aggPtrs.find(inst->getTrueValue());
+        auto itF = frame().aggPtrs.find(inst->getFalseValue());
+        if (itT != frame().aggPtrs.end() || itF != frame().aggPtrs.end()) {
+            need(itT != frame().aggPtrs.end() && itF != frame().aggPtrs.end() &&
+                 itT->second.size() == itF->second.size(), "mixed pointer and integer aggregate select");
+            std::map<unsigned, expr> merged;
+            for (auto &[off, pt] : itT->second) {
+                auto pf = itF->second.find(off);
+                need(pf != itF->second.end(), "mixed pointer and integer aggregate select");
+                merged.emplace(off, z3::ite(cond, pt, pf->second).simplify());
+            }
+            frame().aggPtrs.insert_or_assign(current, std::move(merged));
+        } else {
+            frame().aggPtrs.erase(current);
+        }
     } else if (auto *inst = dyn_cast<ExtractValueInst>(current)) {
-        auto *call = dyn_cast<CallInst>(inst->getAggregateOperand());
-        need((isa<AtomicCmpXchgInst>(inst->getAggregateOperand()) ||
-              (call && call->getCalledFunction() &&
-               call->getCalledFunction()->getName().contains(".with.overflow."))) &&
-                 inst->getNumIndices() == 1,
-             "unsupported aggregate");
-        auto packed = arg(0);
-        auto w = width(packed) - 1;
-        output(inst->getIndices()[0] == 0 ? packed.extract(w - 1, 0) : packed.extract(w, w));
+        auto [bitOff, fieldTy] = aggregateSlice(inst->getAggregateOperand()->getType(), inst->getIndices());
+        unsigned fw = bits(fieldTy);
+        if (auto it = frame().aggPtrs.find(inst->getAggregateOperand()); it != frame().aggPtrs.end()) {
+            std::map<unsigned, expr> sub;
+            for (auto &[off, p] : it->second) {
+                if (off >= bitOff && off + 64 <= bitOff + fw) {
+                    need(fieldTy->isAggregateType(), "pointer representation read as integer");
+                    sub.emplace(off - bitOff, p);
+                }
+            }
+            if (!sub.empty())
+                frame().aggPtrs.insert_or_assign(current, std::move(sub));
+            else
+                frame().aggPtrs.erase(current);
+        }
+        output(arg(0).extract(bitOff + fw - 1, bitOff).simplify());
+    } else if (auto *inst = dyn_cast<InsertValueInst>(current)) {
+        auto [bitOff, fieldTy] = aggregateSlice(inst->getType(), inst->getIndices());
+        unsigned total = bits(inst->getType()), fw = bits(fieldTy);
+        auto agg = arg(0), ins = arg(1);
+        need(width(ins) == fw, "insertvalue width");
+        expr res = ins;
+        if (bitOff > 0)
+            res = z3::concat(res, agg.extract(bitOff - 1, 0));
+        if (bitOff + fw < total)
+            res = z3::concat(agg.extract(total - 1, bitOff + fw), res);
+        std::map<unsigned, expr> nextPtrs;
+        if (auto it = frame().aggPtrs.find(inst->getAggregateOperand()); it != frame().aggPtrs.end()) {
+            for (auto &[off, p] : it->second)
+                if (off + 64 <= bitOff || off >= bitOff + fw)
+                    nextPtrs.emplace(off, p);
+        }
+        if (auto it = frame().aggPtrs.find(inst->getInsertedValueOperand()); it != frame().aggPtrs.end()) {
+            for (auto &[off, p] : it->second)
+                nextPtrs.emplace(bitOff + off, p);
+        }
+        if (!nextPtrs.empty())
+            frame().aggPtrs.insert_or_assign(current, std::move(nextPtrs));
+        else
+            frame().aggPtrs.erase(current);
+        output(res.simplify());
     } else if (auto *inst = dyn_cast<CallInst>(current)) {
         auto *f = inst->getCalledFunction();
         need(!inst->hasOperandBundles(), "operand bundle");
         std::vector<expr> arguments;
-        for (auto &a : inst->args())
+        std::vector<std::map<unsigned, expr>> argPtrs;
+        for (auto &a : inst->args()) {
             arguments.push_back(eval(a));
+            if (auto it = frame().aggPtrs.find(a.get()); it != frame().aggPtrs.end())
+                argPtrs.push_back(it->second);
+            else
+                argPtrs.emplace_back();
+        }
         if (!f)
-            dispatch(*inst, arguments);
+            dispatch(*inst, arguments, argPtrs);
         else if (f->isDeclaration()) {
             external(*inst, *f, arguments);
             if (s.frames.empty())
                 return false;
         } else
-            push(f, inst, arguments);
+            push(f, inst, arguments, argPtrs);
     } else if (auto *inst = dyn_cast<ReturnInst>(current)) {
         auto *dest = frame().caller;
         auto id = frame().invocation, epoch = frame().syncAtEntry;
         std::optional<expr> result;
-        if (inst->getReturnValue())
+        std::map<unsigned, expr> retPtrs;
+        if (auto *rv = inst->getReturnValue()) {
             result = arg(0);
+            if (auto it = frame().aggPtrs.find(rv); it != frame().aggPtrs.end())
+                retPtrs = it->second;
+        }
         for (auto &p : frame().locals)
             s.mem.release(p);
         s.frames.pop_back();
@@ -1414,8 +1659,13 @@ bool Machine::execute(bool inArm) {
             }
             return false;
         }
-        if (result)
+        if (result) {
             bind(dest, *result);
+            if (!retPtrs.empty())
+                frame().aggPtrs.insert_or_assign(dest, std::move(retPtrs));
+            else
+                frame().aggPtrs.erase(dest);
+        }
         collect(id, epoch, dest, result.has_value());
     } else if (auto *inst = dyn_cast<BranchInst>(current)) {
         if (inst->isUnconditional())

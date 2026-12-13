@@ -320,6 +320,27 @@ class Memory {
         limit(complete || (plain && raw == 0), "non-pointer bytes used as pointer");
         return first.simplify();
     }
+    // ABIがポインタを含む構造体をi64配列等へ変換して運ぶ際、完全なポインタ由来を保持して読み出す。
+    template <class Limit>
+    std::pair<z3::expr, std::optional<z3::expr>> loadRawOrPointer(const z3::expr &p, Limit limit) const {
+        auto raw = read(p, 8);
+        auto &ctx = p.ctx();
+        auto first = tag(p).extract(131, 4);
+        auto plain = ctx.bool_val(true), complete = ctx.bool_val(true);
+        for (unsigned j = 0; j < 8; ++j) {
+            auto part = tag((p + ctx.bv_val(j, 128)).simplify());
+            plain = plain && part == 0;
+            complete = complete && part == z3::concat(first, ctx.bv_val(j + 1, 4));
+        }
+        plain = plain.simplify();
+        complete = complete.simplify();
+        if (plain.is_true())
+            return {raw, std::nullopt};
+        if (complete.is_true())
+            return {ctx.bv_val(0, 64), first.simplify()};
+        limit(complete || (plain && raw == 0), "pointer representation read as integer");
+        return {ctx.bv_val(0, 64), z3::ite(complete, first, ctx.bv_val(0, 128)).simplify()};
+    }
     // 転送前の配列から任意の1バイトの式を作る。重なるmemmoveも更新前の由来を読む。
     void transfer(const z3::expr &dest, const z3::expr &src, const z3::expr &count, bool fill) {
         auto &ctx = dest.ctx();
