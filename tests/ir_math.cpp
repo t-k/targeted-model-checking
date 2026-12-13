@@ -134,6 +134,16 @@ static void symbolic(z3::context &ctx) {
     auto raw=mixed.bounds(v);
     assert(negative && negative->lo==127 && negative->hi==129);
     assert(raw && raw->lo==1 && raw->hi==255);
+    auto checkRange=[&](const z3::expr &term,unsigned lo,unsigned hi) {
+        auto r=ir::Intervals{}.bounds(term,true);
+        assert(r && r->lo==lo && r->hi==hi);
+    };
+    checkRange(v+2,129,131);
+    checkRange(2-v,129,131);
+    checkRange(v*3,125,131);
+    checkRange(v+127,0,255);
+    checkRange(z3::concat(ctx.bv_val(0,8),v),32769,33023);
+    checkRange(z3::zext(v,8),32769,33023);
     auto q=input & 1;
     auto near=q+126;
     auto two=ctx.bv_val(2,8);

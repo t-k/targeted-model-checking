@@ -50,6 +50,13 @@ int main() {
                     }
     for (unsigned bits=1; bits<=8; ++bits) {
         uint64_t sign=1ull<<(bits-1);
+        for (uint64_t v=0; v<sign*2; ++v) {
+            auto n=splitMagnitude(v,sign);
+            assert(n.negative==(v<sign));
+            assert(n.magnitude==(v<sign ? sign-v : v-sign));
+            auto u=splitMagnitude(v,0);
+            assert(!u.negative && u.magnitude==v);
+        }
         for (uint64_t a=0; a<sign*2; ++a)
             for (uint64_t b=a; b<sign*2; ++b) {
                 auto r=signedOrder({a,b},bits);

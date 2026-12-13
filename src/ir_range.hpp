@@ -17,22 +17,33 @@ inline Bounds signedOrder(Bounds a, unsigned bits) {
     return {a.lo ^ sign, a.hi ^ sign};
 }
 
+struct Magnitude {
+    bool negative;
+    uint64_t magnitude;
+};
+
+inline Magnitude splitMagnitude(uint64_t value, uint64_t bias) {
+    bool negative = value<bias;
+    return {negative,negative ? bias-value : value-bias};
+}
+
 // 符号付きでは0をbiasに移した順序で扱う。乗算の最大・最小は四隅のいずれかにある。
 inline bool rangeFits(char op, Bounds a, Bounds b, unsigned bits, bool sign) {
     uint64_t limit = UINT64_MAX >> (64-bits);
     uint64_t bias = sign ? uint64_t(1) << (bits-1) : 0;
     auto step = [&](uint64_t base, uint64_t delta, bool subtract) {
-        auto distance = delta<bias ? bias-delta : delta-bias;
-        return TmcCore_offsetFits(base,distance,limit,(delta<bias)!=subtract);
+        auto d = splitMagnitude(delta,bias);
+        return TmcCore_offsetFits(base,d.magnitude,limit,d.negative!=subtract);
     };
     if (op=='+')
         return step(a.lo,b.lo,false) && step(a.hi,b.hi,false);
     if (op=='-')
         return step(a.lo,b.hi,true) && step(a.hi,b.lo,true);
     auto corner = [&](uint64_t x, uint64_t y) {
-        auto left = x<bias ? bias-x : x-bias;
-        auto right = y<bias ? bias-y : y-bias;
-        return TmcCore_productFits(left,right,(x<bias)!=(y<bias) ? bias : limit-bias);
+        auto left = splitMagnitude(x,bias);
+        auto right = splitMagnitude(y,bias);
+        return TmcCore_productFits(left.magnitude,right.magnitude,
+                                   left.negative!=right.negative ? bias : limit-bias);
     };
     return op=='*' && corner(a.lo,b.lo) && corner(a.lo,b.hi) && corner(a.hi,b.lo) && corner(a.hi,b.hi);
 }
