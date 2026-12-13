@@ -1,0 +1,4 @@
+Order: forward, reverse, stride, triangle
+Shape: square, wide
+Op: fill, transpose, increment
+Result: right, wrong

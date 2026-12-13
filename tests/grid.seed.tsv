@@ -1,0 +1,5 @@
+Order	Shape	Op	Result
+forward	square	fill	right
+reverse	wide	transpose	right
+stride	wide	increment	wrong
+triangle	square	transpose	right
