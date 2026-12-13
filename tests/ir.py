@@ -173,3 +173,29 @@ with TemporaryDirectory() as tmp:
                    '__CPROVER_assert(n?*q==2:q==0,"tag");'),reference=False)
     check(pre+body('char a[4]={0};memset(a,1,n%5);__CPROVER_assert(a[3]==0,"changed");'),10)
 print("Range updates, overlap and pointer transfers passed")
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    case = work/"forward.c"
+    env = dict(os.environ,PATH="/usr/bin:/bin")
+    for row in (root/"build/forward.tsv").read_text().splitlines()[1:]:
+        change, width, verdict = row.split()
+        action, expected = {
+            "same": ("","0x12345678u"),
+            "partial": ("p[0]=1;","0x12345601u"),
+            "fill": ("memset(&x,7,4);","0x07070707u"),
+            "branch": ("if(n)x=2;","(n?2u:0x12345678u)"),
+            "alias": ("unsigned *q=n?&x:&y;*q=3;","(n?3u:0x12345678u)"),
+        }[change]
+        read, value = {"word":("x",expected),"first":("p[0]",f"({expected}&255u)"),
+                       "last":("p[3]",f"({expected}>>24)")}[width]
+        op = "==" if verdict=="right" else "!="
+        result = check(f"""#include <string.h>
+void check(unsigned n){{ unsigned x=0x12345678u,y=0;unsigned char *p=(unsigned char*)&x;
+{action} __CPROVER_assert({read}{op}{value},"value");}}""",0 if verdict=="right" else 10)
+        if (change,width,verdict)==("same","word","right"):
+            assert "forwarded=" in result and "forwarded=0 " not in result,result
+    check('void check(void){int n=7;int *p=&n;__CPROVER_assert(*p==7,"pointer");}')
+    check('void check(void){int n=7;int *p=&n;unsigned long x=*(unsigned long*)&p;'
+          '__CPROVER_assert(x!=0,"bytes");}',124,reference=False)
+print("Forwarding through scalar writes and invalidation passed")

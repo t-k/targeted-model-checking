@@ -1,0 +1,6 @@
+Change	Width	Verdict
+same	word	right
+alias	word	wrong
+branch	word	right
+partial	last	right
+fill	first	wrong
