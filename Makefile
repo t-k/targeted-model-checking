@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -93,7 +93,11 @@ core-check: all | build
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
 	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_calls check_disjoint check_receipt check_access check_interval check_prefix check_tail
 
-proof: all core-check | build
+.PHONY: pal-cache
+pal-cache: | build
+	python3 tools/prepare_pal.py build
+
+proof: all core-check pal-cache | build
 	$(LEAN) proof/Simd.lean
 	$(LEAN) proof/Induction.lean
 	$(LEAN) proof/IrLoop.lean
@@ -121,6 +125,7 @@ proof: all core-check | build
 	tla2tools -metadir build/timedwait-states proof/TimedWait.tla
 	tla2tools -metadir build/tls-states proof/Tls.tla
 	tla2tools -metadir build/palguard-states proof/PalGuard.tla
+	tla2tools -metadir build/pulsecache-states proof/PulseCache.tla
 	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/resize-states proof/Resize.tla
 	tla2tools -metadir build/compile-states proof/Compile.tla
@@ -137,6 +142,7 @@ proof: all core-check | build
 	pict tests/pulse_cache.pict /e:tests/pulse_cache.seed.tsv >build/pulse_cache.tsv
 	pict-check tests/pulse_cache.pict tests/pulse_cache.seed.tsv build/pulse_cache.tsv
 	python3 tests/pulse_cache.py
+	python3 tests/pulse_prep.py
 
 bench: all build/simd
 	build/simd --bench

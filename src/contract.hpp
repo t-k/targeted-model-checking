@@ -2,12 +2,15 @@
 #include "common.hpp"
 #include "ir_driver.hpp"
 #include "pal_parser.hpp"
+#include "pulse_cache.hpp"
 #include <deque>
 #include <optional>
 #include <set>
 
 struct ProofKeys {
     string pulse, backend;
+    fs::path prepared;
+    std::optional<bool> checked;
 };
 
 static ProofKeys proof_dependencies(const fs::path &bin,bool independent) {
@@ -15,22 +18,16 @@ static ProofKeys proof_dependencies(const fs::path &bin,bool independent) {
         throw runtime_error("missing PAL_ROOT");
     fs::path root = getenv("PAL_ROOT") ? string(getenv("PAL_ROOT"))
                                        : string(getenv("HOME")) + "/.local/share/toolchains/pal";
-    std::set<fs::path> files{root / "test/include/pal.h", program("pal"), program("fstar.exe"),
-                             bin/"tmc-prove", bin/"tmc"};
-    for (auto &f : fs::recursive_directory_iterator(root / "pulse"))
-        if (f.is_regular_file())
-            files.insert(f.path());
-    Temp version(".tmc");
-    if (run({program("fstar.exe"), "--version"}, version.path))
-        throw runtime_error("F* version");
-    string hashes = digest(read_file(version.path));
+    auto environment = pal_contract::environmentKey(root);
+    std::set<fs::path> files{root/"test/include/pal.h", program("pal"), bin/"tmc-prove", bin/"tmc"};
+    string hashes = environment;
     for (auto &file : files)
         hashes += digest(file.string()) + digest(read_file(file));
     auto engine = independent ? bin/"tmc-ir" : program("cbmc");
     string backend = digest(engine.string()) + digest(read_file(engine));
     if (independent)
         backend += digest(read_file(fs::path(LLVM_ROOT)/"bin/clang"));
-    return {digest(hashes), digest(backend)};
+    return {digest(hashes), digest(backend), bin/"pal-checked"/environment, {}};
 }
 
 namespace pal_contract {
@@ -42,7 +39,7 @@ struct Proof {
     std::optional<Temp> generated, log;
     std::optional<Child> child;
 
-    void start(const fs::path &script, const string &source, const ProofKeys &keys) {
+    void start(const fs::path &script, const string &source, ProofKeys &keys) {
         Temp input(".tmc",".c");
         input.write(source);
         generated.emplace(".tmc",".fst");
@@ -60,7 +57,12 @@ struct Proof {
         pulseExpected = digest("verified:" + key);
         if (fs::exists(pulseRecord) && read_file(pulseRecord)==pulseExpected)
             return;
-        child.emplace(std::vector<string>{"/bin/sh",script,"verify",generated->path,module.name},log->path);
+        if (!keys.checked)
+            keys.checked = checkedLibrary(keys.prepared);
+        std::vector<string> command{"/bin/sh",script,"verify",generated->path,module.name};
+        if (*keys.checked)
+            command.push_back(keys.prepared);
+        child.emplace(command,log->path);
     }
 
     void finish(const fs::path &bin, bool independent) {
@@ -136,6 +138,8 @@ inline string library(const std::vector<fs::path> &paths, bool full, const fs::p
         if (job.child)
             peak = std::max(peak,++running);
     }
+    if (stats && keys.checked.value_or(false))
+        std::cerr << "pal dependencies=checked\n";
     if (stats && !full)
         std::cerr << "pal workers=" << peak << '\n';
     while (!pending.empty())

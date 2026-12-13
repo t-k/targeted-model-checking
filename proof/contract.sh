@@ -17,7 +17,12 @@ translate)
 verify)
     cp "$2" "$file"
     mkdir "$dir/cache"
-    fstar.exe --report_assumes error --z3rlimit 40 --warn_error -241-247-271-288 --include "$root/pulse" --include "$dir" --cache_checked_modules --cache_dir "$dir/cache" "$file"
+    if [ "$#" -eq 4 ]; then
+        set -- --include "$4"
+    else
+        set --
+    fi
+    fstar.exe --report_assumes error --z3rlimit 40 --warn_error -241-247-271-288 --include "$root/pulse" --include "$dir" "$@" --cache_checked_modules --cache_dir "$dir/cache" "$file"
     ;;
 *) exit 2 ;;
 esac
