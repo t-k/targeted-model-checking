@@ -1,0 +1,9 @@
+Kind	Width	Outcome
+bswap	32	pass
+ctpop	64	pass
+ctlz	32	pass
+cttz	64	fail
+abs	32	fail
+minmax	64	pass
+sat	32	pass
+fpround	64	pass

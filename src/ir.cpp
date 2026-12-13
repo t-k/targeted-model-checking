@@ -10,6 +10,7 @@
 #include "ir_return.hpp"
 #include "ir_intervals.hpp"
 #include "ir_witness.hpp"
+#include "ir_bits.hpp"
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
 #include <llvm/Bitcode/BitcodeWriter.h>
@@ -1120,6 +1121,31 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         ret(fpBits(z3::fma(fp(a.at(0)), fp(a.at(1)), fp(a.at(2)), ctx.fpa_rounding_mode())));
     } else if (f.getIntrinsicID() == Intrinsic::sqrt) {
         ret(fpBits(z3::sqrt(fp(a.at(0)), ctx.fpa_rounding_mode())));
+    } else if (f.getIntrinsicID() == Intrinsic::floor || f.getIntrinsicID() == Intrinsic::ceil ||
+               f.getIntrinsicID() == Intrinsic::trunc || f.getIntrinsicID() == Intrinsic::round ||
+               f.getIntrinsicID() == Intrinsic::rint || f.getIntrinsicID() == Intrinsic::nearbyint) {
+        auto id = f.getIntrinsicID();
+        z3::expr rm = id == Intrinsic::floor ? z3::expr(ctx, Z3_mk_fpa_rtn(ctx))
+                    : id == Intrinsic::ceil  ? z3::expr(ctx, Z3_mk_fpa_rtp(ctx))
+                    : id == Intrinsic::trunc ? z3::expr(ctx, Z3_mk_fpa_rtz(ctx))
+                    : id == Intrinsic::round ? z3::expr(ctx, Z3_mk_fpa_rna(ctx))
+                                             : ctx.fpa_rounding_mode();
+        ret(fpBits(z3::expr(ctx, Z3_mk_fpa_round_to_integral(ctx, rm, fp(a.at(0))))));
+    } else if (f.getIntrinsicID() == Intrinsic::minnum || f.getIntrinsicID() == Intrinsic::maxnum) {
+        auto x = fp(a.at(0)), y = fp(a.at(1));
+        auto r = f.getIntrinsicID() == Intrinsic::minnum
+                     ? z3::expr(ctx, Z3_mk_fpa_min(ctx, x, y))
+                     : z3::expr(ctx, Z3_mk_fpa_max(ctx, x, y));
+        ret(fpBits(r));
+    } else if (f.getIntrinsicID() == Intrinsic::bswap || f.getIntrinsicID() == Intrinsic::bitreverse ||
+               f.getIntrinsicID() == Intrinsic::ctpop || f.getIntrinsicID() == Intrinsic::ctlz ||
+               f.getIntrinsicID() == Intrinsic::cttz || f.getIntrinsicID() == Intrinsic::fshl ||
+               f.getIntrinsicID() == Intrinsic::fshr || f.getIntrinsicID() == Intrinsic::abs ||
+               f.getIntrinsicID() == Intrinsic::smax || f.getIntrinsicID() == Intrinsic::smin ||
+               f.getIntrinsicID() == Intrinsic::umax || f.getIntrinsicID() == Intrinsic::umin ||
+               f.getIntrinsicID() == Intrinsic::uadd_sat || f.getIntrinsicID() == Intrinsic::usub_sat ||
+               f.getIntrinsicID() == Intrinsic::sadd_sat || f.getIntrinsicID() == Intrinsic::ssub_sat) {
+        ret(bitIntrinsic(f.getIntrinsicID(), a, [&](auto cond, auto why) { check(cond, why); }));
     } else if (f.getIntrinsicID() == Intrinsic::expect) {
         ret(a.at(0));
     } else if (rawName == "\01__tmc.row" || rawName == "__tmc.row") {
@@ -1194,7 +1220,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             need(width(a[3]) == 64, "checked size");
             check(z3::ule(n, a[3]), "checked destination size");
         } else if (a.size() == 4)
-            need(concrete(a[3]) == 0, "volatile memory");
+            (void)concrete(a[3]);
         auto dest = a[0], src = a[1];
         bool fill = name == "memset" || name == "__memset_chk" || isa<MemSetInst>(&call);
         need(width(dest) == 128 && (fill || width(src) == 128), "memory pointer");
@@ -1301,9 +1327,10 @@ bool Machine::execute(bool inArm) {
             }
         }
     } else if (auto *inst = dyn_cast<StoreInst>(current)) {
-        need(!inst->isVolatile(), "volatile store");
-        if (inst->isAtomic())
+        if (inst->isAtomic()) {
+            need(!inst->isVolatile(), "volatile atomic operation");
             sequential(inst->getOrdering(), inst->getSyncScopeID());
+        }
         auto value = arg(0), p = arg(1);
         auto *valTy = inst->getValueOperand()->getType();
         unsigned w = bits(valTy);
@@ -1364,9 +1391,10 @@ bool Machine::execute(bool inArm) {
             s.mem.write(p, value, pointer);
         }
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
-        need(!inst->isVolatile(), "volatile load");
-        if (inst->isAtomic())
+        if (inst->isAtomic()) {
+            need(!inst->isVolatile(), "volatile atomic operation");
             sequential(inst->getOrdering(), inst->getSyncScopeID());
+        }
         auto *valTy = inst->getType();
         auto p = arg(0);
         if (valTy->isAggregateType()) {
