@@ -152,6 +152,7 @@ sequence = 'void check(unsigned n){unsigned sum=0;'+''.join(
     f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10))
 stats = check(sequence+'__CPROVER_assert(sum<=30,"many");}',reference=False)
 assert "paths=1 " in stats and "exits=30 " in stats,stats
+assert int(re.search(r"ranges=(\d+)",stats)[1]) >= 1 and int(re.search(r"queries=(\d+)",stats)[1]) <= 60,stats
 assert int(re.search(r"forwarded=(\d+)",stats)[1])>=141,stats
 check(sequence+'__CPROVER_assert(sum<30,"last");}',10,False,"n.0 = #x000fffff")
 stats = check('#include <stdlib.h>\nvoid check(unsigned n){__CPROVER_assume(n<=1);'
@@ -159,3 +160,29 @@ stats = check('#include <stdlib.h>\nvoid check(unsigned n){__CPROVER_assume(n<=1
               'for(unsigned i=0;i<n;i++){free(p);}if(n==0)free(p);}')
 assert "exits=0 " in stats,stats
 print("Loop exit scheduling and sequential loops passed")
+
+# 区間で確定した場合もCBMCの判定と照合する。区間の内部では等号と不等号を両方試す。
+sources = {
+    "mask": ("(x & 31u)", 0, 31),
+    "shift": ("(x >> 27)", 0, 31),
+    "byte": ("(unsigned char)x", 0, 255),
+    "remainder": ("(x % 31u)", 0, 30),
+    "negative": ("(x ? -30 : -2)", -30, -2),
+    "crossing": ("(x ? -1 : 1)", -1, 1),
+}
+for row in (root/"build/interval.tsv").read_text().splitlines()[1:]:
+    kind, comparison, boundary = row.split()
+    term, lo, hi = sources[kind]
+    value = {"below":lo-1,"low":lo,"middle":(lo+hi)//2,"high":hi,"above":hi+1}[boundary]
+    symbol = {"lt":"<","le":"<=","gt":">","ge":">=","eq":"==","ne":"!="}[comparison]
+    values = (lo, hi) if lo < 0 else range(lo, hi+1)
+    good = all(getattr(operator, comparison)(x, value) for x in values)
+    stats = check(f'void check(unsigned x){{int y={term};__CPROVER_assert(y {symbol} {value},"limit");}}',
+                  0 if good else 10)
+    if good and kind != "crossing":
+        assert "ranges=1 " in stats, (row, stats)
+check('void check(unsigned long long x){__CPROVER_assert((x>>63)<=1,"top");}')
+check('void check(unsigned long long x){__CPROVER_assert((x>>63)==0,"top");}', 10)
+check('void check(unsigned x){unsigned y=(x&7)+4294967294u;__CPROVER_assert(y>0,"wrap");}',10)
+check('void check(unsigned x){unsigned y=(x&7)+4294967294u;__CPROVER_assert((y&3)<=3,"mask");}')
+print("Signed, unsigned and equality interval cases passed")

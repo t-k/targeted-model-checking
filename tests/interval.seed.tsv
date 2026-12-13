@@ -1,0 +1,11 @@
+Source	Compare	Boundary
+mask	le	high
+shift	lt	above
+byte	gt	high
+remainder	ne	above
+negative	ge	low
+negative	lt	high
+crossing	le	high
+crossing	eq	middle
+mask	ne	middle
+byte	eq	above

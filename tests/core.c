@@ -31,3 +31,16 @@ void check_access(void) {
         && (align<=available) && ((align<=1) || ((off & (align-1))==0));
     assert(TmcCore_access(off,lo,hi,width,size,align,available,live,write,readonly)==valid);
 }
+
+void check_interval(void) {
+    uint64_t a,b,c,d,x,y;
+    bool strict;
+    uint32_t answer=TmcCore_interval(a,b,c,d,strict);
+    bool always=strict ? b<c : b<=c;
+    bool never=strict ? a>=d : a>d;
+    assert(answer==(always ? 1 : never ? 2 : 0));
+    if (a<=x && x<=b && c<=y && y<=d) {
+        bool actual=strict ? x<y : x<=y;
+        assert(answer==0 || actual==(answer==1));
+    }
+}
