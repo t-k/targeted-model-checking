@@ -120,3 +120,5 @@ check('unsigned a[2]={1,3};for(unsigned i=0;i<5;i++){a[i==3u]=i;}'
 check('unsigned a[2]={1,3};for(unsigned i=0;i<x;i++){a[1]=i;}'
       '__CPROVER_assert(x!=0u || a[1]==3u,"empty");',reference=False)
 print("Constant location and guarded accumulation passed")
+check('unsigned a[1]={0};for(unsigned i=0;i<5;++i){if(i!=3u){++a[0];}}'
+      '__CPROVER_assert(a[0]==5u,"skipped");',124,False)
