@@ -107,6 +107,7 @@ proof: all core-check | build
 	$(LEAN) proof/Array.lean
 	tla2tools -metadir build/array-states proof/Array.tla
 	$(LEAN) proof/Memory.lean
+	$(LEAN) proof/Scan.lean
 	$(LEAN) proof/Floating.lean
 	$(LEAN) proof/Threads.lean
 	tla2tools -metadir build/loop-states proof/Loop.tla

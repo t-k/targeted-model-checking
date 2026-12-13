@@ -52,7 +52,7 @@ check('char a[]={nondet_byte()}; A(!strlen(a));',10)
 code = 'char a[]={' + 'nondet_byte(),'*64 + '0};'
 stats = check(code + 'A(strlen(a)<=64); A(strchr(a,0)==a+strlen(a));')
 assert ' paths=1 ' in stats, stats
-check('char a[4097]; memset(a,1,sizeof a); A(strnlen(a,sizeof a)==sizeof a);',124)
+check('char a[4097]; memset(a,1,sizeof a); a[4096]=0; A(strnlen(a,sizeof a)==4096);',124)
 check('char a[4097]; memset(a,1,sizeof a); A(strnlen(a,4096)==4096);')
 check('char a[8192]; size_t n=nondet_size(); __CPROVER_assume(n<=8192); A(!memcmp(a,a,n));')
 check('char a[]={nondet_byte()}; __CPROVER_assume(a[0]==0); A(!strlen(a));')
@@ -61,3 +61,11 @@ stats = check('char a[4096]; memset(a,1,sizeof a); size_t n=nondet_size(); __CPR
 assert " scanBytes=16 " in stats, stats
 check('char a[18]; memset(a,1,18); a[16]=0; size_t n=nondet_size(); __CPROVER_assume(n<=18); A(strnlen(a,n)==(n<16?n:16));')
 check('char a[18]; memset(a,1,18); a[17]=0; size_t n=nondet_size(); __CPROVER_assume(n<=18); A(strnlen(a,n)==n);',10)
+stats = check('char a[8192],b[8192]; memset(a,1,sizeof a); memset(b,1,sizeof b); A(strnlen(a,8192)==8192); A(!memchr(a,0,8192)); A(!memcmp(a,b,8192));')
+assert " scanBytes=0 " in stats, stats
+check('char a[64]; memset(a,1,64); unsigned i=nondet_byte()%64; a[i]=0; A(strnlen(a,64)==i); A(memchr(a,0,64)==a+i);')
+check('char a[64],b[64]; memset(a,1,64); memset(b,1,64); b[63]=2; A(!memcmp(a,b,64));',10)
+check('char a[64]; memset(a,1,64); A(strnlen(a,65)==65);',10)
+check('char a[64]; memset(a,1,64); a[1]=0; A(strnlen(a,65)==1);')
+check('void *a[8]; memset(a,1,sizeof a); a[0]=a; A(strnlen((char*)a,64)<=64);',124)
+check('char a[64],b[64]; memset(a,1,64); memset(b,1,64); a[31]=b[31]=0; b[32]=2; A(!strncmp(a,b,64));')

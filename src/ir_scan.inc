@@ -22,6 +22,27 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
     }
     auto target = search ? resize(a[1], 8).simplify() : bv(0, 8);
     auto result = length ? n : bv(0, search ? 128 : 32);
+    // 任意の位置に停止条件またはポインタ表現があり得るかを一度で調べる。
+    // 全長が有効と確定しない場合は、途中停止も許す逐次検査に戻す。
+    uint64_t count;
+    if (bounded && n.is_numeral_u64(count) && count >= 64 && count <= UINT32_MAX &&
+        s.mem.valid(a[0], count, 1, false).simplify().is_true() &&
+        (!pair || s.mem.valid(a[1], count, 1, false).simplify().is_true())) {
+        auto i = expr(ctx, Z3_mk_fresh_const(ctx, "position", ctx.bv_sort(32)));
+        auto p = a[0] + resize(i, 128);
+        auto q = pair ? a[1] + resize(i, 128) : p;
+        auto x = s.mem.read(p, 1), y = pair ? s.mem.read(q, 1) : target;
+        auto stop = (pair ? x != y : x == y) || (ctx.bool_val(text) && x == 0);
+        auto tagged = s.mem.tag(p) != 0;
+        if (pair)
+            tagged = tagged || s.mem.tag(q) != 0;
+        auto witness = s.guard && z3::ult(i, bv(count, 32)) && (tagged || stop);
+        z3::expr_vector assumptions(ctx);
+        assumptions.push_back(witness);
+        ++queries;
+        if (solver.check(assumptions) == z3::unsat)
+            return result;
+    }
     auto live = ctx.bool_val(true);
     std::vector<std::pair<expr,expr>> choices;
     // Cの比較結果は符号だけが決まる。正負それぞれの全値を残す。
