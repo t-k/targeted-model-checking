@@ -206,4 +206,29 @@ void run(int n, ...) {
 }
 void check(void) { run(2, 10, 20); }
 """, 10, "data race", reference=False)
+# 記号的なva_list選択で片方のみ型不一致ならFAIL、両方一致ならPASS。
+check("""
+double sym_pick(int b, ...) {
+    va_list a[2];
+    va_start(a[0], b);
+    va_copy(a[1], a[0]);
+    (void)va_arg(a[1], int);
+    double v = va_arg(a[b & 1], double);
+    va_end(a[1]); va_end(a[0]);
+    return v;
+}
+void check(int b) { (void)sym_pick(b, 7, 1.5); }
+""", 10, "va_arg type mismatch", reference=False)
+check("""
+double sym_ok(int b, ...) {
+    va_list a[2];
+    va_start(a[0], b);
+    va_copy(a[1], a[0]);
+    (void)va_arg(a[1], double);
+    double v = va_arg(a[b & 1], double);
+    va_end(a[1]); va_end(a[0]);
+    return v;
+}
+void check(int b) { double v = sym_ok(b, 1.5, 2.5); A(v == 1.5 || v == 2.5); }
+""", 0, "", reference=False)
 print("Varargs lifetime and empty bounds checks passed")

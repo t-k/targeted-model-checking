@@ -151,7 +151,7 @@ template<class Frame> struct Threads {
                (!w.locking || !locks.at(*w.locking).owner) &&
                (!w.rwRdLocking || !rwlocks.at(*w.rwRdLocking).writer) &&
                (!w.rwWrLocking || (!rwlocks.at(*w.rwWrLocking).writer && !rwlocks.at(*w.rwWrLocking).totalReaders())) &&
-               (!w.onceWaiting || onces.at(*w.onceWaiting).state == 2);
+               (!w.onceWaiting || onces.at(*w.onceWaiting).state != 1);
     }
     void select(unsigned id, std::vector<Frame> &frames) {
         if (id != active) {

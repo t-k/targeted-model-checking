@@ -1675,17 +1675,26 @@ bool Machine::execute(bool inArm) {
         unsigned w = bits(ty), n = pointer ? 8 : (w + 7) / 8;
         need(pointer || n <= 8, "wide va_arg type");
         unsigned reqKind = pointer ? 2u : (ty->isFloatingPointTy() ? 1u : 0u);
-        uint64_t regId = 0, offVal = 0;
-        if (cur.extract(63, 32).simplify().is_numeral_u64(regId) &&
-            cur.extract(31, 0).simplify().is_numeral_u64(offVal)) {
-            if (auto it = s.varargTypes.find(regId); it != s.varargTypes.end()) {
-                size_t slotIdx = offVal / 8;
-                check(ctx.bool_val(offVal % 8 == 0 && slotIdx < it->second.size() &&
-                                   it->second[slotIdx].first == reqKind &&
-                                   (reqKind == 2u || it->second[slotIdx].second == w)),
-                      "va_arg type mismatch");
+        auto off = cur.extract(31, 0).simplify();
+        auto typeOk = ctx.bool_val(false);
+        bool unknownOrigin = false;
+        s.mem.eachRegion(cur, [&](unsigned i, const expr &match) {
+            auto it = s.varargTypes.find(uint64_t(i + 1));
+            if (it == s.varargTypes.end()) {
+                if (possible(s.guard && match))
+                    unknownOrigin = true;
+                return;
             }
-        }
+            auto slotOk = ctx.bool_val(false);
+            for (size_t idx = 0; idx < it->second.size(); ++idx) {
+                if (it->second[idx].first == reqKind &&
+                    (reqKind == 2u || it->second[idx].second == w))
+                    slotOk = slotOk || off == bv(idx * 8, 32);
+            }
+            typeOk = typeOk || (match && slotOk);
+        });
+        need(!unknownOrigin, "unknown va_list origin");
+        check(typeOk.simplify(), "va_arg type mismatch");
         auto val = resize(s.mem.load(cur, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w);
         auto next = s.mem.advance(cur, bv(8, 128), [&](auto cond, auto why) { check(cond, why); });
         s.mem.write(ap, next, true);

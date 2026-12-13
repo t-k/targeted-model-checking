@@ -102,4 +102,33 @@ check('void check(void){char b[4]="ab"; strncat(b, b, 0); A(strcmp(b,"ab")==0);}
 check('#include <pthread.h>\nvoid *w(void *p){(void)p; exit(0); return 0;} void check(void){pthread_t t; pthread_create(&t,0,w,0); pthread_join(t,0);}', reference=False)
 check('void check(void){volatile unsigned al=64; void *p=aligned_alloc(al,64); if(p){A(__CPROVER_OBJECT_SIZE(p)==64); free(p);}}', reference=False)
 check('void check(void){char b[32]; void *p=__builtin_assume_aligned(b+1,16); A(p!=0);}', 10, "violated LLVM assumption", reference=False)
+# strncatでソースの終端NULが追記先と重なるケース。
+check('void check(void){char b[4]="ab"; strncat(b, b+2, 1);}', 10, "overlapping string copy", reference=False)
+# posix_memalignの1回目失敗・2回目成功が復帰値合流で失われないことを確認する。
+check("""
+int try_twice(void) {
+    void *p = 0;
+    if (posix_memalign(&p, 16, 16) == 0) { free(p); return 0; }
+    if (posix_memalign(&p, 16, 16) == 0) { free(p); return 1; }
+    return 0;
+}
+void check(void) { A(try_twice() == 0); }
+""", 10, "assertion", reference=False)
+# llvm.assumeのalignバンドルでNULLとオフセットの有効/無効を検証する。
+llvm_root = Path(os.environ.get("LLVM_ROOT", "/opt/homebrew/opt/llvm@22"))
+for off_val, expected_rc in ((16, 0), (1, 10)):
+    ir = f"""
+declare void @llvm.assume(i1)
+define void @check() {{
+  call void @llvm.assume(i1 true) [ "align"(ptr null, i64 16, i64 {off_val}) ]
+  ret void
+}}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        bc = Path(tmp) / "align.bc"
+        subprocess.run([llvm_root / "bin/llvm-as", "-o", bc], input=ir, text=True, check=True)
+        ir_run = subprocess.run([tmc.with_name("tmc-ir"), "8", "0", "check", bc],
+                                cwd=tmp, text=True, capture_output=True, timeout=15)
+    if ir_run.returncode != expected_rc:
+        raise SystemExit(f"assume align null off={off_val}: expected {expected_rc}, got {ir_run.returncode}\n{ir_run.stdout}{ir_run.stderr}")
 print("Stdlib abs, abort and exit checks passed")

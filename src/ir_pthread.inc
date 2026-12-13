@@ -42,6 +42,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         for (auto &fr : s.frames) {
             if (fr.onceFinish) {
                 auto &once = threads.onces.at(*fr.onceFinish);
+                once.doneClock.acquire(workers[id].clock);
                 once.state = 0;
                 once.owner.reset();
             }
@@ -126,7 +127,12 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         need(a.size() == 2 && width(a[1]) == 128, "once signature");
         check(s.mem.valid(a[0], sizeof(pthread_once_t), alignof(pthread_once_t), true), "invalid once_t");
         uint64_t objId = concrete(a[0].extract(63, 32));
-        check(ctx.bool_val(objId > 0 && objId <= s.mem.regions().size() &&
+        bool isTls = false;
+        for (const auto &w : workers)
+            for (const auto &tp : w.tls)
+                if (concrete(tp.extract(63, 32)) == objId)
+                    isTls = true;
+        check(ctx.bool_val(objId > 0 && objId <= s.mem.regions().size() && !isTls &&
                            s.mem.regions()[objId - 1].storage == Storage::Global),
               "pthread_once non-static storage");
         static const pthread_once_t initial = PTHREAD_ONCE_INIT;
@@ -151,6 +157,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             if ((a[1] == code.at(f)).simplify().is_true())
                 target = f;
         need(target && target->arg_size() == 0 && target->getReturnType()->isVoidTy(), "once routine");
+        workers[id].clock.acquire(once.doneClock);
         once.state = 1;
         once.owner = id;
         push(target, &call, {});

@@ -184,12 +184,13 @@ class Memory {
         });
         return ok.simplify();
     }
+    template <class F> void eachRegion(const z3::expr &p, F f) const { each(p, f); }
     z3::expr aligned(const z3::expr &p, const z3::expr &al, const z3::expr &off) const {
         auto &c = p.ctx();
         auto pow2 = al != 0 && (al & (al - c.bv_val(1, 64))) == 0;
         auto mask = al - c.bv_val(1, 64);
         auto rel = resize(offset(p), 64) - off;
-        auto ok = p == 0 && off == 0;
+        auto ok = p == 0 && (off == 0 || (pow2 && (rel & mask) == 0));
         each(p, [&](unsigned i, const z3::expr &match) {
             const auto &o = objects[i];
             ok = ok || (match && pow2 && z3::ule(al, c.bv_val(o.alignment, 64)) &&

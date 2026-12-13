@@ -97,7 +97,10 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         if (fortified)
             check(z3::ule(totalLen, resize(a.back(), 64)), "strcat destination bounds");
         check(s.mem.valid(dstEnd, writeLen, 1, true), "strcat destination bounds");
-        checkNoOverlap(a[0], totalLen, a[1], bounded ? slen : writeLen);
+        auto srcRead = bounded
+            ? z3::ite(z3::ult(slen, resize(a[2], 64)), (slen + bv(1, 64)).simplify(), resize(a[2], 64)).simplify()
+            : writeLen;
+        checkNoOverlap(a[0], totalLen, a[1], srcRead);
         if (s.threads.workers.size() > 1)
             access(dstEnd, writeLen, false, true, false);
         s.mem.transfer(dstEnd, a[1], slen, false);
@@ -176,10 +179,14 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         auto n = resize(a[2], 128);
         limit(z3::ule(n, bv(UINT32_MAX, 128)), "allocation exceeds object model");
         // 失敗経路では出力先を変更せず、成功経路でのみ書き込む（未初期化出力先も安全に扱う）。
+        // 復帰値合流で両経路が潰れないよう排他的な選択変数でガードを分ける。
         need(pending.size() < 2048, "path budget");
+        auto okAlloc = fresh("memalign", 1) != 0;
         State failState = s;
+        failState.guard = (failState.guard && !okAlloc).simplify();
         failState.frames.back().values.insert_or_assign(&call, bv(12, 32));
         pending.push_back(std::move(failState));
+        s.guard = (s.guard && okAlloc).simplify();
         auto p = s.mem.allocate(n, Storage::Heap, unsigned(alignVal), false);
         if (s.threads.workers.size() > 1)
             access(a[0], 8, false, true, false);
