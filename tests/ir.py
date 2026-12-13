@@ -81,3 +81,21 @@ with TemporaryDirectory() as tmp:
     helper.write_text("unsigned twice(unsigned x){return x;}")
     check(source,10,extra=("--unit",helper),reference=False)
 print("LLVM memory, arithmetic, calls, linking and CBMC comparison passed")
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    case = work/"regress.c"
+    check('void check(void){\n#ifdef __CPROVER__\n__CPROVER_assert(0,"bad");\n#endif\n}',10)
+    check('void check(void){int a;int *p=&a;unsigned low;__builtin_memcpy(&low,&p,4);'
+          '__CPROVER_assert(low==0,"addr");}',124,reference=False)
+    check('void check(void){int a=4;int *p=&a;int *q;__builtin_memcpy(&q,&p,sizeof(p));'
+          '__CPROVER_assert(*q==4,"copied");}',reference=False)
+    check('struct S{int a[1],b;}; void check(void){struct S s;int *p=s.a;p[1]=1;}',10,reference=False)
+    check('struct S{int a[2],b;}; void check(void){struct S s;int *p=s.a;p[1]=1;'
+          '__CPROVER_assert(s.a[1]==1,"last");}')
+    check('void check(void){int m[2][2]; int *p=m[0]; p[2]=1;}',10,reference=False)
+    check('void check(void){int m[2][2]; int *p=m[1]; p[1]=1;'
+          '__CPROVER_assert(m[1][1]==1,"row");}')
+    check('void check(void){int a[2];int *q=a; *q=42; int *p=q+1;'
+          '__CPROVER_assert(p-1==q,"same");}')
+print("Conditional checks, provenance and subobject bounds passed")

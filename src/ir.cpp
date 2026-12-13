@@ -60,7 +60,7 @@ class Machine {
     expr bv(uint64_t n, unsigned bits = 64) { return ctx.bv_val(n, bits); }
     unsigned bits(Type *t) {
         if (t->isPointerTy() && t->getPointerAddressSpace() == 0)
-            return 64;
+            return 128;
         need(t->isIntegerTy() && t->getIntegerBitWidth() <= 128, "non-integer scalar");
         return t->getIntegerBitWidth();
     }
@@ -108,17 +108,42 @@ class Machine {
     }
     void limit(const expr &condition, const string &why) { need(!possible(s.guard && !condition), why); }
     expr address(const GEPOperator &gep) {
-        SmallMapVector<Value *, APInt, 4> factors;
-        APInt constant(64, 0);
-        need(gep.collectOffset(layout, 64, factors, constant), "unrepresentable pointer offset");
-        auto delta = resize(bv(constant.getZExtValue()), 128, true);
-        for (auto &[index, scale] : factors) {
-            auto i = eval(index);
-            need(width(i) <= 64, "wide pointer index");
-            delta = delta + resize(i, 128, true) * resize(bv(scale.getZExtValue()), 128, true);
+        auto p=eval(gep.getPointerOperand());
+        auto *ty=gep.getSourceElementType();
+        auto move=[&](const expr &amount) {
+            p=s.mem.advance(p,amount,[&](auto pred,auto why){check(pred,why);});
+        };
+        // 構造体メンバーや多次元配列の行は、親の末尾までアクセスできない。
+        auto narrow=[&](uint64_t length) {
+            need(length<=UINT32_MAX,"subobject size");
+            check(s.mem.valid(p,length,1,false),"subobject outside parent");
+            auto begin=p.extract(31,0);
+            p=z3::concat(begin+bv(length,32),z3::concat(begin,p.extract(63,0))).simplify();
+        };
+        bool first=true;
+        for(auto &idx:gep.indices()) {
+            auto i=eval(idx);
+            need(width(i)<=64,"wide pointer index");
+            if(!first) {
+                if(auto *st=dyn_cast<StructType>(ty)) {
+                    auto field=concrete(i);
+                    need(field<st->getNumElements(),"struct index");
+                    move(bv(layout.getStructLayout(st)->getElementOffset(field),128));
+                    ty=st->getElementType(field);
+                    need(sizeOf(ty)>0,"flexible array member");
+                    narrow(sizeOf(ty));
+                    continue;
+                }
+                auto *array=dyn_cast<ArrayType>(ty);
+                need(array && array->getNumElements(),"non-array subscript");
+                narrow(sizeOf(ty));
+                ty=array->getElementType();
+            }
+            first=false;
+            need(sizeOf(ty)<=UINT32_MAX,"large pointer stride");
+            move(resize(i,128,true)*bv(sizeOf(ty),128));
         }
-        return s.mem.advance(eval(gep.getPointerOperand()), delta,
-                             [&](auto pred, auto why) { check(pred, why); });
+        return p;
     }
     expr eval(const Value *v) {
         if (auto *i = dyn_cast<ConstantInt>(v)) {
@@ -127,7 +152,7 @@ class Machine {
             return ctx.bv_val(digits.c_str(), bits(i->getType()));
         }
         if (isa<ConstantPointerNull>(v))
-            return bv(0);
+            return bv(0,128);
         if (auto *g = dyn_cast<GlobalVariable>(v)) {
             need(globals.count(g), "unresolved global");
             return globals.at(g);
@@ -145,7 +170,7 @@ class Machine {
         if (isa<UndefValue>(v))
             return;
         if (t->isIntegerTy() || t->isPointerTy()) {
-            s.mem.write(p, eval(v));
+            s.mem.write(p, eval(v),t->isPointerTy());
             return;
         }
         if (auto *st = dyn_cast<StructType>(t)) {
@@ -153,14 +178,14 @@ class Machine {
             for (unsigned i = 0; i < st->getNumElements(); ++i) {
                 auto *element = v->getAggregateElement(i);
                 need(element, "struct initializer");
-                initialize((p + bv(desc->getElementOffset(i))).simplify(), element);
+                initialize((p + bv(desc->getElementOffset(i),128)).simplify(), element);
             }
         } else if (auto *a = dyn_cast<ArrayType>(t)) {
             need(a->getNumElements() <= 65536, "initializer budget");
             for (unsigned i = 0; i < a->getNumElements(); ++i) {
                 auto *element = v->getAggregateElement(i);
                 need(element, "array initializer");
-                initialize((p + bv(i * sizeOf(a->getElementType()))).simplify(), element);
+                initialize((p + bv(i * sizeOf(a->getElementType()),128)).simplify(), element);
             }
         } else
             throw std::domain_error("global type");
@@ -323,9 +348,9 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         auto p = s.mem.allocate(n, Storage::Heap, 16, name == "calloc");
         auto ok = fresh("allocation", 1) != 0;
         s.mem.object(p).live = ok;
-        ret(z3::ite(ok, p, bv(0)));
+        ret(z3::ite(ok, p, bv(0,128)));
     } else if (name == "free") {
-        need(a.size() == 1 && width(a.front()) == 64, "free signature");
+        need(a.size() == 1 && width(a.front()) == 128, "free signature");
         check(s.mem.freeable(a[0]), "invalid free");
         s.mem.release(a[0]);
     } else if (name == "memcpy" || name == "memmove" || name == "memset" || isa<MemIntrinsic>(&call)) {
@@ -341,13 +366,18 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             if (!fill) {
                 check(s.mem.valid(src, n, 1, false), "source bounds");
                 if (name == "memcpy" || isa<MemCpyInst>(&call))
-                    check(z3::ule(dest + bv(n), src) || z3::ule(src + bv(n), dest),
+                    check(z3::ule(resize(dest,64)+bv(n),resize(src,64)) || z3::ule(resize(src,64)+bv(n),resize(dest,64)),
                           "overlapping memcpy");
             }
             auto before = s.mem;
             for (unsigned i = 0; i < n; ++i) {
-                auto byte = fill ? resize(src, 8) : before.read((src + bv(i)).simplify(), 1);
-                s.mem.write((dest + bv(i)).simplify(), byte);
+                auto destination=(dest+bv(i,128)).simplify();
+                if(fill) s.mem.write(destination,resize(src,8));
+                else {
+                    auto source=(src+bv(i,128)).simplify();
+                    auto tag=before.tag(source);
+                    s.mem.write(destination,before.read(source,1),false,&tag);
+                }
             }
         }
         if (!call.getType()->isVoidTy())
@@ -383,20 +413,25 @@ bool Machine::execute() {
         auto value = arg(0), p = arg(1);
         unsigned w = bits(inst->getValueOperand()->getType());
         need(width(value) == w, "store width");
-        check(s.mem.valid(p, (w + 7) / 8, inst->getAlign().value(), true), "invalid write");
-        s.mem.write(p, value);
+        bool pointer=inst->getValueOperand()->getType()->isPointerTy();
+        check(s.mem.valid(p,pointer?8:(w+7)/8,inst->getAlign().value(),true),"invalid write");
+        s.mem.write(p,value,pointer);
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
         need(inst->isSimple(), "atomic or volatile load");
-        auto w = bits(inst->getType()), n = (w + 7) / 8;
+        bool pointer=inst->getType()->isPointerTy();
+        auto w=bits(inst->getType()), n=pointer?8:(w+7)/8;
         auto p = arg(0);
         check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
-        output(resize(s.mem.read(p, n), w));
+        output(resize(s.mem.load(p,n,pointer,[&](auto cond,auto why){limit(cond,why);}),w));
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));
     } else if (auto *inst = dyn_cast<ICmpInst>(current)) {
         auto a = arg(0), b = arg(1);
         if (inst->getOperand(0)->getType()->isPointerTy() && !inst->isEquality())
             check(a.extract(63, 32) == b.extract(63, 32), "comparison of unrelated pointers");
+        if(inst->getOperand(0)->getType()->isPointerTy()) {
+            a=resize(a,64); b=resize(b,64);
+        }
         output(compare(inst->getPredicate(), a, b));
     } else if (auto *inst = dyn_cast<BinaryOperator>(current)) {
         auto a = arg(0), b = arg(1);

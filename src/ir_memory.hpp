@@ -30,13 +30,14 @@ inline uint64_t concrete(const z3::expr &x) {
 
 enum class Storage { Global, Stack, Heap };
 struct Object {
-    z3::expr size, live, bytes;
+    z3::expr size, live, bytes, tags;
     Storage storage;
     unsigned alignment;
     bool readonly;
 };
 
-// 上位32ビットを再利用しない領域番号、下位32ビットをバイト位置とする。
+// ポインタは上から部分領域の終端、先頭、再利用しない領域番号、バイト位置の各32ビット。
+// メモリに保存する8バイトとは別に、由来とバイト順をタグで保持する。
 // 読み書きの前に領域の生存、幅、書込み権限、アラインメントを検証する。
 class Memory {
     std::vector<Object> objects;
@@ -63,11 +64,13 @@ class Memory {
         auto data = zero ? z3::const_array(address, ctx.bv_val(0, 8))
                          : ctx.constant(("@bytes." + std::to_string(objects.size())).c_str(),
                                         ctx.array_sort(address, ctx.bv_sort(8)));
-        objects.push_back({resize(size, 64), ctx.bool_val(true), data, kind, alignment, false});
-        return ctx.bv_val(uint64_t(objects.size()) << 32, 64);
+        auto end=resize(size,32);
+        auto tags=z3::const_array(address,ctx.bv_val(0,132));
+        objects.push_back({resize(size, 64), ctx.bool_val(true), data,tags, kind, alignment, false});
+        return z3::concat(end,ctx.bv_val(uint64_t(objects.size())<<32,96)).simplify();
     }
     Object &object(const z3::expr &base) {
-        auto n = concrete(base);
+        auto n = concrete(base.extract(63,0));
         need(!(n & UINT32_MAX) && n >> 32 && (n >> 32) <= objects.size(), "expected allocation base");
         return objects.at((n >> 32) - 1);
     }
@@ -79,7 +82,10 @@ class Memory {
             const auto &o = objects[i];
             if (write && o.readonly)
                 return;
-            auto allowed = match && o.live && z3::ule(off + c.bv_val(bytes, 64), o.size);
+            auto end=off+c.bv_val(bytes,64);
+            auto allowed = match && o.live && z3::ule(end,o.size)
+                && z3::uge(off,resize(p.extract(95,64),64))
+                && z3::ule(end,resize(p.extract(127,96),64));
             if (align > 1)
                 allowed = allowed && (off & c.bv_val(align - 1, 64)) == 0;
             if (align > o.alignment)
@@ -108,9 +114,16 @@ class Memory {
         auto sum = resize(offset(p), 128) + delta;
         auto &c = p.ctx();
         check(z3::ule(sum, c.bv_val(UINT32_MAX, 128)), "pointer offset overflow");
-        auto q = z3::concat(id(p), resize(sum, 32)).simplify();
+        auto q = z3::concat(p.extract(127,32), resize(sum, 32)).simplify();
         check(valid(q, 0, 1, false), "pointer outside object");
         return q;
+    }
+    z3::expr tag(const z3::expr &p) const {
+        auto result=p.ctx().bv_val(0,132);
+        each(p,[&](unsigned i,const z3::expr &match) {
+            result=z3::ite(match,z3::select(objects[i].tags,offset(p)),result);
+        });
+        return result.simplify();
     }
     z3::expr read(const z3::expr &p, unsigned count) const {
         need(count > 0 && count <= 16, "load width");
@@ -126,17 +139,41 @@ class Memory {
         });
         return result.simplify();
     }
-    void write(const z3::expr &p, const z3::expr &value) {
+    template<class Limit>
+    z3::expr load(const z3::expr &p,unsigned n,bool pointer,Limit limit) const {
+        auto raw=read(p,n);
+        auto &ctx=p.ctx();
+        auto first=tag(p).extract(131,4);
+        auto plain=ctx.bool_val(true), complete=ctx.bool_val(true);
+        for(unsigned j=0;j<n;++j) {
+            auto part=tag((p+ctx.bv_val(j,128)).simplify());
+            plain=plain && part==0;
+            if(pointer) complete=complete && part==z3::concat(first,ctx.bv_val(j+1,4));
+        }
+        if(!pointer) {
+            limit(plain,"pointer representation read as integer");
+            return raw;
+        }
+        limit(complete || (plain && raw==0),"non-pointer bytes used as pointer");
+        return first.simplify();
+    }
+    void write(const z3::expr &p, const z3::expr &value,bool pointer=false,const z3::expr *copied=nullptr) {
         auto pos = offset(p);
-        auto n = (width(value) + 7) / 8;
+        auto n = pointer ? 8 : (width(value) + 7) / 8;
         auto bits = resize(value, n * 8);
         each(p, [&](unsigned i, const z3::expr &match) {
             auto &data = objects[i].bytes;
             auto updated = data;
-            for (unsigned j = 0; j < n; ++j)
-                updated = z3::store(updated, (pos + p.ctx().bv_val(j, 32)).simplify(),
-                                    bits.extract(j * 8 + 7, j * 8).simplify());
+            auto &tags=objects[i].tags;
+            auto marked=tags;
+            for (unsigned j = 0; j < n; ++j) {
+                auto index=(pos+p.ctx().bv_val(j,32)).simplify();
+                updated=z3::store(updated,index,bits.extract(j*8+7,j*8).simplify());
+                auto mark=pointer?z3::concat(value,p.ctx().bv_val(j+1,4)):copied?*copied:p.ctx().bv_val(0,132);
+                marked=z3::store(marked,index,mark);
+            }
             data = match.is_true() ? updated : z3::ite(match, updated, data);
+            tags = match.is_true() ? marked : z3::ite(match, marked, tags);
         });
     }
 };
