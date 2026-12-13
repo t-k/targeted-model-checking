@@ -45,6 +45,7 @@ struct Object {
         bool pointer;
     };
     std::optional<Write> last = std::nullopt;
+    std::optional<z3::expr> intBase = std::nullopt;
 };
 
 // Pointers pack four 32-bit fields (MSB to LSB): subobject end, subobject start, monotonic region ID, and byte offset.
@@ -122,6 +123,8 @@ class Memory {
                 no.bytes = z3::ite(condition, other.bytes, no.bytes);
             if (!z3::eq(no.tags, other.tags))
                 no.tags = z3::ite(condition, other.tags, no.tags);
+            if (!no.intBase && other.intBase)
+                no.intBase = other.intBase;
         }
     }
     z3::expr allocate(const z3::expr &size, Storage kind, unsigned alignment, bool zero = false) {
@@ -197,6 +200,44 @@ class Memory {
                         (rel & mask) == 0);
         });
         return ok.simplify();
+    }
+    z3::expr ptrToInt(const z3::expr &p) {
+        auto &c = p.ctx();
+        auto res = c.bv_val(0, 64);
+        auto off = resize(offset(p), 64);
+        each(p, [&](unsigned i, const z3::expr &match) {
+            auto &o = objects[i];
+            if (!o.intBase) {
+                auto raw = c.constant(("@addr." + std::to_string(i)).c_str(), c.bv_sort(31));
+                uint64_t mask = o.alignment > 1 ? uint64_t(o.alignment - 1) : 0ull;
+                auto aligned31 = (resize(raw, 64) & ~c.bv_val(mask, 64)).simplify();
+                o.intBase = (c.bv_val(uint64_t(i + 1) << 36, 64) | aligned31).simplify();
+            }
+            res = z3::ite(match, (*o.intBase + off).simplify(), res);
+        });
+        return res.simplify();
+    }
+    z3::expr intToPtr(const z3::expr &v) {
+        auto &c = v.ctx();
+        auto val = resize(v, 64);
+        auto nullPtr = c.bv_val(0, 128);
+        auto invalid = z3::concat(c.bv_val(0, 64),
+                       z3::concat(c.bv_val(UINT32_MAX, 32), c.bv_val(0, 32)));
+        auto res = z3::ite(val == 0, nullPtr, invalid);
+        auto hiId = val.extract(63, 36);
+        for (unsigned i = 0; i < objects.size(); ++i) {
+            auto &o = objects[i];
+            if (!o.intBase)
+                continue;
+            auto match = hiId == c.bv_val(i + 1, 28);
+            auto rel = (val - *o.intBase).simplify();
+            auto inRange = z3::ule(rel, c.bv_val(UINT32_MAX, 64));
+            auto sz32 = resize(o.size, 32);
+            auto ptr = z3::concat(sz32, z3::concat(c.bv_val(0, 32),
+                       z3::concat(c.bv_val(i + 1, 32), resize(rel, 32))));
+            res = z3::ite(match && inRange, ptr, res);
+        }
+        return res.simplify();
     }
     // CBMC's __CPROVER_r_ok/__CPROVER_w_ok check against the full allocated object rather than subobject bounds.
     z3::expr objectValid(const z3::expr &p, const z3::expr &bytes, bool write) const {

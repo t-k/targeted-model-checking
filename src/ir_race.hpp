@@ -31,12 +31,14 @@ struct Races {
     std::map<std::pair<uint64_t,uint64_t>,Clock> released;
 
     bool access(Clock &now, unsigned thread, uint64_t start, uint64_t size,
-                bool read, bool write, bool atomic) {
+                bool read, bool write, bool atomic,
+                bool doAcquire = true, bool doRelease = true,
+                const Clock *releaseClock = nullptr) {
         if (!size)
             return true;
         auto end = start + size;
         auto region = std::make_pair(start,end);
-        if (atomic && read && released.count(region))
+        if (atomic && read && doAcquire && released.count(region))
             now.acquire(released.at(region));
         for (auto &[access,time] : history) {
             auto [lo,hi,worker,writing,indivisible] = access;
@@ -52,8 +54,8 @@ struct Races {
                 else
                     ++it;
             }
-            if (atomic)
-                released[region] = now;
+            if (atomic && doRelease)
+                released[region] = releaseClock ? *releaseClock : now;
         }
         return true;
     }

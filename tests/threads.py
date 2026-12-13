@@ -42,8 +42,8 @@ __CPROVER_assert(ok==(x==2) && n==(ok?7:x) && expect==x,"compare");}""")
 check(atomic+"""void check(void){unsigned expect=0;
 _Bool ok=atomic_compare_exchange_weak(&n,&expect,7);
 __CPROVER_assert(ok,"spurious");}""",10)
-check(atomic+'void check(void){atomic_store_explicit(&n,1,memory_order_relaxed);}',124)
-check(atomic+'void check(void){unsigned y=atomic_load_explicit(&n,memory_order_acquire);}',124)
+check(atomic+'void check(void){atomic_store_explicit(&n,1,memory_order_relaxed);}',0)
+check(atomic+'void check(void){unsigned y=atomic_load_explicit(&n,memory_order_acquire); (void)y;}',0)
 check(atomic+'void check(void){atomic_store(&n,1); __CPROVER_assert(n==2,"wrong");}',10)
 print("Sequentially consistent atomics and weak compare-exchange passed",flush=True)
 

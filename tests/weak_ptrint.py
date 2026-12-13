@@ -1,0 +1,147 @@
+"""Verify weak C11 atomics (relaxed/acquire/release/acq_rel, fences) and uintptr_t pointer-int casts."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+tmc = Path(os.environ.get("TMC_IR_TEST", root / "build/tmc")).resolve()
+
+def check(source, code=0, reason=""):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "weak.c"
+        path.write_text(source)
+        env = dict(os.environ, PATH="/bin:/usr/bin")
+        p = subprocess.run([tmc, "--engine", "independent", "--stats", path, "check"],
+                           cwd=tmp, text=True, capture_output=True, env=env, timeout=25)
+        output = p.stdout + p.stderr
+        assert p.returncode == code and reason in output, (source, p.returncode, output)
+        assert {0: "PASS check", 10: "Trace for check", 124: "UNKNOWN"}[code] in output, output
+
+# 1. Message passing: release/acquire synchronizes data write (PASS).
+check("""
+#include <pthread.h>
+#include <stdatomic.h>
+int data = 0;
+atomic_int flag = 0;
+void *prod(void *p) { (void)p; data = 42; atomic_store_explicit(&flag, 1, memory_order_release); return 0; }
+void *cons(void *p) { (void)p; if (atomic_load_explicit(&flag, memory_order_acquire)) __CPROVER_assert(data == 42, "mp"); return 0; }
+void check(void) {
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, prod, 0); pthread_create(&t2, 0, cons, 0);
+    pthread_join(t1, 0); pthread_join(t2, 0);
+}""", 0)
+
+# 2. Broken message passing: relaxed/relaxed fails with data race.
+check("""
+#include <pthread.h>
+#include <stdatomic.h>
+int data = 0;
+atomic_int flag = 0;
+void *prod(void *p) { (void)p; data = 42; atomic_store_explicit(&flag, 1, memory_order_relaxed); return 0; }
+void *cons(void *p) { (void)p; if (atomic_load_explicit(&flag, memory_order_relaxed)) __CPROVER_assert(data == 42, "mp"); return 0; }
+void check(void) {
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, prod, 0); pthread_create(&t2, 0, cons, 0);
+    pthread_join(t1, 0); pthread_join(t2, 0);
+}""", 10, "data race")
+
+# 3. Release/acquire fences with relaxed atomics synchronize data write (PASS).
+check("""
+#include <pthread.h>
+#include <stdatomic.h>
+int data = 0;
+atomic_int flag = 0;
+void *prod(void *p) {
+    (void)p; data = 77;
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&flag, 1, memory_order_relaxed);
+    return 0;
+}
+void *cons(void *p) {
+    (void)p;
+    if (atomic_load_explicit(&flag, memory_order_relaxed)) {
+        atomic_thread_fence(memory_order_acquire);
+        __CPROVER_assert(data == 77, "fence");
+    }
+    return 0;
+}
+void check(void) {
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, prod, 0); pthread_create(&t2, 0, cons, 0);
+    pthread_join(t1, 0); pthread_join(t2, 0);
+}""", 0)
+
+# 4. Store buffering: under relaxed ordering r1==0 && r2==0 is reachable (FAIL), under seq_cst it is forbidden (PASS).
+sb = """
+#include <pthread.h>
+#include <stdatomic.h>
+atomic_int x = 0, y = 0;
+int r1 = -1, r2 = -1;
+void *w1(void *p) { (void)p; atomic_store_explicit(&x, 1, ORD); r1 = atomic_load_explicit(&y, ORD); return 0; }
+void *w2(void *p) { (void)p; atomic_store_explicit(&y, 1, ORD); r2 = atomic_load_explicit(&x, ORD); return 0; }
+void check(void) {
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, w1, 0); pthread_create(&t2, 0, w2, 0);
+    pthread_join(t1, 0); pthread_join(t2, 0);
+    __CPROVER_assert(!(r1 == 0 && r2 == 0), "sb");
+}"""
+check("#define ORD memory_order_relaxed\n" + sb, 10, "assertion")
+check("#define ORD memory_order_seq_cst\n" + sb, 0)
+
+# 5. Pointer-to-integer casts: tagged pointers, alignment soundness, offset arithmetic, forged pointer rejection.
+check("""
+#include <stdint.h>
+void check(void) {
+    _Alignas(8) int x = 123;
+    uintptr_t u = (uintptr_t)&x;
+    __CPROVER_assert((u & 7u) == 0u, "aligned");
+    uintptr_t tagged = u | 5u;
+    __CPROVER_assert((tagged & 7u) == 5u, "tag");
+    int *q = (int *)(tagged & ~(uintptr_t)7u);
+    __CPROVER_assert(*q == 123, "roundtrip");
+}""", 0)
+
+# Soundness: over-aligned assertion on 1-byte-aligned char must FAIL (no false PASS).
+check("""
+#include <stdint.h>
+void check(void) {
+    char c = 1;
+    __CPROVER_assert(((uintptr_t)&c & 7u) == 0u, "overaligned");
+}""", 10, "assertion")
+
+# Offset arithmetic through uintptr_t.
+check("""
+#include <stdint.h>
+void check(void) {
+    int a[4] = {10, 20, 30, 40};
+    int *p = (int *)((uintptr_t)a + 2u * sizeof(int));
+    __CPROVER_assert(*p == 30, "arith");
+}""", 0)
+
+# Out-of-bounds via uintptr_t must FAIL.
+check("""
+#include <stdint.h>
+void check(void) {
+    int a[2] = {1, 2};
+    int *p = (int *)((uintptr_t)a + 4u * sizeof(int));
+    (void)*p;
+}""", 10, "invalid read")
+
+# Forged non-zero integer cast to pointer must FAIL on dereference.
+check("""
+#include <stdint.h>
+void check(void) {
+    int *p = (int *)(uintptr_t)0x1234u;
+    (void)*p;
+}""", 10, "invalid read")
+
+# Zero integer casts to NULL.
+check("""
+#include <stdint.h>
+void check(void) {
+    void *p = (void *)(uintptr_t)0;
+    __CPROVER_assert(p == 0, "null");
+}""", 0)
+
+print("Weak atomics and uintptr_t pointer-int checks passed")

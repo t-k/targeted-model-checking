@@ -8,6 +8,24 @@ inline void sequential(llvm::AtomicOrdering order, llvm::SyncScope::ID scope) {
          "unsupported atomic ordering or scope");
 }
 
+inline void supportedOrder(llvm::AtomicOrdering order, llvm::SyncScope::ID scope) {
+    using O = llvm::AtomicOrdering;
+    need(scope == llvm::SyncScope::System &&
+         (order == O::Monotonic || order == O::Acquire || order == O::Release ||
+          order == O::AcquireRelease || order == O::SequentiallyConsistent),
+         "unsupported atomic ordering or scope");
+}
+
+inline bool isAcquireOrder(llvm::AtomicOrdering order) {
+    using O = llvm::AtomicOrdering;
+    return order == O::Acquire || order == O::AcquireRelease || order == O::SequentiallyConsistent;
+}
+
+inline bool isReleaseOrder(llvm::AtomicOrdering order) {
+    using O = llvm::AtomicOrdering;
+    return order == O::Release || order == O::AcquireRelease || order == O::SequentiallyConsistent;
+}
+
 inline z3::expr update(llvm::AtomicRMWInst::BinOp op, const z3::expr &a, const z3::expr &b) {
     using R = llvm::AtomicRMWInst;
     switch (op) {

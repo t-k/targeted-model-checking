@@ -84,11 +84,11 @@ check('void check(unsigned n){unsigned a[4];unsigned *p=a+(n&3);'
 check('void check(void){unsigned a[4],b[4];__CPROVER_assert(a-b==0,"other");}',10,False)
 check('void check(void){unsigned char a[12];unsigned *p=(unsigned *)a,*q=(unsigned *)(a+1);'
       '__CPROVER_assert(q-p==0,"inexact");}',10,False)
-check('void check(void){unsigned a[4];__CPROVER_assert((unsigned long)a!=0,"address");}',124,False)
+check('void check(void){unsigned a[4];__CPROVER_assert((unsigned long)a!=0,"address");}',0,False)
 print("Pointer distances and unsupported address casts passed")
 
 check('unsigned a[4];void check(void){unsigned *p=a+4;__CPROVER_assert(p-a==4,"global");}')
 check('unsigned a[4];void check(void){unsigned *p=a;__CPROVER_assert(a-p==0,"global left");}')
 check('unsigned a[4],b[4];void check(void){unsigned *p=b;__CPROVER_assert(p-a==0,"distinct");}',10,False)
-check('unsigned a[4];void check(void){__CPROVER_assert((unsigned long)a!=0,"address");}',124,False)
+check('unsigned a[4];void check(void){__CPROVER_assert((unsigned long)a!=0,"address");}',0,False)
 print("Global array distances and unsupported address constants passed")

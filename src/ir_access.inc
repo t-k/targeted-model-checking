@@ -50,7 +50,8 @@ void Machine::acquireAt(const expr &p, uint64_t size) {
 }
 
 // Fold concrete accesses into the existing history; keep symbolic ranges without splitting paths by length.
-void Machine::access(const expr &p, const expr &size, bool read, bool write, bool atomic) {
+void Machine::access(const expr &p, const expr &size, bool read, bool write, bool atomic,
+                     bool doAcquire, bool doRelease, const Clock *releaseClock) {
     auto &t = s.threads;
     if (t.workers.size() == 1)
         return;
@@ -65,7 +66,15 @@ void Machine::access(const expr &p, const expr &size, bool read, bool write, boo
     need(races.history.size() + t.ranges.size() < 16384, "access history budget");
     if (fixed) {
         // Atomic reads acquire published clocks before checking against symbolic history.
-        check(ctx.bool_val(races.access(clock, t.active, at, count, read, write, atomic)), "data race");
+        if (atomic && read && !doAcquire && races.released.count({at, at + count})) {
+            auto &w = t.workers[t.active];
+            if (!w.pendingAcquire)
+                w.pendingAcquire = races.released.at({at, at + count});
+            else
+                w.pendingAcquire->acquire(races.released.at({at, at + count}));
+        }
+        check(ctx.bool_val(races.access(clock, t.active, at, count, read, write, atomic,
+                                        doAcquire, doRelease, releaseClock)), "data race");
         if (t.ranges.empty())
             return;
     }
@@ -110,6 +119,6 @@ void Machine::access(const expr &p, const expr &size, bool read, bool write, boo
             t.releases.push_back({lo, hi, live, it->second});
         it = races.released.erase(it);
     }
-    if (atomic)
-        t.releases.push_back({start, end, ctx.bool_val(true), clock});
+    if (atomic && doRelease)
+        t.releases.push_back({start, end, ctx.bool_val(true), releaseClock ? *releaseClock : clock});
 }

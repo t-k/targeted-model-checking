@@ -96,6 +96,7 @@ template<class Frame> struct Threads {
         unsigned timedCalls = 0;
         bool joined = false;
         Clock clock;
+        std::optional<Clock> releaseFence, pendingAcquire;
     };
     struct Lock {
         std::optional<unsigned> owner;
@@ -138,6 +139,14 @@ template<class Frame> struct Threads {
         z3::expr start, end, live;
         Clock clock;
     };
+    struct AtomicEntry {
+        z3::expr value;
+        bool pointer = false;
+        unsigned width = 0, writer = 0, stamp = 0;
+        bool hasRelease = false;
+        Clock releaseClock;
+    };
+    std::map<std::pair<uint64_t, uint64_t>, std::vector<AtomicEntry>> moHistory;
     std::vector<Range> ranges;
     std::vector<Release> releases;
     std::optional<unsigned> atomicOwner;

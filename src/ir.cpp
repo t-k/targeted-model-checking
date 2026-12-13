@@ -371,6 +371,10 @@ class Machine {
         if (auto *c = dyn_cast<ConstantExpr>(v)) {
             if (auto *gep = dyn_cast<GEPOperator>(c))
                 return address(*gep);
+            if (c->getOpcode() == Instruction::PtrToInt)
+                return resize(s.mem.ptrToInt(eval(c->getOperand(0))), bits(c->getType()));
+            if (c->getOpcode() == Instruction::IntToPtr)
+                return s.mem.intToPtr(eval(c->getOperand(0)));
             throw std::domain_error("unsupported constant expression");
         }
         need(!s.frames.empty() && frame().values.count(v), "unsupported value: " + v->getName().str());
@@ -1070,10 +1074,12 @@ class Machine {
             check(ok.simplify(), "assigns clause violation");
         }
     }
-    void access(const expr &p, const expr &size, bool read, bool write, bool atomic);
-    void access(const expr &p, uint64_t n, bool read, bool write, bool atomic) {
+    void access(const expr &p, const expr &size, bool read, bool write, bool atomic,
+                bool doAcquire = true, bool doRelease = true, const Clock *releaseClock = nullptr);
+    void access(const expr &p, uint64_t n, bool read, bool write, bool atomic,
+                bool doAcquire = true, bool doRelease = true, const Clock *releaseClock = nullptr) {
         if (s.threads.workers.size() > 1 && n)
-            access(p, bv(n), read, write, atomic);
+            access(p, bv(n), read, write, atomic, doAcquire, doRelease, releaseClock);
     }
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
     void consumeStep() { need(++steps <= 250000, "instruction budget"); }
@@ -1537,16 +1543,30 @@ bool Machine::execute(bool inArm) {
         frame().locals.push_back(p);
         output(p);
     } else if (auto *inst = dyn_cast<FenceInst>(current)) {
-        sequential(inst->getOrdering(), inst->getSyncScopeID());
+        auto ord = inst->getOrdering();
+        supportedOrder(ord, inst->getSyncScopeID());
+        if (s.threads.workers.size() > 1) {
+            auto &w = s.threads.workers[s.threads.active];
+            if (isReleaseOrder(ord))
+                w.releaseFence = w.clock;
+            if (isAcquireOrder(ord) && w.pendingAcquire) {
+                w.clock.acquire(*w.pendingAcquire);
+                w.pendingAcquire.reset();
+            }
+        }
     } else if (isa<AtomicRMWInst, AtomicCmpXchgInst>(current)) {
         auto *rmw = dyn_cast<AtomicRMWInst>(current);
         auto *cas = dyn_cast<AtomicCmpXchgInst>(current);
+        llvm::AtomicOrdering succOrd, failOrd;
         if (rmw) {
-            sequential(rmw->getOrdering(),rmw->getSyncScopeID());
+            succOrd = failOrd = rmw->getOrdering();
+            supportedOrder(succOrd, rmw->getSyncScopeID());
             need(!rmw->isVolatile(), "volatile atomic operation");
         } else {
-            sequential(cas->getSuccessOrdering(),cas->getSyncScopeID());
-            sequential(cas->getFailureOrdering(),cas->getSyncScopeID());
+            succOrd = cas->getSuccessOrdering();
+            failOrd = cas->getFailureOrdering();
+            supportedOrder(succOrd, cas->getSyncScopeID());
+            supportedOrder(failOrd, cas->getSyncScopeID());
             need(!cas->isVolatile(), "volatile compare-exchange");
         }
         auto *ty = current->getOperand(1)->getType();
@@ -1557,11 +1577,33 @@ bool Machine::execute(bool inArm) {
         unsigned n = pointer ? 8 : bits(ty)/8;
         auto align = rmw ? rmw->getAlign() : cas->getAlign();
         check(s.mem.valid(p,n,align.value(),true), "invalid atomic update");
-        acquireAt(p,n);
+        checkAssigns(p, bv(n, 64));
+        bool acqSucc = isAcquireOrder(succOrd), acqFail = isAcquireOrder(failOrd);
+        auto &wkr = s.threads.workers[s.threads.active];
+        bool rel = isReleaseOrder(succOrd) || wkr.releaseFence.has_value();
+        Clock relClk = isReleaseOrder(succOrd) ? wkr.clock : (wkr.releaseFence ? *wkr.releaseFence : wkr.clock);
+        if (acqSucc)
+            acquireAt(p,n);
         auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); },&forwarded);
+        auto recordMo = [&](const expr &written) {
+            uint64_t addr;
+            if (s.threads.workers.size() > 1 && resize(p, 64).simplify().is_numeral_u64(addr)) {
+                auto &hist = s.threads.moHistory[{addr, n}];
+                if (hist.empty())
+                    hist.push_back({old, pointer, pointer ? 128u : bits(ty), 0u, 0u, false, Clock{}});
+                if (hist.size() < 16) {
+                    auto &cw = s.threads.workers[s.threads.active];
+                    Clock rc = isReleaseOrder(succOrd) ? cw.clock : (cw.releaseFence ? *cw.releaseFence : cw.clock);
+                    hist.push_back({written, pointer, pointer ? 128u : bits(ty),
+                                    s.threads.active, cw.clock.stamps[s.threads.active], rel, rc});
+                }
+            }
+        };
         if (rmw) {
-            access(p,n,true,true,true);
-            s.mem.write(p,update(rmw->getOperation(),old,value),pointer);
+            auto updated = update(rmw->getOperation(),old,value);
+            access(p,n,true,true,true,acqSucc,rel,rel ? &relClk : nullptr);
+            s.mem.write(p,updated,pointer);
+            recordMo(updated);
             output(old);
         } else {
             auto equal = pointer ? resize(old,64)==resize(value,64) : old==value;
@@ -1577,7 +1619,7 @@ bool Machine::execute(bool inArm) {
                 if (possible(reject)) {
                     auto before = s;
                     s.guard = reject;
-                    access(p,n,true,false,true);
+                    access(p,n,true,false,true,acqFail,false);
                     output(z3::concat(bv(0,1),old));
                     if (!canWrite)
                         return true;
@@ -1587,15 +1629,16 @@ bool Machine::execute(bool inArm) {
                     s = std::move(before);
                 }
                 s.guard = accept;
-                access(p,n,true,true,true);
+                access(p,n,true,true,true,acqSucc,rel,rel ? &relClk : nullptr);
                 s.mem.write(p,arg(2),pointer);
+                recordMo(arg(2));
                 output(z3::concat(bv(1,1),old));
             }
         }
     } else if (auto *inst = dyn_cast<StoreInst>(current)) {
         if (inst->isAtomic()) {
             need(!inst->isVolatile(), "volatile atomic operation");
-            sequential(inst->getOrdering(), inst->getSyncScopeID());
+            supportedOrder(inst->getOrdering(), inst->getSyncScopeID());
         }
         auto value = arg(0), p = arg(1);
         auto *valTy = inst->getValueOperand()->getType();
@@ -1650,11 +1693,37 @@ bool Machine::execute(bool inArm) {
             storeAgg(storeAgg, p, value, valTy, 0);
         } else {
             bool pointer = valTy->isPointerTy();
-            check(s.mem.valid(p, pointer ? 8 : (w + 7) / 8, inst->getAlign().value(), true),
+            unsigned n = pointer ? 8 : (w + 7) / 8;
+            check(s.mem.valid(p, n, inst->getAlign().value(), true),
                   "invalid write");
-            checkAssigns(p, bv(pointer ? 8 : (w + 7) / 8, 64));
-            if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand()))
-                access(p,pointer ? 8 : (w+7)/8,false,true,inst->isAtomic());
+            checkAssigns(p, bv(n, 64));
+            if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand())) {
+                if (inst->isAtomic()) {
+                    auto ord = inst->getOrdering();
+                    auto &wkr = s.threads.workers[s.threads.active];
+                    bool rel = isReleaseOrder(ord) || wkr.releaseFence.has_value();
+                    Clock relClk = isReleaseOrder(ord) ? wkr.clock : (wkr.releaseFence ? *wkr.releaseFence : wkr.clock);
+                    uint64_t addr;
+                    if (resize(p, 64).simplify().is_numeral_u64(addr)) {
+                        auto &hist = s.threads.moHistory[{addr, n}];
+                        if (hist.empty()) {
+                            auto prev = s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); });
+                            hist.push_back({resize(prev, w), pointer, w, 0u, 0u, false, Clock{}});
+                        }
+                        access(p, n, false, true, true, false, rel, rel ? &relClk : nullptr);
+                        if (hist.size() < 16) {
+                            auto &cw = s.threads.workers[s.threads.active];
+                            Clock rc = isReleaseOrder(ord) ? cw.clock : (cw.releaseFence ? *cw.releaseFence : cw.clock);
+                            hist.push_back({value, pointer, w, s.threads.active,
+                                            cw.clock.stamps[s.threads.active], rel, rc});
+                        }
+                    } else {
+                        access(p, n, false, true, true, false, rel, rel ? &relClk : nullptr);
+                    }
+                } else {
+                    access(p, n, false, true, false);
+                }
+            }
             if (writes)
                 writes->emplace_back(p,value);
             s.mem.write(p, value, pointer);
@@ -1662,7 +1731,7 @@ bool Machine::execute(bool inArm) {
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
         if (inst->isAtomic()) {
             need(!inst->isVolatile(), "volatile atomic operation");
-            sequential(inst->getOrdering(), inst->getSyncScopeID());
+            supportedOrder(inst->getOrdering(), inst->getSyncScopeID());
         }
         auto *valTy = inst->getType();
         auto p = arg(0);
@@ -1724,9 +1793,63 @@ bool Machine::execute(bool inArm) {
             auto w = bits(valTy), n = pointer ? 8 : (w + 7) / 8;
             check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
             if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand())) {
-                if (inst->isAtomic())
-                    acquireAt(p,n);
-                access(p,n,true,false,inst->isAtomic());
+                if (inst->isAtomic()) {
+                    auto ord = inst->getOrdering();
+                    bool acq = isAcquireOrder(ord);
+                    uint64_t addr;
+                    if (ord != llvm::AtomicOrdering::SequentiallyConsistent &&
+                        resize(p, 64).simplify().is_numeral_u64(addr) &&
+                        s.threads.moHistory.count({addr, n})) {
+                        const auto &hist = s.threads.moHistory.at({addr, n});
+                        const auto &curClk = s.threads.workers[s.threads.active].clock;
+                        std::vector<size_t> readable;
+                        for (size_t k = 0; k < hist.size(); ++k) {
+                            if (hist[k].pointer != pointer || hist[k].width != w)
+                                continue;
+                            bool shadowed = false;
+                            for (size_t j = k + 1; j < hist.size(); ++j) {
+                                if (hist[j].stamp <= curClk.stamps[hist[j].writer]) {
+                                    shadowed = true;
+                                    break;
+                                }
+                            }
+                            if (!shadowed)
+                                readable.push_back(k);
+                        }
+                        if (!readable.empty()) {
+                            // Branch over all modification-order-coherent writes for weak atomics.
+                            for (size_t ri = 1; ri < readable.size(); ++ri) {
+                                need(pending.size() < 2048, "path budget");
+                                State alt = s;
+                                const auto &e = alt.threads.moHistory.at({addr, n})[readable[ri]];
+                                auto &aw = alt.threads.workers[alt.threads.active];
+                                if (e.hasRelease) {
+                                    if (acq) aw.clock.acquire(e.releaseClock);
+                                    else if (!aw.pendingAcquire) aw.pendingAcquire = e.releaseClock;
+                                    else aw.pendingAcquire->acquire(e.releaseClock);
+                                }
+                                alt.frames.back().values.insert_or_assign(current, resize(e.value, w));
+                                alt.reschedule = true;
+                                pending.push_back(std::move(alt));
+                            }
+                            const auto &chosen = hist[readable[0]];
+                            auto &wkr = s.threads.workers[s.threads.active];
+                            if (chosen.hasRelease) {
+                                if (acq) wkr.clock.acquire(chosen.releaseClock);
+                                else if (!wkr.pendingAcquire) wkr.pendingAcquire = chosen.releaseClock;
+                                else wkr.pendingAcquire->acquire(chosen.releaseClock);
+                            }
+                            access(p, n, true, false, true, false, false);
+                            output(resize(chosen.value, w));
+                            return true;
+                        }
+                    }
+                    if (acq)
+                        acquireAt(p, n);
+                    access(p, n, true, false, true, acq, false);
+                } else {
+                    access(p, n, true, false, false);
+                }
             }
             output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w));
         }
@@ -1860,8 +1983,14 @@ bool Machine::execute(bool inArm) {
     } else if (auto *inst = dyn_cast<CastInst>(current)) {
         auto op = inst->getOpcode();
         if (op == Instruction::PtrToInt) {
-            // Evaluate both pointers directly during subtraction without materializing integer addresses.
-            need(inst->hasOneUse() && pointerDifference(*inst->user_begin()), "unsupported address cast");
+            // Keep fast pointer-difference path when used solely in subtraction; otherwise materialize integer address.
+            if (inst->hasOneUse() && pointerDifference(*inst->user_begin()))
+                return true;
+            output(resize(s.mem.ptrToInt(arg(0)), bits(inst->getType())));
+            return true;
+        }
+        if (op == Instruction::IntToPtr) {
+            output(s.mem.intToPtr(arg(0)));
             return true;
         }
         if (op == Instruction::BitCast && !inst->getType()->isPointerTy() &&
