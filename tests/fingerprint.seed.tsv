@@ -1,7 +1,0 @@
-Length	Change	Content
-small	last	zero
-exact	split	sequence
-tail	last	zero
-many	reorder	sequence
-small	append	sequence
-many	start	zero
