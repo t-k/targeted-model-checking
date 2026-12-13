@@ -36,6 +36,15 @@ int main(int argc, char **argv) {
     auto minus=ctx.bv_val(-1,32);
     auto two=(a+minus*b)==(a+minus*c);
     assert(ir::linearCandidate(two));
+    auto small=a.extract(30,0);
+    assert(!ir::linearCandidate(small+small*2==small+small*3));
+    z3::expr_vector edge(ctx);
+    edge.push_back(two);
+    // 根、等号、2個の加算と最初の加算の引数をたどった時点で512要素。
+    for (unsigned i=0;i<504;++i) edge.push_back(ctx.bool_val(true));
+    assert(ir::linearCandidate(z3::mk_and(edge)));
+    edge.push_back(ctx.bool_val(true));
+    assert(!ir::linearCandidate(z3::mk_and(edge)));
     assert(!ir::linearCandidate(a+b==a+c));
     assert(!ir::linearCandidate(a+minus*b==a));
     assert(!ir::linearCandidate(a*b==b*c));

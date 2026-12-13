@@ -109,6 +109,7 @@ proof: all core-check pal-cache | build
 	$(LEAN) proof/Induction.lean
 	$(LEAN) proof/Overflow.lean
 	$(LEAN) proof/Quotient.lean
+	$(LEAN) proof/Linear.lean
 	$(LEAN) proof/IrLoop.lean
 	tla2tools -metadir build/ir-loop-states proof/IrLoop.tla
 	$(LEAN) proof/Grid.lean
