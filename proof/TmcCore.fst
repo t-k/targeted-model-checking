@@ -118,3 +118,13 @@ let advances (observed published:W.t)
       (let next = if r then W.v published else W.v observed in
        W.v observed <= next /\ W.v published <= next)}) =
   W.lt observed published
+
+// ホストの符号付き64ビット時刻をビット列で受け取る。2は不正、1はエポック以前、0は正の期限。
+let deadline (sec ns:U.t)
+  : Tot (r:W.t{W.v r = (if U.v ns >= 1000000000 then 2
+      else if U.v sec >= 9223372036854775808 \/ (U.v sec = 0 /\ U.v ns = 0) then 1
+      else 0)}) =
+  if U.lte 1000000000UL ns then 2ul
+  else if U.lte 9223372036854775808UL sec then 1ul
+  else if U.eq sec 0UL && U.eq ns 0UL then 1ul
+  else 0ul

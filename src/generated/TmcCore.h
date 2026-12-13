@@ -119,6 +119,13 @@ static inline bool TmcCore_advances(uint32_t observed, uint32_t published)
   return observed < published;
 }
 
+static inline uint32_t TmcCore_deadline(uint64_t sec, uint64_t ns)
+{
+  return
+    1000000000ULL <= ns ? 2U
+                        : 9223372036854775808ULL <= sec ? 1U : sec == 0ULL && ns == 0ULL ? 1U : 0U;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

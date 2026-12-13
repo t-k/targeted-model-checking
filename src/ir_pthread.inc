@@ -115,7 +115,12 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     };
     if (name.starts_with("pthread_cond_")) {
         auto &w = workers[id];
-        if (name=="pthread_cond_wait" && w.relock) {
+        bool timed = name=="pthread_cond_timedwait";
+        bool wait = timed || name=="pthread_cond_wait";
+        if (wait)
+            need(a.size()==(timed ? 3u : 2u) && width(a[1])==128 && (!timed || width(a[2])==128),
+                 "condition wait signature");
+        if (wait && w.relock) {
             // 通知済みの待機者は条件変数の破棄後も元のmutexを再取得する。
             check(s.mem.valid(a[1],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),true),"invalid mutex");
             auto &lock = threads.locks.at(*w.relock);
@@ -123,7 +128,14 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             w.clock.acquire(lock.released);
             lock.owner=id;
             w.relock.reset();
-            ok();
+            if (timed) {
+                // 通知前に再開した場合は時間切れ。通知と競合した場合は両方の結果を残す。
+                need(w.timedResult.has_value(),"missing timed wait result");
+                bind(&call,w.waiting ? bv(ETIMEDOUT,32) : *w.timedResult);
+                w.waiting.reset();
+                w.timedResult.reset();
+            } else
+                ok();
             return;
         }
         check(s.mem.valid(a[0],sizeof(pthread_cond_t),alignof(pthread_cond_t),true),"invalid condition");
@@ -147,8 +159,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         for (unsigned i=0;i<workers.size();++i)
             if (workers[i].waiting==key)
                 mask |= 1u<<i;
-        if (name=="pthread_cond_wait") {
-            need(a.size()==2 && width(a[1])==128,"condition wait signature");
+        if (wait) {
             check(s.mem.valid(a[1],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),true),"invalid mutex");
             auto mutex=concrete(a[1].extract(63,0));
             auto &locks=threads.locks;
@@ -156,15 +167,63 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             for (auto &other : workers)
                 if (other.waiting==key)
                     check(ctx.bool_val(other.relock==mutex),"condition bound to different mutex");
+            auto positive = ctx.bool_val(true);
+            if (timed) {
+                // 初回だけ期限を読み、再取得時には記録した値を使う。
+                static_assert(sizeof(timespec::tv_sec)==8 && sizeof(timespec::tv_nsec)==8);
+                check(s.mem.valid(a[2],sizeof(timespec),alignof(timespec),false),"invalid deadline");
+                access(a[2],sizeof(timespec),true,false,false);
+                auto field = [&](size_t offset) {
+                    auto ptr = (a[2]+bv(offset,128)).simplify();
+                    return s.mem.load(ptr,8,false,[&](auto pred,auto why){ limit(pred,why); },&forwarded);
+                };
+                auto sec = field(offsetof(timespec,tv_sec)), ns = field(offsetof(timespec,tv_nsec));
+                uint64_t seconds,nanos;
+                auto invalid = z3::uge(ns,bv(1000000000));
+                if (sec.is_numeral_u64(seconds) && ns.is_numeral_u64(nanos)) {
+                    auto kind = TmcCore_deadline(seconds,nanos);
+                    invalid = ctx.bool_val(kind==2);
+                    positive = ctx.bool_val(kind==0);
+                } else {
+                    positive = (sec > 0 || (sec == 0 && ns != 0)).simplify();
+                    invalid = invalid.simplify();
+                }
+                // 不正なナノ秒はmutexを解放せずに返す。記号値なら正常側も残す。
+                if (!invalid.is_false() && possible(s.guard && invalid)) {
+                    if (!possible(s.guard && !invalid)) {
+                        bind(&call,bv(EINVAL,32));
+                        return;
+                    }
+                    need(pending.size()<2048,"path budget");
+                    pending.push_back(s);
+                    auto &rejected = pending.back();
+                    rejected.guard = (s.guard && invalid).simplify();
+                    rejected.frames.back().values.insert_or_assign(&call,bv(EINVAL,32));
+                    rejected.reschedule = workers.size()>1;
+                    s.guard = (s.guard && !invalid).simplify();
+                }
+                // 時計はエポック以降。正の期限では通知なしの起床も時間切れもあり得る。
+                auto timeout = bv(ETIMEDOUT,32);
+                w.timedResult = positive.is_false() ? timeout :
+                    z3::ite(positive && fresh("wake",1)!=0,bv(0,32),timeout).simplify();
+            }
             auto &lock=locks.at(mutex);
             lock.released=w.clock;
             lock.owner.reset();
             w.relock=mutex;
             frame().pc=&call;
-            // 通知なしに起きる経路でも再取得はスケジューラを経由する。
+            // 期限切れでも再取得はスケジューラを経由する。
+            if (timed && (workers.size()==1 || positive.is_false()))
+                return;
+            // 通知前に待機集合を抜ける場合と、通知を消費できる場合を分ける。
             need(pending.size()<2048,"path budget");
             pending.push_back(s);
             pending.back().reschedule=true;
+            if (timed && !positive.is_true()) {
+                s.guard = (s.guard && positive).simplify();
+                if (!possible(s.guard))
+                    throw Infeasible{};
+            }
             w.waiting=key;
             return;
         }

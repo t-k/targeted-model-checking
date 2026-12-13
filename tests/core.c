@@ -4,6 +4,12 @@
 #include "generated/TmcCore.h"
 
 // 移行前の実装を参照式として残し、抽出された関数と全入力で比較する。
+void check_deadline(void) {
+    uint64_t seconds,nanos;
+    unsigned decision=TmcCore_deadline(seconds,nanos);
+    assert(decision==(nanos>=1000000000 ? 2 : ((int64_t)seconds<0 || (!seconds && !nanos))));
+}
+
 void check_acquire(void) {
     uint32_t observed,published;
     bool change=TmcCore_advances(observed,published);
@@ -63,6 +69,7 @@ void check_disjoint(void) {
 }
 
 int main(void) {
+    check_deadline();
     check_acquire();
     check_order();
     check_midpoint();

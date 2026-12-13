@@ -54,6 +54,7 @@ template<class Frame> struct Threads {
         std::optional<unsigned> joining;
         std::optional<uint64_t> locking;
         std::optional<uint64_t> waiting, relock;
+        std::optional<z3::expr> timedResult;
         bool joined = false;
         Clock clock;
     };
@@ -83,7 +84,7 @@ template<class Frame> struct Threads {
     std::vector<unsigned> trace;
     bool ready(unsigned id) const {
         auto &w = workers.at(id);
-        return !w.waiting && (!w.relock || !locks.at(*w.relock).owner) &&
+        return (!w.waiting || w.timedResult) && (!w.relock || !locks.at(*w.relock).owner) &&
                (!atomicOwner || atomicOwner==id) && !w.result && (!w.joining || workers.at(*w.joining).result) &&
                (!w.locking || !locks.at(*w.locking).owner);
     }
