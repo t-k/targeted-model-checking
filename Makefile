@@ -99,8 +99,9 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_arg_layout
 	cbmc -Isrc tests/core.c --function check_odd_inverse --z3
 	cbmc -Isrc tests/core.c --function check_aggregate_bounds
+	cbmc -Isrc tests/core.c --function check_rwlock_action
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
-	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_stack check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse check_aggregate_bounds
+	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_stack check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse check_aggregate_bounds check_rwlock_action
 
 .PHONY: pal-cache
 build/tmc-prepare-pal: tools/prepare_pal.py | build
@@ -140,6 +141,7 @@ proof: all core-check pal-cache | build
 	tla2tools -metadir build/publication-states proof/Publication.tla
 	tla2tools -metadir build/forward-states proof/Forward.tla
 	tla2tools -metadir build/condition-states proof/Condition.tla
+	tla2tools -metadir build/rwlock-states proof/RwLock.tla
 	tla2tools -metadir build/timedwait-states proof/TimedWait.tla
 	tla2tools -metadir build/tls-states proof/Tls.tla
 	tla2tools -metadir build/palguard-states proof/PalGuard.tla
@@ -326,7 +328,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear stack row byval aggregate intrinsics cprover stdlib varargs scan firstbyte threadscan publication timedwait tls; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear stack row byval aggregate intrinsics cprover stdlib varargs rwlock scan firstbyte threadscan publication timedwait tls; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -351,6 +353,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/stdlib.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/varargs.py
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/rwlock.py
 	python3 tests/flex.py
 	python3 tests/resize.py
 	python3 tests/ir.py
@@ -408,6 +411,8 @@ sanitize-ir: build/tmc
 	pict-check tests/stdlib.pict tests/stdlib.seed.tsv build/stdlib.tsv
 	pict tests/varargs.pict /e:tests/varargs.seed.tsv >build/varargs.tsv
 	pict-check tests/varargs.pict tests/varargs.seed.tsv build/varargs.tsv
+	pict tests/rwlock.pict /e:tests/rwlock.seed.tsv >build/rwlock.tsv
+	pict-check tests/rwlock.pict tests/rwlock.seed.tsv build/rwlock.tsv
 	pict tests/linear.pict /e:tests/linear.seed.tsv >build/linear.tsv
 	pict-check tests/linear.pict tests/linear.seed.tsv build/linear.tsv
 	pict tests/quotient.pict /e:tests/quotient.seed.tsv >build/quotient.tsv
@@ -464,6 +469,7 @@ sanitize-ir: build/tmc
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/cprover.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/stdlib.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/varargs.py
+	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/rwlock.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

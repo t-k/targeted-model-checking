@@ -1,0 +1,6 @@
+Init	Pattern	Outcome
+static	readers	pass
+dynamic	writer_reader	pass
+static	try	pass
+static	once	pass
+dynamic	writer_reader	fail

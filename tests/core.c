@@ -248,3 +248,17 @@ void check_aggregate_bounds(void) {
     assert(TmcCore_aggregateBounds(offset,width,limit)==
            (width>0 && (uint64_t)offset+width<=limit));
 }
+
+void check_rwlock_action(void) {
+    uint32_t op,readers,self_readers;
+    bool has_writer,self_writer;
+    uint32_t r=TmcCore_rwlockAction(op,has_writer,self_writer,readers,self_readers);
+    uint32_t expected=
+        op==0 ? (self_writer ? 3u : has_writer ? 1u : 0u) :
+        op==1 ? (has_writer ? 2u : 0u) :
+        op==2 ? ((self_writer || self_readers>0) ? 3u : (has_writer || readers>0) ? 1u : 0u) :
+        op==3 ? ((has_writer || readers>0) ? 2u : 0u) :
+        op==4 ? ((self_writer || self_readers>0) ? 0u : 3u) :
+        op==5 ? ((has_writer || readers>0) ? 3u : 0u) : 3u;
+    assert(r==expected);
+}

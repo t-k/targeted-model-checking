@@ -292,3 +292,26 @@ let aggregateBounds (offset width limit:W.t)
   : Tot (r:bool{r <==> W.v width > 0 /\ W.v offset + W.v width <= W.v limit}) =
   let wide = FStar.Int.Cast.uint32_to_uint64 in
   W.gt width 0ul && U.lte (U.add (wide offset) (wide width)) (wide limit)
+
+// rwlockの操作(0=rdlock,1=tryrdlock,2=wrlock,3=trywrlock,4=unlock,5=destroy)の結果を判定する。
+// 0=即成功、1=待機、2=EBUSY、3=違反。
+let rwlockAction (op:W.t) (has_writer self_writer:bool) (readers self_readers:W.t)
+  : Tot (r:W.t{W.v r <= 3 /\
+      (W.v op = 0 ==> (W.v r = (if self_writer then 3 else if has_writer then 1 else 0))) /\
+      (W.v op = 1 ==> (W.v r = (if has_writer then 2 else 0))) /\
+      (W.v op = 2 ==> (W.v r = (if self_writer || W.v self_readers > 0 then 3
+                                else if has_writer || W.v readers > 0 then 1 else 0))) /\
+      (W.v op = 3 ==> (W.v r = (if has_writer || W.v readers > 0 then 2 else 0))) /\
+      (W.v op = 4 ==> (W.v r = (if self_writer || W.v self_readers > 0 then 0 else 3))) /\
+      (W.v op = 5 ==> (W.v r = (if has_writer || W.v readers > 0 then 3 else 0))) /\
+      (W.v op > 5 ==> W.v r = 3)}) =
+  if W.eq op 0ul then (if self_writer then 3ul else if has_writer then 1ul else 0ul)
+  else if W.eq op 1ul then (if has_writer then 2ul else 0ul)
+  else if W.eq op 2ul then (
+    if self_writer || W.gt self_readers 0ul then 3ul
+    else if has_writer || W.gt readers 0ul then 1ul
+    else 0ul)
+  else if W.eq op 3ul then (if has_writer || W.gt readers 0ul then 2ul else 0ul)
+  else if W.eq op 4ul then (if self_writer || W.gt self_readers 0ul then 0ul else 3ul)
+  else if W.eq op 5ul then (if has_writer || W.gt readers 0ul then 3ul else 0ul)
+  else 3ul

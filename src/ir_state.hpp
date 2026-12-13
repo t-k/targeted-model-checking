@@ -77,11 +77,34 @@ class Seen {
             put(lock.destroyed);
             clock(lock.released);
         }
+        put(t.rwlocks.size());
+        for (auto &[address,rw] : t.rwlocks) {
+            put(address);
+            put(rw.writer.value_or(UINT32_MAX));
+            put(rw.destroyed);
+            put(rw.readers.size());
+            for (auto &[wid,cnt] : rw.readers) {
+                put(wid);
+                put(cnt);
+            }
+            clock(rw.writeReleased);
+            clock(rw.readReleased);
+        }
+        put(t.onces.size());
+        for (auto &[address,once] : t.onces) {
+            put(address);
+            put(once.state);
+            put(once.owner.value_or(UINT32_MAX));
+            clock(once.doneClock);
+        }
         put(t.workers.size());
         for (unsigned i=0;i<t.workers.size();++i) {
             auto &w = t.workers[i];
             put(w.joining.value_or(UINT32_MAX));
             put(w.locking.value_or(UINT64_MAX));
+            put(w.rwRdLocking.value_or(UINT64_MAX));
+            put(w.rwWrLocking.value_or(UINT64_MAX));
+            put(w.onceWaiting.value_or(UINT64_MAX));
             put(w.waiting.value_or(UINT64_MAX));
             put(w.relock.value_or(UINT64_MAX));
             put(w.tls.size());

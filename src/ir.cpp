@@ -54,6 +54,7 @@ struct Frame {
     std::vector<expr> locals;
     std::vector<unsigned> dynamicLocals;
     std::optional<expr> varargs;
+    std::optional<uint64_t> onceFinish;
     uint64_t invocation = 0, syncAtEntry = 0;
 
     Frame(const Function *f, const CallInst *call)
@@ -1888,6 +1889,7 @@ bool Machine::execute(bool inArm) {
     } else if (auto *inst = dyn_cast<ReturnInst>(current)) {
         auto *dest = frame().caller;
         auto id = frame().invocation, epoch = frame().syncAtEntry;
+        auto onceKey = frame().onceFinish;
         std::optional<expr> result;
         std::map<unsigned, expr> retPtrs;
         if (auto *rv = inst->getReturnValue()) {
@@ -1898,6 +1900,15 @@ bool Machine::execute(bool inArm) {
         for (auto &p : frame().locals)
             s.mem.release(p);
         s.frames.pop_back();
+        if (onceKey) {
+            auto &once = s.threads.onces.at(*onceKey);
+            once.state = 2;
+            once.owner.reset();
+            once.doneClock = s.threads.workers[s.threads.active].clock;
+            ++s.syncEpoch;
+            bind(dest, bv(0, 32));
+            return true;
+        }
         if (!dest) {
             if (s.threads.active) {
                 need(result && width(*result)==128,"thread result");

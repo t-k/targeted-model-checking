@@ -99,7 +99,9 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         ok();
         return;
     }
-    need((name.starts_with("pthread_mutex_") || name.starts_with("pthread_cond_")) && !a.empty() && width(a[0])==128,
+    need((name.starts_with("pthread_mutex_") || name.starts_with("pthread_cond_") ||
+          name.starts_with("pthread_rwlock_") || name == "pthread_once") &&
+             !a.empty() && width(a[0])==128,
          "unsupported pthread operation");
     auto key = concrete(a[0].extract(63,0));
     // Clangはホスト向けに翻訳する。初期化子は同じホストのヘッダから取得する。
@@ -114,6 +116,106 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         }
         return nonzero || allowZero;
     };
+    if (name == "pthread_once") {
+        need(a.size() == 2 && width(a[1]) == 128, "once signature");
+        check(s.mem.valid(a[0], sizeof(pthread_once_t), alignof(pthread_once_t), true), "invalid once_t");
+        static const pthread_once_t initial = PTHREAD_ONCE_INIT;
+        if (!threads.onces.count(key)) {
+            need(initialized(initial, true), "once initializer");
+            threads.onces[key];
+        }
+        auto &once = threads.onces.at(key);
+        if (once.state == 2) {
+            workers[id].clock.acquire(once.doneClock);
+            ok();
+            return;
+        }
+        if (once.state == 1) {
+            check(ctx.bool_val(once.owner != id), "recursive pthread_once");
+            workers[id].onceWaiting = key;
+            frame().pc = &call;
+            return;
+        }
+        Function *target = nullptr;
+        for (auto *f : targets)
+            if ((a[1] == code.at(f)).simplify().is_true())
+                target = f;
+        need(target && target->arg_size() == 0 && target->getReturnType()->isVoidTy(), "once routine");
+        once.state = 1;
+        once.owner = id;
+        push(target, &call, {});
+        frame().onceFinish = key;
+        return;
+    }
+    if (name.starts_with("pthread_rwlock_")) {
+        check(s.mem.valid(a[0], sizeof(pthread_rwlock_t), alignof(pthread_rwlock_t), true), "invalid rwlock");
+        static const pthread_rwlock_t initial = PTHREAD_RWLOCK_INITIALIZER;
+        if (name == "pthread_rwlock_init") {
+            need(a.size() == 2 && concrete(a[1]) == 0, "rwlock attributes");
+            bool isFresh = threads.rwlocks.count(key) ? threads.rwlocks.at(key).destroyed : !initialized(initial, false);
+            check(ctx.bool_val(isFresh), "rwlock already initialized");
+            threads.rwlocks[key] = {};
+            ok();
+            return;
+        }
+        if (!threads.rwlocks.count(key)) {
+            need(initialized(initial, true), "rwlock initializer");
+            threads.rwlocks[key] = {};
+        }
+        auto &rw = threads.rwlocks.at(key);
+        check(ctx.bool_val(!rw.destroyed), "destroyed rwlock");
+        need(a.size() == 1, "rwlock signature");
+        uint32_t op = name == "pthread_rwlock_rdlock"     ? 0u
+                    : name == "pthread_rwlock_tryrdlock"  ? 1u
+                    : name == "pthread_rwlock_wrlock"     ? 2u
+                    : name == "pthread_rwlock_trywrlock"  ? 3u
+                    : name == "pthread_rwlock_unlock"     ? 4u
+                    : name == "pthread_rwlock_destroy"    ? 5u : 6u;
+        need(op <= 5u, "unsupported rwlock operation");
+        uint32_t action = TmcCore_rwlockAction(
+            op, rw.writer.has_value(), rw.writer == id, rw.totalReaders(), rw.selfReaders(id));
+        if (action == 3u) {
+            check(ctx.bool_val(false),
+                  op == 4u ? "rwlock unlock without ownership"
+                : op == 5u ? "destroy locked rwlock"
+                           : "rwlock self deadlock");
+            return;
+        }
+        if (action == 2u) {
+            bind(&call, bv(EBUSY, 32));
+            return;
+        }
+        if (action == 1u) {
+            if (op == 0u)
+                workers[id].rwRdLocking = key;
+            else
+                workers[id].rwWrLocking = key;
+            frame().pc = &call;
+            return;
+        }
+        if (op == 0u || op == 1u) {
+            workers[id].clock.acquire(rw.writeReleased);
+            ++rw.readers[id];
+        } else if (op == 2u || op == 3u) {
+            workers[id].clock.acquire(rw.writeReleased);
+            workers[id].clock.acquire(rw.readReleased);
+            rw.writer = id;
+        } else if (op == 4u) {
+            if (rw.writer == id) {
+                rw.writeReleased.acquire(workers[id].clock);
+                rw.writer.reset();
+            } else {
+                rw.readReleased.acquire(workers[id].clock);
+                auto it = rw.readers.find(id);
+                if (--it->second == 0)
+                    rw.readers.erase(it);
+            }
+        } else {
+            rw.destroyed = true;
+        }
+        ok();
+        return;
+    }
     if (name.starts_with("pthread_cond_")) {
         auto &w = workers[id];
         bool timed = name=="pthread_cond_timedwait";

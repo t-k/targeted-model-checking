@@ -1,0 +1,3 @@
+Init: static,dynamic
+Pattern: readers,writer_reader,try,once
+Outcome: pass,fail

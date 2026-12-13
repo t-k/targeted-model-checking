@@ -241,6 +241,29 @@ static inline bool TmcCore_aggregateBounds(uint32_t offset, uint32_t width, uint
   return width > 0U && (uint64_t)offset + (uint64_t)width <= (uint64_t)limit;
 }
 
+static inline uint32_t
+TmcCore_rwlockAction(
+  uint32_t op,
+  bool has_writer,
+  bool self_writer,
+  uint32_t readers,
+  uint32_t self_readers
+)
+{
+  return
+    op == 0U ? self_writer ? 3U : has_writer ? 1U : 0U
+             : op == 1U ? has_writer ? 2U : 0U
+                        : op == 2U ? self_writer || self_readers > 0U ? 3U
+                                                                      : has_writer || readers > 0U ? 1U
+                                                                                                   : 0U
+                                   : op == 3U ? has_writer || readers > 0U ? 2U : 0U
+                                              : op == 4U ? self_writer || self_readers > 0U ? 0U
+                                                                                            : 3U
+                                                         : op == 5U ? has_writer || readers > 0U ? 3U
+                                                                                                 : 0U
+                                                                    : 3U;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

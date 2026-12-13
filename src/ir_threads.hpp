@@ -90,6 +90,7 @@ template<class Frame> struct Threads {
         std::optional<z3::expr> result;
         std::optional<unsigned> joining;
         std::optional<uint64_t> locking;
+        std::optional<uint64_t> rwRdLocking, rwWrLocking, onceWaiting;
         std::optional<uint64_t> waiting, relock;
         std::optional<z3::expr> timedResult;
         unsigned timedCalls = 0;
@@ -101,8 +102,31 @@ template<class Frame> struct Threads {
         bool destroyed = false;
         Clock released;
     };
+    struct RwLock {
+        std::optional<unsigned> writer;
+        std::map<unsigned, unsigned> readers;
+        bool destroyed = false;
+        Clock writeReleased, readReleased;
+        uint32_t totalReaders() const {
+            uint32_t sum = 0;
+            for (auto &[_, c] : readers)
+                sum += c;
+            return sum;
+        }
+        uint32_t selfReaders(unsigned id) const {
+            auto it = readers.find(id);
+            return it == readers.end() ? 0u : it->second;
+        }
+    };
+    struct Once {
+        unsigned state = 0; // 0=unstarted, 1=running, 2=done
+        std::optional<unsigned> owner;
+        Clock doneClock;
+    };
     std::vector<Worker> workers{1};
     std::map<uint64_t,Lock> locks;
+    std::map<uint64_t,RwLock> rwlocks;
+    std::map<uint64_t,Once> onces;
     std::map<uint64_t,bool> destroyedConditions;
     Races races;
     struct Range {
@@ -124,7 +148,10 @@ template<class Frame> struct Threads {
         auto &w = workers.at(id);
         return (!w.waiting || w.timedResult) && (!w.relock || !locks.at(*w.relock).owner) &&
                (!atomicOwner || atomicOwner==id) && !w.result && (!w.joining || workers.at(*w.joining).result) &&
-               (!w.locking || !locks.at(*w.locking).owner);
+               (!w.locking || !locks.at(*w.locking).owner) &&
+               (!w.rwRdLocking || !rwlocks.at(*w.rwRdLocking).writer) &&
+               (!w.rwWrLocking || (!rwlocks.at(*w.rwWrLocking).writer && !rwlocks.at(*w.rwWrLocking).totalReaders())) &&
+               (!w.onceWaiting || onces.at(*w.onceWaiting).state == 2);
     }
     void select(unsigned id, std::vector<Frame> &frames) {
         if (id != active) {
@@ -134,6 +161,9 @@ template<class Frame> struct Threads {
         }
         workers[id].joining.reset();
         workers[id].locking.reset();
+        workers[id].rwRdLocking.reset();
+        workers[id].rwWrLocking.reset();
+        workers[id].onceWaiting.reset();
         trace.push_back(id);
     }
 };
