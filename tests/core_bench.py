@@ -1,0 +1,50 @@
+"""F*への移行前後で出力を照合し、起動順を交互に入れ替えて初回検査を測る。"""
+from pathlib import Path
+import resource
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def cpu():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def compare(name, args, expected):
+    times = {"before": [], "after": []}
+    baseline = None
+    for i in range(10):
+        for label in (list(times) if i % 2 == 0 else list(reversed(times))):
+            binary = before if label == "before" else after
+            with tempfile.TemporaryDirectory() as work:
+                start, used = time.perf_counter(), cpu()
+                p = subprocess.run([binary, "--engine", "independent", "--stats",
+                                    "--timeout-ms", "25000", *args],
+                                   cwd=work, capture_output=True, text=True, timeout=30)
+                times[label].append(((time.perf_counter()-start)*1000, (cpu()-used)*1000))
+                assert p.returncode == expected, p
+                assert ("n.0 = #x000fffff" if expected else "PASS") in p.stdout, p
+                if baseline is None:
+                    baseline = p.stdout, p.stderr
+                assert baseline == (p.stdout, p.stderr), p
+    for label, rows in times.items():
+        wall, used = map(statistics.median, zip(*rows))
+        print(f"{name} {label} wall={wall:.2f}ms cpu={used:.2f}ms", flush=True)
+
+
+root = Path(__file__).resolve().parents[1]
+before = Path(sys.argv[1]).resolve()
+after = root/"build/tmc"
+compare("kernel", ["--unit", root/"src/reuse.c", "-D__CPROVER__", "--unwind", "9",
+                   root/"tests/kernel.c", "main"], 0)
+compare("induct", ["--induct", root/"examples/ir_loop.c", "check"], 0)
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)/"sequence.c"
+    prefix = 'void check(unsigned n){unsigned sum=0;'+''.join(
+        f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10))
+    for limit, result in [(30,0), (29,10)]:
+        path.write_text(prefix+f'__CPROVER_assert(sum<={limit},"many");}}')
+        compare(f"limit={limit}", [path,"check"], result)
