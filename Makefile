@@ -129,6 +129,9 @@ proof: all core-check | build
 	cbmc src/reuse.c tests/kernel.c --unwind 9 --unwinding-assertions
 	sh proof/verify.sh
 	python3 tests/contracts.py
+	pict tests/palguard.pict /e:tests/palguard.seed.tsv >build/palguard.tsv
+	pict-check tests/palguard.pict tests/palguard.seed.tsv build/palguard.tsv
+	python3 tests/palguard.py
 
 bench: all build/simd
 	build/simd --bench

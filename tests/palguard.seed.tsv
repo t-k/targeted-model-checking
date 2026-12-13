@@ -1,0 +1,8 @@
+Engine	Divisor	Call
+independent	one	direct
+independent	zero	direct
+independent	over	direct
+independent	last	guarded
+external	zero	skipped
+cbmc	over	direct
+full	zero	direct
