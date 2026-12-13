@@ -1,0 +1,7 @@
+Shape	Effect	Expect
+simple	scalar	correct
+shared	pointer	caseBad
+fall	array	correct
+implicit	scalar	defaultBad
+fall	pointer	defaultBad
+shared	array	correct

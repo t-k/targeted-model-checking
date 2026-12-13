@@ -1,0 +1,92 @@
+"""多方向分岐の合流と各分岐の検査を独立に照合する。"""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import statistics
+import sys
+
+root = Path(__file__).resolve().parents[1]
+tmc = Path(os.environ.get("TMC_IR_TEST", root/"build/tmc")).resolve()
+
+
+def check(source, expected=0, reference=True, binary=tmc):
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work)/"switch.c"
+        path.write_text(source)
+        start = time.perf_counter()
+        p = subprocess.run([binary, "--engine", "llvm", "--stats", "--timeout-ms", "15000", path, "check"],
+                           cwd=work, text=True, capture_output=True, timeout=20,
+                           env=dict(os.environ, PATH="/usr/bin:/bin"))
+        elapsed = 1000*(time.perf_counter()-start)
+        assert p.returncode == expected and ("Trace for check" if expected else "PASS check") in p.stdout, (source,p)
+        if reference:
+            other = subprocess.run(["cbmc",path,"--function","check","--unwind","8",
+                                    "--unwinding-assertions","--slice-formula"], cwd=work,
+                                   capture_output=True,text=True,timeout=20)
+            assert other.returncode == expected, (source,other.stdout[-600:])
+        return dict((k,int(v)) for k,v in re.findall(r"(\w+)=(\d+)",p.stderr)), p.stdout, elapsed
+
+
+def sequence(count, limit):
+    body = "".join(f"switch((x>>{2*i})&3u){{case 0:break;case 1:s+=1;break;"
+                   "case 2:s+=2;break;default:s+=3;}" for i in range(count))
+    return 'void check(unsigned x){unsigned s=0;'+body+f'__CPROVER_assert(s<={limit},"sum");}}'
+
+
+if len(sys.argv)==2:
+    before = Path(sys.argv[1]).resolve()
+    for limit in (18,17):
+        runs = {before:[],tmc:[]}
+        for i in range(3):
+            for binary in ([before,tmc] if i%2==0 else [tmc,before]):
+                stats,out,elapsed = check(sequence(6,limit),0 if limit==18 else 10,False,binary)
+                if limit==17:
+                    assert "#x00000fff" in out,out
+                runs[binary].append(elapsed)
+                if i==0:
+                    print(limit,binary,stats,flush=True)
+        print(limit,[round(statistics.median(v),2) for v in runs.values()],flush=True)
+    sys.exit(0)
+
+rows = (root/"build/switch.tsv").read_text().splitlines()[1:]
+for row in rows:
+    shape,effect,expect = row.split()
+    decl,target,read = {
+        "scalar":("unsigned y=0;","y","y"),
+        "pointer":("unsigned a[]={0,1,2,3,4};unsigned *p=a;","p","*p"),
+        "array":("unsigned a[2]={0,0};","a[x&1]","a[x&1]")}[effect]
+    one = "case 1:" + ("case 3:" if shape=="shared" else "") + target+"+=1;"
+    two = "case 2:"+target+"+=2;break;"
+    default = "" if shape=="implicit" else "default:"+target+"+=4;"
+    values = [4 if default else 0,3 if shape=="fall" else 1,2,1 if shape=="shared" else (4 if default else 0)]
+    if expect!="correct":
+        values[1 if expect=="caseBad" else 0] += 1
+    source = ("void check(unsigned n){unsigned x=n&3;"+decl+"switch(x){"+one+
+              ("" if shape=="fall" else "break;")+two+default+"}"+
+              "unsigned expected[]={"+",".join(map(str,values))+"};"+
+              f'__CPROVER_assert({read}==expected[x],"value");}}')
+    stats,_,_ = check(source,0 if expect=="correct" else 10)
+    assert stats["paths"]==1 and stats["joins"]>=2,stats
+print("Switch differential cases passed",len(rows),flush=True)
+
+check('void check(unsigned x){unsigned y=0;switch(x){case 1:y=8/x;break;'
+      'case 2:y=1;break;}__CPROVER_assert(x!=1||y==8,"guard");}')
+check('void check(unsigned x){unsigned y=0;switch(x){case 0:y=8/x;break;'
+      'case 2:y=1;break;}__CPROVER_assert(y!=77,"guard");}',10)
+check('void check(unsigned x){unsigned y=0;switch(x){case 1:__CPROVER_assume(0);break;'
+      'case 2:y=1;break;}__CPROVER_assert(x!=1,"call");}')
+check('void check(unsigned x){unsigned y=0;switch(x){case 1:__CPROVER_assert(0,"arm");break;'
+      'case 2:y=1;break;}__CPROVER_assert(y<2,"call");}',10)
+check('void check(unsigned x){unsigned y=0;for(unsigned i=0;i<3;i++){switch((x+i)&3){'
+      'case 1:y++;continue;case 2:y+=2;break;default:y+=3;}y++;}__CPROVER_assert(y<=12,"loop");}')
+check('void check(void){unsigned y=0,x=2;switch(x){case 1:__CPROVER_assert(0,"dead");break;'
+      'case 2:y=1;break;}__CPROVER_assert(y==1,"constant");}')
+for limit in (48,47):
+    stats,out,_ = check(sequence(16,limit),0 if limit==48 else 10)
+    assert stats["paths"]==1 and stats["joins"]==48 and stats["steps"]<1000,stats
+    if limit==47:
+        assert "#xffffffff" in out,out
+    print("16 switches",limit,stats,flush=True)

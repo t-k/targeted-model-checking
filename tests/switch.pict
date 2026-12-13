@@ -1,0 +1,3 @@
+Shape: simple, shared, fall, implicit
+Effect: scalar, pointer, array
+Expect: correct, caseBad, defaultBad
