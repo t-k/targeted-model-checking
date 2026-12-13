@@ -1,10 +1,11 @@
 """符号なし整数の直接検査で各ラベルと合流後の値を照合する。"""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-tmc = root/"build/tmc"
+tmc = Path(os.environ.get("TMC_NATIVE_TEST",root/"build/tmc")).resolve()
 
 
 def check(source, expected=0, compare=True):
@@ -71,3 +72,17 @@ with tempfile.TemporaryDirectory() as work:
                            text=True,capture_output=True,timeout=10)
         assert p.returncode==result and marker+" check" in p.stdout and "native check" in p.stderr,p
 print("Direct switch cache invalidation passed")
+
+body = "unsigned s=0;" + "".join(
+    f"switch((n>>{2*i})&3u){{case 0:break;case 1:s+=1;break;case 2:s+=2;break;default:s+=3;}}"
+    for i in range(16))
+proof = check(body+'__CPROVER_assert(s<=48,"sum");')
+assert "joins=48 " in proof and "queries=0 " in proof,proof
+bad = check(body+'__CPROVER_assert(s<=47,"sum");',10)
+assert "n = #xffffffff" in bad and "queries=0 " in bad,bad
+short = "unsigned s=0;"+"switch(n){case 0:break;case 1:s+=1;break;default:s+=2;}"*4
+middle = check(short+'__CPROVER_assert(s!=4,"middle");',10)
+assert "n = #x00000001" in middle and "queries=1 " in middle,middle
+check('__CPROVER_assume(n==1);'+short+'__CPROVER_assert(s==4,"assume");')
+check('__CPROVER_assume(n==1);'+short+'__CPROVER_assert(s!=4,"assume");',10)
+print("Direct switch endpoints, SMT fallback and assumptions passed")

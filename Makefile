@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -62,6 +62,9 @@ test: all kernel build/budget build/simd test-ir build/group build/trip build/ar
 	build/simd build/simd.tsv
 	pict tests/native.pict /e:tests/native.seed.tsv > build/native.tsv
 	pict-check tests/native.pict tests/native.seed.tsv build/native.tsv
+	pict tests/direct_switch.pict /e:tests/direct_switch.seed.tsv >build/direct_switch.tsv
+	pict-check tests/direct_switch.pict tests/direct_switch.seed.tsv build/direct_switch.tsv
+	python3 tests/direct_switch.py
 	python3 tests/native.py
 	python3 tests/differential.py
 	build/budget
@@ -97,6 +100,7 @@ proof: all core-check | build
 	$(LEAN) proof/Returns.lean
 	tla2tools -metadir build/returns-states proof/Returns.tla
 	tla2tools -metadir build/switch-states proof/Switch.tla
+	tla2tools -metadir build/direct-switch-states proof/DirectSwitch.tla
 	tla2tools -metadir build/batch-states proof/Batch.tla
 	tla2tools -metadir build/grid-states proof/Grid.tla
 	$(LEAN) proof/Array.lean
@@ -298,7 +302,9 @@ mutation-ir: | build
 
 .PHONY: sanitize-loops
 sanitize: sanitize-loops
-sanitize-loops: | build
+sanitize-loops: build/tmc-clang build/tmc-ir | build
+	pict tests/direct_switch.pict /e:tests/direct_switch.seed.tsv >build/direct_switch.tsv
+	pict-check tests/direct_switch.pict tests/direct_switch.seed.tsv build/direct_switch.tsv
 	pict tests/grid.pict /e:tests/grid.seed.tsv >build/grid.tsv
 	pict-check tests/grid.pict tests/grid.seed.tsv build/grid.tsv
 	pict tests/arrays.pict /e:tests/arrays.seed.tsv >build/arrays.tsv
@@ -306,6 +312,7 @@ sanitize-loops: | build
 	pict tests/loops.pict /e:tests/loops.seed.tsv >build/loops.tsv
 	pict-check tests/loops.pict tests/loops.seed.tsv build/loops.tsv
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DLLVM_ROOT='"$(LLVM_ROOT)"' src/tmc.cpp $(LDLIBS) -lz3 -o build/tmc-san
+	TMC_NATIVE_TEST=build/tmc-san python3 tests/direct_switch.py
 	TMC_NATIVE_TEST=build/tmc-san python3 tests/loops.py
 	TMC_NATIVE_TEST=build/tmc-san python3 tests/grid.py
 	TMC_NATIVE_TEST=build/tmc-san python3 tests/arrays.py

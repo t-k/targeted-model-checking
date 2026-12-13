@@ -48,19 +48,23 @@ def scale():
             path = Path(tmp)/"switch.c"
             path.write_text(sequence(16,limit))
             commands = {
+                "independent":[tmc,"--engine","independent","--stats","--timeout-ms","15000",path,"check"],
                 "tmc":[tmc,"--engine","llvm","--stats","--timeout-ms","15000",path,"check"],
                 "cbmc":["cbmc",path,"--function","check","--unwind","8","--unwinding-assertions",
                         "--slice-formula","--trace"],
             }
             runs = {name:[] for name in commands}
             for i in range(5):
-                for name in (list(commands) if i%2==0 else list(reversed(commands))):
+                for name in list(commands)[i%3:]+list(commands)[:i%3]:
                     with tempfile.TemporaryDirectory() as work:
                         start,used = time.perf_counter(),cpu()
                         p = subprocess.run(commands[name],cwd=work,capture_output=True,text=True,timeout=20)
                         runs[name].append((1000*(time.perf_counter()-start),1000*(cpu()-used)))
                         assert p.returncode==(0 if limit==48 else 10),p
-                        if name=="tmc":
+                        if name=="independent":
+                            assert "native check queries=0 " in p.stderr and "joins=48 " in p.stderr,p
+                            assert ("PASS check" if limit==48 else "x = #xffffffff") in p.stdout,p
+                        elif name=="tmc":
                             assert "paths=1 joins=48 " in p.stderr,p
                             assert ("PASS check" if limit==48 else "#xffffffff") in p.stdout,p
                         else:

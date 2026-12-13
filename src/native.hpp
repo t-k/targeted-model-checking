@@ -1,5 +1,7 @@
 #pragma once
 #include "common.hpp"
+#include "generated/TmcCore.h"
+#include "ir_witness.hpp"
 #include "trip.hpp"
 #include "array.hpp"
 #include "grid.hpp"
@@ -239,15 +241,28 @@ class Executor : public Cursor {
             ++report.simplified;
             return;
         }
-        auto &s = smt();
-        ++report.queries;
-        s.push();
-        s.add(bad);
-        auto result = s.check();
-        if (result == z3::unknown)
-            throw Unsupported{};
-        if (result == z3::sat) {
-            auto m = s.get_model();
+        std::optional<z3::model> model;
+        // 前提条件を登録した場合は必ずそのソルバーで調べる。候補の不成立は証明に使わない。
+        if (!solver && report.joins>=8 && !loopLevel) {
+            std::map<string,z3::expr> inputs;
+            for (auto &name : parameters)
+                inputs.emplace(name,ctx.bv_const(name.c_str(),32));
+            model = ir::endpointModel(bad,inputs);
+        }
+        if (!model) {
+            auto &s = smt();
+            ++report.queries;
+            s.push();
+            s.add(bad);
+            auto result = s.check();
+            if (result == z3::sat)
+                model = s.get_model();
+            s.pop();
+            if (result == z3::unknown)
+                throw Unsupported{};
+        }
+        if (model) {
+            auto &m = *model;
             std::ostringstream out;
             out << "Trace for " << report.name << " at token " << pos << " (" << label << ")\n";
             for (auto &name : parameters)
@@ -259,7 +274,6 @@ class Executor : public Cursor {
             }
             report.trace = out.str();
         }
-        s.pop();
     }
     Value binary(const string &op, const Value &a, const Value &b) {
         auto x = a.bits, y = b.bits;
@@ -380,23 +394,25 @@ class Executor : public Cursor {
         if (take("else"))
             block(depth + 1);
         path = outer;
-        for (auto &[name, a] : arrays)
-            a.element = z3::ite(test, taken.at(name).element, a.element).simplify();
-        for (auto &[name, v] : vars) {
-            auto &a = yes.at(name);
-            if (!z3::eq(a.bits, v.bits))
-                v = {z3::ite(test, a.bits, v.bits),
-                     {std::min(a.range.lo, v.range.lo), std::max(a.range.hi, v.range.hi)}};
-        }
-        if (!probe)
-            ++report.joins;
+        merge(test,yes,taken);
     }
+    void merge(const z3::expr &test, const State &yes, const Arrays &taken);
+    void selection(unsigned depth);
     void loop(bool counted, unsigned depth);
-    void block(unsigned depth) {
+    void block(unsigned depth, bool arm = false) {
         require(depth < 64);
-        expect("{");
+        if (!arm)
+            expect("{");
         std::vector<string> locals;
-        while (!take("}")) {
+        while (arm ? peek()!="}" && peek()!="case" && peek()!="default" && peek()!="break" : !take("}")) {
+            if (take("switch")) {
+                selection(depth);
+                continue;
+            }
+            if (arm && peek()=="{") {
+                block(depth+1);
+                continue;
+            }
             if (take("__CPROVER_assert")) {
                 assertion();
                 continue;
@@ -431,6 +447,7 @@ class Executor : public Cursor {
                 continue;
             }
             if (take("unsigned")) {
+                require(!arm);
                 take("int");
                 auto name = id();
                 require(!vars.count(name) && !arrays.count(name));
@@ -506,6 +523,7 @@ class Executor : public Cursor {
     }
 };
 
+#include "native_switch.inc"
 #include "native_grid.inc"
 #include "native_array.inc"
 

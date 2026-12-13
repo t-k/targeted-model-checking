@@ -1,0 +1,107 @@
+// 同じ条件でスカラーと配列を選ぶ。区間はどちらの腕の値も覆う。
+inline void Executor::merge(const z3::expr &test, const State &yes, const Arrays &taken) {
+    for (auto &[name,a] : arrays) {
+        auto &other = taken.at(name).element;
+        if (!z3::eq(other,a.element))
+            a.element = z3::ite(test,other,a.element).simplify();
+    }
+    for (auto &[name,v] : vars) {
+        auto &a = yes.at(name);
+        if (!z3::eq(a.bits,v.bits))
+            v.bits = z3::ite(test,a.bits,v.bits);
+        v.range = {TmcCore_envelope(false,a.range.lo,v.range.lo),
+                   TmcCore_envelope(true,a.range.hi,v.range.hi)};
+    }
+    if (!probe)
+        ++report.joins;
+}
+
+inline void Executor::selection(unsigned depth) {
+    require(depth < 64);
+    expect("(");
+    auto key = expression().bits;
+    expect(")");
+    expect("{");
+
+    // defaultが途中にあっても、後ろのcaseが一致するときには直接入らない。
+    auto start = pos;
+    auto rest = ctx.bool_val(true);
+    std::set<uint32_t> labels;
+    std::map<size_t,z3::expr> guards;
+    std::optional<size_t> fallback;
+    unsigned nested = 0;
+    while (nested || peek()!="}") {
+        auto label = pos;
+        if (take("{"))
+            ++nested;
+        else if (take("}"))
+            --nested;
+        else if (!nested && take("case")) {
+            require(std::isdigit((unsigned char)peek()[0]));
+            auto value = atom(0);
+            expect(":");
+            require(labels.insert(uint32_t(value.range.lo)).second);
+            auto match = key==value.bits;
+            guards.emplace(label,match);
+            rest = rest && !match;
+        } else if (!nested && take("default")) {
+            require(!fallback);
+            expect(":");
+            fallback = label;
+        } else
+            next();
+    }
+    if (fallback)
+        guards.emplace(*fallback,rest);
+    pos = start;
+
+    auto initial = vars;
+    auto saved = arrays;
+    auto outer = path;
+    State done;
+    Arrays finished;
+    // defaultがない場合、不一致の入力では分岐前の状態をそのまま使う。
+    bool hasExit = !fallback;
+    if (hasExit) {
+        done = initial;
+        finished = saved;
+    }
+    std::optional<z3::expr> fall;
+    while (!take("}")) {
+        auto it = guards.find(pos);
+        require(it!=guards.end());
+        auto when = it->second;
+        if (take("case"))
+            next();
+        else
+            expect("default");
+        expect(":");
+        if (fall) {
+            // 直前から流れてきた入力だけが直前の書き込みを引き継ぐ。
+            merge(when,initial,saved);
+            when = *fall || when;
+        } else {
+            vars = initial;
+            arrays = saved;
+        }
+        path = outer && when;
+        block(depth+1,true);
+        bool stop = take("break");
+        if (stop)
+            expect(";");
+        if (!stop && peek()!="}") {
+            fall = when;
+            continue;
+        }
+        fall.reset();
+        if (hasExit)
+            merge(!when,done,finished);
+        done = std::move(vars);
+        finished = std::move(arrays);
+        hasExit = true;
+    }
+    require(hasExit && !fall);
+    path = outer;
+    vars = std::move(done);
+    arrays = std::move(finished);
+}

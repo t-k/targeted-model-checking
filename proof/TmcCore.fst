@@ -84,3 +84,11 @@ let arm (same_loop header back at_end straight hazard:bool)
   else if at_end then 2ul
   else if straight && not hazard then 1ul
   else 0ul
+
+// 合流後の端点は元のどちらかで、両方の区間を外側から覆う。
+let envelope (upper:bool) (a b:U.t)
+  : Tot (r:U.t{(U.v r = U.v a \/ U.v r = U.v b) /\
+      (if upper then U.v a <= U.v r /\ U.v b <= U.v r
+       else U.v r <= U.v a /\ U.v r <= U.v b)}) =
+  if U.lt a b then (if upper then b else a)
+  else (if upper then a else b)

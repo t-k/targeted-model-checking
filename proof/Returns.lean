@@ -74,3 +74,14 @@ theorem selected {S : Type} (run : Nat → S) (actual : Nat) (initial : S)
       simp [merge, h, ih covered]
 
 end Tmc.Switch
+
+namespace Tmc.Switch
+
+-- 新しいラベルへ直接入る入力は初期状態から、直前から来た入力は更新後の状態から実行する。
+theorem fallthrough {S : Type} (initial prior : S) (step : S → S) (direct fall : Prop)
+    [Decidable direct] (exclusive : ¬(direct ∧ fall)) (post : S → Prop) :
+    ((direct ∨ fall) → post (step (if direct then initial else prior))) ↔
+    ((direct → post (step initial)) ∧ (fall → post (step prior))) :=
+  Tmc.Returns.continuation direct fall exclusive initial prior (fun state => post (step state))
+
+end Tmc.Switch

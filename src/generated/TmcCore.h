@@ -84,6 +84,11 @@ TmcCore_arm(bool same_loop, bool header, bool back, bool at_end, bool straight, 
   return !same_loop || header || back ? 0U : at_end ? 2U : straight && !hazard ? 1U : 0U;
 }
 
+static inline uint64_t TmcCore_envelope(bool upper, uint64_t a, uint64_t b)
+{
+  return a < b ? upper ? b : a : upper ? a : b;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */
