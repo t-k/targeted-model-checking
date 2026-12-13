@@ -96,4 +96,15 @@ check("free(heap);","A(heap[0]==1);",True,alloc)
 check("free(heap);","A(heap[0]==1);",False,alloc,order="join",reverse=True)
 check("A(heap[0]==1);","A(reallocarray(heap,x,2)==0);",False,
       "heap=malloc(8); __CPROVER_assume(heap!=0); heap[0]=1; __CPROVER_assume(x>((size_t)-1)/2);")
+
+# 剰余以外の被除数の出現を無視すると、1023以上の入力で成立する競合を見落とす。
+check("A(a[n]==0);","a[0]=0;",True,"__CPROVER_assume(x==1023); n=x%1023;",size=1024)
+check("A(a[n]==0);","a[x%5]=0;",True,"__CPROVER_assume(x==35); n=x%7;")
+check("A(a[n]==0);","a[0]=0;",False,"__CPROVER_assume(x==1024); n=x%1023;",size=1024)
+out = check("A(a[n]==0);","a[1019]=0;",True,"n=x%1023;",size=1024)
+assert "x.0 = #x00000000000003fb" in out and "residues=0 " not in out and "residues=" in out, out
+# 同じ入力を2種類の除数で使う場合、代表値の範囲外でも反例が残る。
+check("A(a[n]==0);","a[x%5]=0;",True,"n=x%7; __CPROVER_assume(x>7 && x<40);")
+check("A(a[n]==0);","a[0]=0;",True,"n=x%7; __CPROVER_assume(x>=7 && x<10);")
+check("A(a[n]==0);","a[0]=0;",False,"n=x%7; __CPROVER_assume(x>=8 && x<10);")
 print("Concurrent scans and symbolic access ranges passed")

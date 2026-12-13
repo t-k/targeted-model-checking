@@ -284,3 +284,23 @@ for label, body in [
                 assert p.returncode == 0 and "PASS check" in p.stdout,p
                 assert " scanSummaries=1 scanBytes=0 " in p.stderr,p
         print(f"scan {label} wall={statistics.median(samples):.5f}s")
+
+# 終端を1023通りから選ぶ。走査と書き込みの重なる例と重ならない例を照合する。
+for pos, expected in [(6024,0), (5000,10)]:
+    samples = []
+    for _ in range(9):
+        with tempfile.TemporaryDirectory() as work:
+            src = Path(work)/"threadscan.c"
+            src.write_text("""#include <pthread.h>
+#include <string.h>
+char a[8192]; size_t n;
+void *worker(void *p){__CPROVER_assert(strlen(a)==n,"value");return p;}
+void check(size_t x){pthread_t t;n=5001+x%1023; memset(a,1,sizeof a);a[n]=0;
+pthread_create(&t,0,worker,0);""" + f"a[{pos}]=1;pthread_join(t,0);}}")
+            start = time.perf_counter()
+            p = subprocess.run([tmc,"--engine","independent","--stats",src,"check"],
+                               cwd=work,capture_output=True,text=True,timeout=20)
+            samples.append(time.perf_counter()-start)
+            assert p.returncode == expected and ("data race" if expected else "PASS check") in p.stdout,p
+            assert "scanBytes=0 " in p.stderr and "residues=0 " not in p.stderr,p
+    print(f"threadscan offset={pos} wall={statistics.median(samples):.5f}s")

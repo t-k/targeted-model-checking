@@ -50,3 +50,12 @@ theorem Tmc.Threads.overlap (a b n m : Nat) :
     exact ⟨max a b, by omega⟩
   · rintro ⟨i, h⟩
     omega
+
+-- ほかに被除数を参照しない問合せでは剰余の全域を代表値で網羅する。
+theorem Tmc.Threads.residue (d : Nat) (hd : 0 < d) (p : Nat → Prop) :
+    (∃ x, p (x % d)) ↔ ∃ x, x < d ∧ p x := by
+  constructor
+  · rintro ⟨x, h⟩
+    exact ⟨x % d, Nat.mod_lt x hd, h⟩
+  · rintro ⟨x, lt, h⟩
+    exact ⟨x, by rwa [Nat.mod_eq_of_lt lt]⟩

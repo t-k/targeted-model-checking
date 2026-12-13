@@ -117,6 +117,29 @@ class Machine {
         inputs.emplace(name, x);
         return x;
     }
+    // 経路条件を含む問合せ全体で、入力が同じ剰余を通してしか現れない場合を探す。
+    // x%dをxで置き換えてx<dを課すと、得られるモデルは元の式も満たす。
+    std::vector<expr> remainders;
+    unsigned residues = 0;
+    expr representative(expr goal) {
+        for (auto &rem : remainders) {
+            auto x = rem.arg(0);
+            z3::expr_vector from(ctx), to(ctx);
+            from.push_back(rem);
+            to.push_back(expr(ctx, Z3_mk_fresh_const(ctx, "residue", x.get_sort())));
+            auto probe = goal.substitute(from, to);
+            if (z3::eq(probe, goal))
+                continue;
+            from.set(0, x);
+            if (!z3::eq(probe, probe.substitute(from, to)))
+                continue;
+            from.set(0, rem);
+            to.set(0, x);
+            goal = goal.substitute(from, to) && z3::ult(x, rem.arg(1));
+            ++residues;
+        }
+        return goal;
+    }
     // 経路を捨てるのは充足不能が確認できた場合だけ。
     bool possible(const expr &guard, bool model = false) {
         auto g = guard.simplify();
@@ -126,7 +149,7 @@ class Machine {
             return true;
         ++queries;
         z3::expr_vector assumptions(ctx);
-        assumptions.push_back(g);
+        assumptions.push_back(representative(g));
         auto result = solver.check(assumptions);
         need(result != z3::unknown, "inconclusive solver");
         return result == z3::sat;
@@ -845,7 +868,7 @@ class Machine {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                       << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
-                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
+                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
     }
 };
 
@@ -1162,8 +1185,20 @@ bool Machine::execute(bool inArm) {
         if (auto *disjoint = dyn_cast<PossiblyDisjointInst>(inst))
             if (disjoint->isDisjoint())
                 check((a & b) == 0, "disjoint operands");
-        output(binary(inst->getOpcode(), a, b, wrap && wrap->hasNoSignedWrap(),
-                      wrap && wrap->hasNoUnsignedWrap(), verify));
+        auto value = binary(inst->getOpcode(), a, b, wrap && wrap->hasNoSignedWrap(),
+                            wrap && wrap->hasNoUnsignedWrap(), verify);
+        if (inst->getOpcode() == Instruction::URem && remainders.size() < 16) {
+            auto rem = value.simplify();
+            uint64_t d;
+            if (rem.is_app() && (rem.decl().decl_kind() == Z3_OP_BUREM_I ||
+                                 rem.decl().decl_kind() == Z3_OP_BUREM) &&
+                rem.arg(0).is_const() && rem.arg(0).decl().decl_kind() == Z3_OP_UNINTERPRETED &&
+                rem.arg(1).is_numeral_u64(d) && d &&
+                std::none_of(remainders.begin(), remainders.end(),
+                             [&](const expr &prior) { return z3::eq(prior, rem); }))
+                remainders.push_back(rem);
+        }
+        output(value);
     } else if (auto *inst = dyn_cast<CastInst>(current)) {
         auto op = inst->getOpcode();
         if (op == Instruction::PtrToInt) {
