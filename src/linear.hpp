@@ -6,7 +6,7 @@
 #include <unordered_map>
 
 namespace ir {
-// 問い合わせ内で同じ式は同じ整数にする。未対応の部分式は値域だけを残す。
+// Map identical subexpressions to the same integer within a query; preserve only value bounds for unsupported subterms.
 class Linear {
     using E=z3::expr;
     z3::context &ctx;
@@ -39,7 +39,7 @@ class Linear {
             throw Skip{};
         auto kind=x.decl().decl_kind();
         auto w=x.is_bv()?x.get_sort().bv_size():0;
-        // LLVMが128ビットの演算を検査する際に付ける1ビットも扱う。
+        // Also support the extra 1-bit extension LLVM adds when checking 128-bit arithmetic.
         if (w>129 || x.num_args()>remaining)
             throw Skip{};
         remaining-=x.num_args();
@@ -102,7 +102,7 @@ public:
         auto known=cache.find(x.id());
         if (known!=cache.end()) return known->second;
         auto result=evaluate(x,depth);
-        // バイト列の合成を各比較に展開せず、等式で同じ整数に結び付ける。
+        // Tie byte concatenations to a shared integer via equality instead of expanding them into every comparison.
         if (x.is_bv() && x.decl().decl_kind()==Z3_OP_CONCAT && x.get_sort().bv_size()%32==0 &&
             x.arg(x.num_args()-1).get_sort().bv_size()==8) {
             auto word=opaque(x);
@@ -113,7 +113,7 @@ public:
     }
 };
 
-// 分岐合流で生じた広い加減算が複数ある場合に絞る。複雑な式では元の検査を使う。
+// Restrict to formulas with multiple wide additions/subtractions from branch joins; use the original check otherwise.
 inline bool linearCandidate(const z3::expr &goal) {
     std::vector<z3::expr> nodes{goal};
     std::unordered_set<unsigned> seen;
@@ -132,7 +132,7 @@ inline bool linearCandidate(const z3::expr &goal) {
     return false;
 }
 
-// 緩和後の反例は元の配列や未対応演算と矛盾し得る。充足不能だけを採用する。
+// Models of the relaxed formula may violate original array or unsupported operations; accept only unsat results.
 inline bool linearUnsat(const z3::expr &goal) {
     try {
         Linear lift(goal.ctx());

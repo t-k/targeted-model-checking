@@ -17,8 +17,8 @@
 
 namespace tmc {
 
-// 可変長配列の行がポインタへ暗黙変換される箇所に限り、宣言時に確定済みの行バイト数を渡す。
-// 変換対象が存在しない翻訳単位ではASTとビットコードを一切変更しない。
+// Only where a VLA row decays to a pointer, pass the row byte size fixed at declaration time.
+// Translation units without such decays leave the AST and bitcode completely untouched.
 class RowBoundsRewriter {
     clang::ASTContext &ctx;
     clang::FunctionDecl *helper = nullptr;
@@ -60,7 +60,7 @@ class RowBoundsRewriter {
             ctx, fd, clang::SourceLocation(), clang::SourceLocation(), nullptr, sizeTy,
             nullptr, clang::SC_None, nullptr);
         fd->setParams({p0, p1});
-        // 通常のC識別子では書けないシンボル名を使い、利用者定義との衝突を防ぐ。
+        // Use a symbol name not expressible as a normal C identifier to avoid colliding with user definitions.
         fd->addAttr(clang::AsmLabelAttr::CreateImplicit(ctx, "__tmc.row"));
         helper = fd;
         return helper;
@@ -75,7 +75,7 @@ class RowBoundsRewriter {
         auto ty = sub->getType();
         if (!ty->isArrayType() || !ty->isVariablyModifiedType())
             return false;
-        // 配列変数そのものは確保時点で全体境界を持つため、部分オブジェクトの行だけを狭める。
+        // Array variables already carry full allocation bounds, so narrow only subobject rows.
         return !llvm::isa<clang::DeclRefExpr>(sub->IgnoreParens());
     }
 
@@ -90,7 +90,7 @@ class RowBoundsRewriter {
                 ctx, ctx.VoidPtrTy, clang::CK_BitCast, decay, nullptr, clang::VK_PRValue,
                 clang::FPOptionsOverride());
         }
-        // 式ではなく型へのsizeofを生成し、宣言時に評価済みのVLA寸法を副作用なしで取り出す。
+        // Emit sizeof on the type rather than an expression to extract the declaration-time VLA size without side effects.
         auto *argSize = new (ctx) clang::UnaryExprOrTypeTraitExpr(
             clang::UETT_SizeOf, ctx.getTrivialTypeSourceInfo(arrayTy, loc), ctx.getSizeType(),
             loc, loc);
@@ -151,8 +151,8 @@ class RowBoundsRewriter {
         }
     }
 
-    // __builtin_(dynamic_)object_sizeの第1引数は元のポインタ由来を保つ必要がある。
-    // ポインタの由来をたどる式のArrayToPointerDecayは包まず、添字や条件式など評価される内側のみ書き換える。
+    // The first argument to __builtin_(dynamic_)object_size must preserve its original pointer provenance.
+    // Do not wrap ArrayToPointerDecay along pointer-provenance paths; rewrite only evaluated subexpressions such as indices and conditions.
     void rewriteObjectSizeArg(clang::Expr *arg) {
         if (!arg || !visited.insert(arg).second)
             return;
@@ -239,7 +239,7 @@ class RowBoundsRewriter {
         if (!s || !visited.insert(s).second)
             return s;
         if (auto *u = llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(s)) {
-            // CではVLA型やVLA式のsizeofは評価されるため、その範囲だけ走査する。
+            // In C, sizeof on a VLA type or VLA expression is evaluated, so traverse only those operands.
             if (u->getKind() == clang::UETT_SizeOf) {
                 if (u->isArgumentType()) {
                     auto argTy = u->getArgumentType();

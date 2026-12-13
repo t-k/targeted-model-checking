@@ -1,5 +1,5 @@
-// 値や時計を更新する前に、実際に読み取る公開元を確定する。
-// 同じ実行順のまま再開するため、不一致側には現在の命令を残す。
+// Resolve the release source actually read before updating values or clocks.
+// Keep the current instruction on the mismatch branch to resume with the same schedule.
 void Machine::acquireAt(const expr &p, uint64_t size) {
     auto &t = s.threads;
     if (t.workers.size() == 1 || (t.releases.empty() && t.races.released.empty()))
@@ -39,7 +39,7 @@ void Machine::acquireAt(const expr &p, uint64_t size) {
         clock.acquire(published);
         return true;
     };
-    // 具体値同士はRaces::accessが処理する。各入力に対して有効な公開元は高々一つ。
+    // Concrete intervals are handled by Races::access; at most one release is active per input.
     if (!fixed)
         for (auto &[region,published] : t.races.released)
             if (take(start == bv(region.first) && end == bv(region.second), published))
@@ -49,7 +49,7 @@ void Machine::acquireAt(const expr &p, uint64_t size) {
             return;
 }
 
-// 具体値は既存の履歴にまとめる。記号的な区間は長さごとの経路に分けずに保持する。
+// Fold concrete accesses into the existing history; keep symbolic ranges without splitting paths by length.
 void Machine::access(const expr &p, const expr &size, bool read, bool write, bool atomic) {
     auto &t = s.threads;
     if (t.workers.size() == 1)
@@ -64,13 +64,13 @@ void Machine::access(const expr &p, const expr &size, bool read, bool write, boo
     auto &races = t.races;
     need(races.history.size() + t.ranges.size() < 16384, "access history budget");
     if (fixed) {
-        // アトミック読取りは公開された時計を取り込んでから記号的な履歴と照合する。
+        // Atomic reads acquire published clocks before checking against symbolic history.
         check(ctx.bool_val(races.access(clock, t.active, at, count, read, write, atomic)), "data race");
         if (t.ranges.empty())
             return;
     }
     auto end = (start + n).simplify();
-    // 空区間は他の区間の内部にあっても重ならない。
+    // An empty range does not overlap even if contained within another range.
     auto overlap = [&](const expr &lo, const expr &hi) {
         return n != 0 && lo != hi && z3::ult(start, hi) && z3::ult(lo, end);
     };
@@ -91,14 +91,14 @@ void Machine::access(const expr &p, const expr &size, bool read, bool write, boo
     }
     if (!write)
         return;
-    // 以前の公開を残すのは、新しい書込みと1バイトも重ならない入力だけ。
+    // Retain prior releases only for inputs that overlap no byte of the new write.
     for (auto &r : t.releases)
         r.live = (r.live && !overlap(r.start, r.end)).simplify();
     t.releases.erase(std::remove_if(t.releases.begin(), t.releases.end(),
                      [](const auto &r) { return r.live.is_false(); }), t.releases.end());
     if (fixed)
         return;
-    // 具体的な公開範囲でも、生存条件が記号的になったら条件付きの履歴へ移す。
+    // Even for concrete released ranges, move them to conditional history once liveness becomes symbolic.
     for (auto it = races.released.begin(); it != races.released.end();) {
         auto lo = bv(it->first.first), hi = bv(it->first.second);
         auto live = (!overlap(lo, hi)).simplify();

@@ -14,8 +14,8 @@
 #include <optional>
 #include <cctype>
 
-// 対象は外部状態を持たないunsignedの関数だけ。構文を読み飛ばさず、
-// 翻訳できないときは翻訳単位ごと呼び出し側に返す。
+// Supports only stateless unsigned functions; rather than skipping unsupported syntax,
+// reject the entire translation unit back to the caller when translation fails.
 namespace native {
 struct Unsupported {};
 inline void require(bool condition) {
@@ -99,7 +99,7 @@ struct Cursor {
     }
 };
 
-// 区間の上限が32ビットを超える演算では、折り返しを無視せず全域に戻す。
+// When an operation's upper bound exceeds 32 bits, reset to the full range instead of ignoring wraparound.
 struct Range {
     uint64_t lo = 0, hi = UINT32_MAX;
 };
@@ -141,7 +141,7 @@ class Executor : public Cursor {
     z3::context &ctx;
     std::optional<z3::solver> solver;
     State vars;
-    // 各配列を、任意の位置@slotにある値を返す式で保持する。
+    // Represent each array as an expression giving the value at an arbitrary @slot position.
     struct Array {
         std::vector<uint32_t> shape;
         z3::expr element;
@@ -203,8 +203,8 @@ class Executor : public Cursor {
         p.set("som_blowup", 4u);
         return e.simplify(p);
     }
-    // 条件付きの多項式をそのままビット展開すると、高価な乗算が残る。
-    // ガードを両方の定数で置き換えても恒真なら、元の式も恒真である。
+    // Bit-blasting conditional polynomials directly leaves expensive multipliers intact.
+    // If substituting both boolean constants for a guard yields a tautology, the original formula is valid too.
     bool tautology(z3::expr e, unsigned budget) {
         e = simplify(e);
         if (e.is_true())
@@ -239,7 +239,7 @@ class Executor : public Cursor {
             return;
         }
         auto goal = path && !condition;
-        // 登録済みの前提にも同じ商が現れる可能性がある。
+        // Registered solver assumptions may also contain the same quotient.
         if (hasDivision && (!solver || solver->assertions().empty()))
             goal = ir::reduceQuotient(goal);
         auto bad = simplify(goal);
@@ -248,7 +248,7 @@ class Executor : public Cursor {
             return;
         }
         std::optional<z3::model> model;
-        // 前提条件を登録した場合は必ずそのソルバーで調べる。候補の不成立は証明に使わない。
+        // Always check via the solver when assumptions are registered; never treat candidate failure as a proof.
         if (!solver && report.joins>=8 && !loopLevel) {
             std::map<string,z3::expr> inputs;
             for (auto &name : parameters)
@@ -534,7 +534,7 @@ class Executor : public Cursor {
 #include "native_grid.inc"
 #include "native_array.inc"
 
-// 最初の2回は候補の生成にだけ使う。任意のkで本文を再実行して保存性を確認する。
+// Use the first two iterations only to synthesize candidates; re-run the body for symbolic k to prove preservation.
 inline void Executor::loop(bool counted, unsigned depth) {
     require(++loopWork <= 4096);
     if (recording)
@@ -591,7 +591,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
     }
     expect(")");
     auto body = pos;
-    // 内側の試行実行を記録から外し、任意の反復でのアクセスだけを親へ渡す。
+    // Exclude inner trial runs from recording and pass only symbolic-iteration accesses to the parent.
     auto parent = recording;
     recording = nullptr;
     auto initial = vars;
@@ -623,7 +623,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
     };
     auto wasProbe = probe;
     auto entered = normal(binary(cmp, initial.at(index), Value{limit}).bits != bv(0));
-    // 閉形式を作れない場合でも、実際に到達する初回の違反は失わない。
+    // Even if no closed form can be built, preserve any violation actually reached on the first iteration.
     auto before = report;
     auto priorTrial = firstTrial;
     firstTrial = true;
@@ -694,11 +694,11 @@ inline void Executor::loop(bool counted, unsigned depth) {
                              : trip(start, limit, up, cmp == "<=" || cmp == ">=", step);
     prove(z3::implies(outer, trips.safe));
     auto n = trips.count;
-    // 三角数を独立の記号として扱うと、保存性の検査では除算も巨大な積も不要。
+    // Treating the triangular number as an independent symbol avoids division and large products in preservation checks.
     vars = stateAt(k, t);
     if (vars.count(limitName))
         prove(vars.at(limitName).bits == limit);
-    // 内側の終了判定には実行中の外側の反復範囲を引き継ぐ。
+    // Carry the enclosing outer loop bounds into inner termination checks.
     path = outer && z3::ult(k, n);
     run();
     path = outer;
@@ -707,7 +707,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
     for (auto &[name, v] : vars)
         if (!z3::eq(v.bits, nextState.at(name).bits))
             prove(normal(v.bits - nextState.at(name).bits) == bv(0));
-    // 内側の初回は実際の値で検査できる。書き込み後の反復と後続文は、外側で分離を証明するまで保留する。
+    // The first inner iteration can use concrete values; defer post-write iterations and trailing statements until outer disjointness is proved.
     probe = wasProbe || (priorTrial && stores != priorStores);
 
     auto finalArrays = saved;
@@ -726,7 +726,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
         path = outer && z3::ult(k, n);
         auto current = stateAt(k, quadratic ? triangle(k) : bv(0));
         if (!saved.empty() && loopLevel == 1) {
-            // 実際の反復範囲で依存関係を先に確認し、成立した場合だけ反例を報告する。
+            // Verify dependences over the actual iteration range first, and report counterexamples only if they hold.
             Events events;
             events.axes.push_back(k);
             recording = &events;

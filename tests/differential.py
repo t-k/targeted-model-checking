@@ -1,4 +1,4 @@
-"""固定シードの小さなCプログラムを独立したCBMCで比較する。"""
+"""Compare small fixed-seed C programs against standalone CBMC."""
 from pathlib import Path
 import random
 import subprocess

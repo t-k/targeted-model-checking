@@ -1,4 +1,4 @@
-"""専用ライブラリの内容、移動後の起動、成功記録の分離を検査する。"""
+"""Check private library contents, relocated execution, and cache isolation."""
 import hashlib
 from pathlib import Path
 import shutil
@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as tmp:
 print("Toolchain relocation and cache checks passed",expected)
 
 
-# 実行中のビルドを変更せず、同じオブジェクトからの再リンクだけを検査する。
+# Test relinking from the same object files without modifying the active build.
 if packaged:
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)

@@ -1,4 +1,4 @@
-"""同じ検査とヘッダに対する初回の実時間とCPU時間を秒で比較する。"""
+"""Compare cold wall-clock and CPU seconds on the same checks and header."""
 import resource
 import statistics
 import subprocess

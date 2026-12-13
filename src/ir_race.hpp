@@ -7,8 +7,8 @@
 #include <tuple>
 
 namespace ir {
-// 各成分は、そのスレッドから同期によって観測した最後の時刻。
-// 逐次一貫なアトミック変数でも、異なる変数間には無条件で順序を付けない。
+// Each entry is the latest timestamp observed from that thread via synchronization.
+// Even for sequentially consistent atomics, do not unconditionally order distinct variables.
 struct Clock {
     static constexpr unsigned capacity = 32;
     std::array<unsigned,capacity> stamps{};

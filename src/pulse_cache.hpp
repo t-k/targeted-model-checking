@@ -3,7 +3,7 @@
 #include <set>
 
 namespace pal_contract {
-// tools/prepare_pal.pyと同じ順序でF*の版、実行ファイル、ライブラリ全体を識別する。
+// Fingerprint the F* version, binary, and entire library in the same order as tools/prepare_pal.py.
 inline string environmentKey(const fs::path &root) {
     auto fstar = program("fstar.exe");
     std::set<string> files{fstar.string()};
@@ -19,7 +19,7 @@ inline string environmentKey(const fs::path &root) {
     return digest(hashes);
 }
 
-// 事前検証は任意。不完全な記録は通常のF*検証へ戻す。
+// Pre-verification is optional; incomplete cache entries fall back to normal F* verification.
 inline bool checkedLibrary(const fs::path &dir) {
     try {
         if (fs::is_symlink(dir))

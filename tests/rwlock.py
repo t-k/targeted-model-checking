@@ -1,4 +1,4 @@
-"""pthread_rwlock_*とpthread_onceの排他・共有・同期・ライフサイクル違反を検証する。"""
+"""Verify exclusion, sharing, synchronization, and lifecycle violations for pthread_rwlock_* and pthread_once."""
 import os
 from pathlib import Path
 import subprocess
@@ -96,19 +96,19 @@ void check(void) {{
     check(src, 10 if fail else 0)
 print("RwLock and pthread_once PICT cases passed", len(rows))
 
-# ライフサイクル・所有権違反の検出。
+# Detect lifecycle and ownership violations.
 check("pthread_rwlock_t rw=PTHREAD_RWLOCK_INITIALIZER; void check(void){pthread_rwlock_unlock(&rw);}", 10, "rwlock unlock without ownership")
 check("pthread_rwlock_t rw; void check(void){pthread_rwlock_init(&rw,0); pthread_rwlock_wrlock(&rw); pthread_rwlock_destroy(&rw);}", 10, "destroy locked rwlock")
 check("pthread_rwlock_t rw=PTHREAD_RWLOCK_INITIALIZER; void check(void){pthread_rwlock_wrlock(&rw); pthread_rwlock_rdlock(&rw);}", 10, "rwlock self deadlock")
 check("pthread_rwlock_t rw=PTHREAD_RWLOCK_INITIALIZER; void check(void){pthread_rwlock_rdlock(&rw); pthread_rwlock_wrlock(&rw);}", 10, "rwlock self deadlock")
-# データ競合検出（rwlockなしで共有書込みするreader）。
+# Detect data races (readers writing shared state without an exclusive rwlock).
 check("""
 pthread_rwlock_t rw=PTHREAD_RWLOCK_INITIALIZER;
 unsigned shared=0;
 void *w(void *p){(void)p; pthread_rwlock_rdlock(&rw); shared=1; pthread_rwlock_unlock(&rw); return 0;}
 void check(void){pthread_t t1,t2; pthread_create(&t1,0,w,0); pthread_create(&t2,0,w,0); pthread_join(t1,0); pthread_join(t2,0);}
 """, 10, "data race")
-# 自動記憶域のpthread_once_tはPOSIX UBとして検出し、TLSのpthread_once_tはスレッドごとに1回初期化する。
+# Flag automatic-storage pthread_once_t as POSIX UB, and initialize TLS pthread_once_t once per thread.
 check("void f(void){} void check(void){pthread_once_t c=PTHREAD_ONCE_INIT; pthread_once(&c,f);}", 10, "pthread_once non-static storage")
 check("""
 _Thread_local pthread_once_t tls_once=PTHREAD_ONCE_INIT;
@@ -127,7 +127,7 @@ void check(void){
     pthread_create(&t2,0,tls_w,0);
     pthread_join(t1,0); pthread_join(t2,0);
 }""")
-# pthread_once初期化中に別スレッドが待機している状態でpthread_exitしても再試行して完了できる。
+# If the initializing thread calls pthread_exit while another waits in pthread_once, the waiter can retry and finish.
 check("""
 pthread_once_t once_ctl=PTHREAD_ONCE_INIT;
 unsigned calls=0, done=0;

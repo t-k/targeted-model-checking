@@ -15,7 +15,7 @@
 #include <iostream>
 #include <sstream>
 
-// Clang自身にターゲット、SDK、ヘッダ探索順と診断オプションを解決させる。
+// Let Clang resolve the target, SDK, header search order, and diagnostic options.
 static bool compile(std::vector<const char *> args, bool summary) {
     auto path = std::filesystem::canonical(args.front()).string();
     clang::DiagnosticOptions opts;
@@ -33,12 +33,12 @@ static bool compile(std::vector<const char *> args, bool summary) {
     if (!clang::CompilerInvocation::CreateFromArgs(*inv, flags.drop_front(), *diag, path.c_str()))
         return false;
     inv->getFrontendOpts().DisableFree = false;
-    // 使い捨てのファイル名がビットコードや再利用のキーに残らないようにする。
+    // Prevent temporary filenames from leaking into bitcode or cache reuse keys.
     if (summary) {
         auto &inputs = inv->getFrontendOpts().Inputs;
         if (inputs.size()!=1 || !inputs.front().isFile())
             return false;
-        // サニタイザーが参照できる名前付きのファイルを、この翻訳単位だけに用意する。
+        // Provide a named file visible to sanitizers only for this translation unit.
         constexpr auto name = "/__tmc_virtual__/pal.c";
         auto memory = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
         if (!memory->addFile(name,0,llvm::MemoryBuffer::getMemBufferCopy(read_file(args.back()),name)))
@@ -52,14 +52,14 @@ static bool compile(std::vector<const char *> args, bool summary) {
     clang::CompilerInstance instance(inv);
     instance.createVirtualFileSystem(fs);
     instance.createDiagnostics();
-    // コマンドラインのグローバル設定を再解析せず、各入力に別のLLVMContextを使う。
+    // Use a separate LLVMContext per input without reparsing global command-line options.
     if (inv->getFrontendOpts().ProgramAction!=clang::frontend::EmitBC)
         return false;
     tmc::RowEmitBCAction emit;
     return instance.ExecuteAction(emit) && !instance.getDiagnostics().hasErrorOccurred();
 }
 
-// 各入力と各入口に専用の出力先を使う。永続キャッシュへの公開は親だけが行う。
+// Use dedicated outputs per input and per entry point; only the parent publishes to the persistent cache.
 int main(int argc, char **argv) try {
     if (argc < 10)
         return 2;
@@ -126,7 +126,7 @@ int main(int argc, char **argv) try {
             if (!task.get())
                 return 2;
     }
-    // 翻訳の完了順はリンク順やキャッシュの識別子に影響させない。
+    // Keep translation completion order from affecting link order or cache identifiers.
     for (int i=start; i<end; i+=2) {
         identity += digest(read_file(argv[i+1]));
         files.emplace_back(argv[i+1]);

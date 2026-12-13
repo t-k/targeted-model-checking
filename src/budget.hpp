@@ -15,7 +15,7 @@ namespace tmc_budget {
 inline volatile sig_atomic_t interrupted = 0;
 inline void interrupt(int sig) { interrupted = sig; }
 
-// CLIの単一スレッドでforkする前に割り込みを捕捉する。
+// Catch interrupts in the single-threaded CLI before forking.
 struct Signals {
     struct sigaction previous[3]{};
     const int names[3] = {SIGINT, SIGTERM, SIGHUP};
@@ -42,7 +42,7 @@ struct Signals {
 };
 
 inline void stop(pid_t worker) {
-    // 回収する前ならPIDを再利用されない。専用のプロセスグループだけを停止する。
+    // Reaping hasn't happened yet so the PID cannot be reused; stop only its dedicated process group.
     kill(-worker, SIGTERM);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     if (kill(-worker, 0) == 0)
@@ -50,7 +50,7 @@ inline void stop(pid_t worker) {
     while (waitpid(worker, nullptr, 0) < 0 && errno == EINTR) {
     }
 #ifdef __linux__
-    // PID 1がゾンビを回収しないコンテナでも、引き取った孫を残さない。
+    // Reap adopted grandchildren even in containers where PID 1 does not reap zombies.
     while (waitpid(-worker, nullptr, 0) >= 0 || errno == EINTR) {
     }
 #endif
@@ -75,7 +75,7 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
 #endif
     std::cout.flush();
     std::cerr.flush();
-    // 親だけがプロセスグループを設定する。子はパイプのEOFまで検証を開始しない。
+    // Only the parent sets the process group; the child waits for pipe EOF before starting verification.
     int gate[2];
     if (pipe(gate))
         return error("tmc: pipe");
@@ -122,7 +122,7 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
             std::cerr << "UNKNOWN timeout (" << timeout_ms << " ms)\n";
             return 124;
         }
-        // 異常終了でもPIDを保持したまま残った子孫を停止できるようにする。
+        // Retain the PID even on abnormal exit so any remaining descendants can still be stopped.
         siginfo_t info{};
         if (waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
             if (errno == EINTR)

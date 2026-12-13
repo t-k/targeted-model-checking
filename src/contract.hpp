@@ -43,7 +43,7 @@ struct Proof {
     Module module;
     fs::path record, pulseRecord;
     string expected, pulseExpected;
-    // 例外時にも子の回収が入力とログの削除より先になるようにする。
+    // Ensure the child is reaped before temporary inputs and logs are deleted, even on exceptions.
     std::optional<Temp> generated, log;
     std::optional<Child> child;
     bool reused = false;
@@ -87,7 +87,7 @@ struct Proof {
             std::cerr << read_file(log->path);
             throw runtime_error("PAL proof failed");
         }
-        // PALの翻訳と独立に、実際にリンクする式の等価性も検査する。
+        // Independently of PAL translation, also check equivalence of the expression actually linked.
         Temp miter(".tmc", independent ? ".c" : ".i");
         miter.write(module.equivalence());
         bool equivalent = independent
@@ -143,7 +143,7 @@ inline string library(const std::vector<fs::path> &paths, bool full, const fs::p
         job.expected = digest("proved:" + key);
         if (fs::exists(job.record) && read_file(job.record)==job.expected)
             continue;
-        // PALの入力は互いに独立。等価性の検査と証明記録の公開は指定順に行う。
+        // PAL inputs are mutually independent; check equivalence and publish proof records in the specified order.
         while (running>=4)
             finish();
         job.start(script,source,keys);

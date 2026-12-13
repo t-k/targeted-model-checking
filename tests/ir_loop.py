@@ -1,4 +1,4 @@
-"""LLVMのループ要約を小さい入力のCBMC全展開と照合する。"""
+"""Cross-check LLVM loop summaries against full CBMC unrolling on small inputs."""
 from pathlib import Path
 import os
 import subprocess

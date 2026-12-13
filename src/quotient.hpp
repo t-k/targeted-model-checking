@@ -13,7 +13,7 @@ inline bool unsignedQuotient(const z3::expr &x) {
     return kind==Z3_OP_BUDIV || kind==Z3_OP_BUDIV_I;
 }
 
-// x <= n/d を x*d <= n へ変換する。比較は符号なしで、乗算前に幅を倍にする。
+// Rewrite x <= n/d to x*d <= n using unsigned arithmetic, doubling the bit width before multiplying.
 inline z3::expr ordered(const z3::expr &a, const z3::expr &b, bool strict) {
     bool left = unsignedQuotient(a);
     auto &q = left ? a : b;
@@ -26,14 +26,14 @@ inline z3::expr ordered(const z3::expr &a, const z3::expr &b, bool strict) {
     if (step)
         lower = lower+1;
     auto fits = z3::ule(lower*z3::zext(q.arg(1),width),z3::zext(q.arg(0),width));
-    // Z3の符号なしゼロ除算は最大値を返す。Cのゼロ除算は元の除算位置で別に検査する。
+    // Z3's unsigned division by zero returns all-ones; C division by zero is checked separately at the division site.
     if (step)
         fits = (x != x.ctx().bv_val(-1,width)) && fits;
     return left ? !fits : fits;
 }
 
-// 同じ商の比較を別々の積にすると推移律の検査が重くなる。
-// 積を含む式で商の比較が一つに決まるときだけ、その比較を置き換える。
+// Rewriting multiple comparisons of the same quotient into separate products makes transitivity checks expensive.
+// Only replace a quotient comparison when an expression containing a product has a unique such comparison.
 inline z3::expr reduceQuotient(z3::expr goal, unsigned budget=512) {
     std::vector<z3::expr> pending{goal};
     std::unordered_set<unsigned> seen;

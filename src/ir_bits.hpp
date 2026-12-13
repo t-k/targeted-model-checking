@@ -7,7 +7,7 @@
 
 namespace ir {
 
-// LLVMビット操作・飽和算術・min/max・abs組込み関数のZ3ビットベクタ表現。
+// Z3 bit-vector semantics for LLVM bit-manipulation, saturating arithmetic, min/max, and abs intrinsics.
 inline z3::expr bitIntrinsic(unsigned id, const std::vector<z3::expr> &a,
                              const std::function<void(z3::expr, std::string)> &check,
                              bool used = true) {

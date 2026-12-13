@@ -1,4 +1,4 @@
-// 入れ子の各反復を別々の変数で表す。添字から推定した逆写像は使用前に検査する。
+// Represent each nested loop level with its own variable and validate inferred index inverses before use.
 template <class Prove> inline Executor::Arrays Executor::grid(Arrays initial, const Events &events, Prove prove) {
     auto substitute = [&](z3::expr e, const auto &axes, const auto &values) {
         z3::expr_vector source(ctx), target(ctx);
@@ -37,7 +37,7 @@ template <class Prove> inline Executor::Arrays Executor::grid(Arrays initial, co
                     }
                 };
                 if (!valid(candidate)) {
-                    // 行優先や列優先の1次元表現では、大きい刻みの寄与を剰余で除いてから割る。
+                    // For row-major or column-major linearized indices, mod out larger strides before dividing.
                     std::set<uint32_t> strides;
                     for (size_t j = 0; j < axes.size(); ++j) {
                         auto sample = zero;
@@ -58,13 +58,13 @@ template <class Prove> inline Executor::Arrays Executor::grid(Arrays initial, co
                 break;
             }
             if (ordinals.size() == i) {
-                // 1回だけ実行される軸は、添字に含まれなくても0に復元できる。
+                // An axis executed at most once can be reconstructed as 0 even when absent from the index.
                 prove(z3::implies(write.guard, axes[i] == bv(0)));
                 ordinals.push_back(bv(0));
             }
             otherAxes.push_back(ctx.bv_const(("@other" + std::to_string(i)).c_str(), 32));
         }
-        // 同じループ本体の同一反復内では文の順序を保存する。それ以外はアクセスが分離される場合のみ採用する。
+        // Preserve statement order within the same iteration of a loop body; otherwise accept only when accesses are disjoint.
         auto address = substitute(write.index, axes, otherAxes);
         auto guard = substitute(write.guard, axes, otherAxes);
         for (auto &other : events.accesses) {

@@ -16,7 +16,7 @@ Next == /\ UNCHANGED <<start,last,delta,bad>>
 Safe == /\ (phase = "fallback" => value = start)
         /\ (phase = "fail" => bad < last /\ value = Actual(bad))
         /\ (phase = "done" => bad >= last /\ value = Actual(last))
-\* 3ビットで両辺を移動し、逆元による候補と最初の一致を照合する。
+\* Advance both sides in 3-bit arithmetic and verify the modular-inverse candidate against the first match.
 Factor(d) == IF d % 2 = 1 THEN 1 ELSE IF d % 4 = 2 THEN 2 ELSE 4
 Trips(d,g) == LET f == Factor(d)
               IN ((g \div f) * (d \div f)) % (8 \div f)

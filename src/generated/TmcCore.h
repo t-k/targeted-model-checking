@@ -1,4 +1,4 @@
-/* proof/TmcCore.fstからKaRaMeLで生成。 */
+/* Generated from proof/TmcCore.fst by KaRaMeL. */
 
 
 #ifndef TmcCore_H

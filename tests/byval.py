@@ -1,4 +1,4 @@
-"""構造体の値渡し(byval)・値返し(sret)とexact除算・シフトをCBMCおよび生IRで照合する。"""
+"""Check struct pass-by-value (byval), return-by-value (sret), and exact division/shift against CBMC and raw IR."""
 import os
 from pathlib import Path
 import subprocess
@@ -78,7 +78,7 @@ void check(unsigned long v) {{
     check(src, 0 if outcome == "pass" else 10, reference=(outcome != "oob" or mode != "sret"))
 print("Struct byval/sret PICT cases passed", len(rows))
 
-# ポインタメンバを含む構造体の値渡し・値返し（ポインタ由来を保持）と関数ポインタ経由のsret。
+# Pass-by-value and return-by-value for structs with pointer members (preserving pointer provenance), plus sret via function pointer.
 check("""
 struct Box { unsigned *p; unsigned long pad[3]; };
 struct Box wrap(unsigned *p) { struct Box b = {p, {1, 2, 3}}; return b; }
@@ -89,7 +89,7 @@ void check(unsigned x) {
     A(read_box(b) == x && b.pad[0] == 1);
 }""")
 
-# 記号ストライドのVLA行ポインタ差（sdiv exact）。
+# VLA row pointer difference with symbolic stride (sdiv exact).
 check("""
 void check(unsigned n) {
     __CPROVER_assume(n > 0 && n < 5);
@@ -100,7 +100,7 @@ void check(unsigned n) {
 }""", reference=False)
 print("Struct pointer provenance, indirect sret and symbolic VLA pointer difference passed")
 
-# 生LLVM IRでbyval独立コピー・ダングリング・無効読み取り・属性不一致・exact演算を検査する。
+# Verify independent byval copy, dangling pointers, invalid reads, attribute mismatches, and exact ops in raw LLVM IR.
 def raw(ir, code, reason=""):
     llvm = Path(os.environ.get("LLVM_ROOT", "/opt/homebrew/opt/llvm@22"))
     with tempfile.TemporaryDirectory() as tmp:
@@ -131,7 +131,7 @@ define void @check() {
   ret void
 }""", 0)
 
-# byvalローカルコピーのポインタが復帰後に読まれると失効を検出する。
+# Detect dangling read when a pointer to a byval local copy is read after return.
 raw("""
 %S = type { [4 x i64] }
 define ptr @escape(ptr byval(%S) align 8 %s) {
@@ -145,7 +145,7 @@ define void @check() {
   ret void
 }""", 10, "invalid read")
 
-# byval引数に親領域不足またはアラインメント違反のポインタを渡すとinvalid byval read。
+# Passing an under-sized or misaligned pointer to a byval argument reports invalid byval read.
 raw("""
 %S = type { [4 x i64] }
 define void @take(ptr byval(%S) align 8 %s) {
@@ -168,7 +168,7 @@ define void @check() {
   ret void
 }""", 10, "invalid byval read")
 
-# 呼び出し元と呼び出し先でbyval属性が不一致ならUNKNOWN。
+# Mismatched byval attributes between caller and callee yield UNKNOWN.
 raw("""
 %S = type { [4 x i64] }
 define void @take(ptr byval(%S) align 8 %s) {
@@ -180,7 +180,7 @@ define void @check() {
   ret void
 }""", 124, "incompatible argument layout")
 
-# exact演算（sdiv/udiv/lshr/ashr）の正常・不正確。
+# Valid and invalid cases for exact operations (sdiv/udiv/lshr/ashr).
 raw("""
 declare void @__CPROVER_assert(i1, ptr)
 define void @check() {

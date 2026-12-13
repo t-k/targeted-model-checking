@@ -5,14 +5,14 @@
 #include <z3++.h>
 
 namespace ir {
-// 演算の両辺が生きている間だけAST番号から区間を引く。合流した経路の共通部分は一度だけたどる。
+// Cache intervals by AST node ID only while operands stay live; traverse shared parts of merged paths once.
 struct Intervals {
     std::unordered_map<uint64_t, Bounds> known;
     unsigned budget = 512;
     std::optional<Bounds> bounds(const z3::expr &x, bool sign = false, unsigned depth = 128) {
         if (!depth || !budget || !x.is_app() || !x.is_bv() || x.get_sort().bv_size() > 64)
             return {};
-        // 同じ部分式を符号付き・符号なしで参照する場合を区別する。
+        // Distinguish signed and unsigned queries on the same subexpression.
         uint64_t key = (uint64_t(x.id())<<1) | sign;
         auto found = known.find(key);
         if (found != known.end())
@@ -51,7 +51,7 @@ struct Intervals {
             return Bounds{0,n-1};
         if (kind == Z3_OP_BLSHR && x.arg(1).is_numeral_u64(n))
             return Bounds{0,n < bits ? full.hi >> n : 0};
-        // 未知の部分式でも、そのビット幅の上限は連結やマスクに利用できる。
+        // Even for unknown subexpressions, the bit-width upper bound remains useful for concat and bitmasks.
         if (!arithmetic && kind != Z3_OP_CONCAT && kind != Z3_OP_BAND)
             return full;
         auto result = bounds(x.arg(0),sign,depth);

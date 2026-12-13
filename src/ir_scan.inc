@@ -1,4 +1,4 @@
-// 各位置で分岐せず、そこまで到達する条件だけを読み出しに付ける。
+// Avoid per-byte branching; attach only the reachability condition to each read.
 expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr> &a) {
     bool length = name == "strlen" || name == "strnlen";
     bool search = name == "strchr" || name == "memchr";
@@ -18,7 +18,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
     if (name == "memcmp") {
         for (unsigned j = 0; j < 2; ++j)
             check(n == 0 || s.mem.valid(a[j], n, 1, false), "memcmp bounds");
-        // memcmpは同じアドレスでも指定された両範囲を検査する。
+        // memcmp still bounds-checks both ranges even when pointers are equal.
         if (concurrent) {
             access(a[0], n, true, false, false);
             if (!z3::eq(a[0], a[1]))
@@ -37,7 +37,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
     auto result = length ? n : bv(0, search ? 128 : 32);
     auto live = ctx.bool_val(true);
     std::vector<std::pair<expr,expr>> choices;
-    // Cの比較結果は符号だけが決まる。正負それぞれの全値を残す。
+    // C comparison results only fix the sign; preserve all positive and negative values.
     auto raw = pair ? fresh("comparison", 32) : bv(0, 32);
     auto low = raw | bv(0x80000000, 32);
     auto magnitude = raw & bv(0x7fffffff, 32);
@@ -55,7 +55,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             return z3::ite(x == y, bv(0, 32), z3::ite(z3::ult(x, y), low, high));
         return text ? z3::ite(x == y, p, bv(0, 128)) : p;
     };
-    // 書込み位置は候補の生成だけに使い、最小性は現在のメモリを使って検査する。
+    // Use stored write positions only to seed candidates; verify minimality against current memory.
     auto summarize = [&]() -> std::optional<expr> {
         auto span = bv(UINT64_MAX);
         for (unsigned j = 0; j < (pair ? 2u : 1u); ++j) {
@@ -98,7 +98,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             tagged = tagged || s.mem.tag(q) != 0;
         auto pos = resize(i, 64);
         for (unsigned attempt = 0; attempt < 5; ++attempt) {
-            // 停止位置そのもののタグも調べる。終端の一つ先は読み出さない。
+            // Check tags up to the stop position itself without reading past the terminator.
             auto witness = z3::ult(pos, span) &&
                 ((z3::ult(pos, first) && stop) || (z3::ule(pos, first) && tagged));
             z3::expr_vector assumptions(ctx);
@@ -115,8 +115,8 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             if (status == z3::unknown)
                 return {};
             auto index = solver.get_model().eval(pos, true);
-            // 区間内のどこかに証人があることは、上端について単調になる。
-            // 直近の書込みだけで決まらなければ、証人を含む最短の接頭辞を探す。
+            // Existence of a witness within a prefix is monotonic in the upper bound.
+            // If recent writes do not decide it, binary-search for the shortest prefix containing a witness.
             if (attempt && concrete(index) >= 64) {
                 uint32_t lo = 0, hi = concrete(index);
                 while (lo < hi) {
@@ -149,7 +149,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
                     }
                 }
             }
-            // memsetやコピーで生じた停止位置も反証のモデルから補う。
+            // Also supplement stop positions from memset or memcpy using counterexample models.
             consider(index);
             if (z3::eq(previous, first))
                 return {};
@@ -164,10 +164,10 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
         if (within.is_false() || live.is_false())
             break;
         auto active = within.is_true() ? live : live && within;
-        // 記号的な長さや終端を持つ場合だけ、倍々の位置で残りの到達性を確かめる。
+        // Check remaining reachability at powers of two only when length or termination is symbolic.
         if (i >= 16 && (i & (i - 1)) == 0 && !active.is_true() && !possible(s.guard && active))
             break;
-        // 直前の1バイトが有効なら次の位置は32ビットのオフセット内に収まる。
+        // If the previous byte was valid, the next position stays within a 32-bit offset.
         auto p = (a[0] + bv(i, 128)).simplify();
         auto q = pair ? (a[1] + bv(i, 128)).simplify() : p;
         auto valid = s.mem.valid(p, 1, 1, false);
@@ -199,7 +199,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
     }
     if (track)
         record(consumed);
-    // 後ろから選択式を作ると、最初の停止位置が最優先になる。
+    // Fold select expressions from back to front so the earliest stop position takes precedence.
     for (auto it = choices.rbegin(); it != choices.rend(); ++it)
         result = z3::ite(it->first, it->second, result);
     return result.simplify();

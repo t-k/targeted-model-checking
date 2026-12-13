@@ -62,7 +62,7 @@ for label, pairs in samples.items():
     wall, cpu = map(statistics.median, zip(*pairs))
     print(f"{label:23} {wall:7.4f} {cpu:7.4f}")
 
-# 両者が同じ反復数を検査できる例で、展開と帰納要約の費用を比べる。
+# Compare unrolling vs. inductive summary cost on examples where both handle the same iteration count.
 for _ in range(5):
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)

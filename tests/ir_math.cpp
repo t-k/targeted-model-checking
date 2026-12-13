@@ -103,7 +103,7 @@ static APInt sample(unsigned w, const std::string &name) {
     return APInt(w, w - 1);
 }
 
-// 区間で決まらないときも、元の拡張演算と全入力で同じ判定を返す。
+// Even when intervals are inconclusive, return the same verdict as the original widening operation across all inputs.
 static void symbolic(z3::context &ctx) {
     for (auto w : {8u,32u,64u,128u}) {
         auto x=ctx.bv_const("symbol",w);

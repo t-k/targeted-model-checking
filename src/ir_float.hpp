@@ -4,7 +4,7 @@
 #include <llvm/IR/Instructions.h>
 
 namespace ir {
-// 格納・コピー・符号操作はビット列を保つ。数値の比較と演算だけを浮動小数点理論に渡す。
+// Preserve raw bit patterns for stores, copies, and sign operations; delegate only numeric comparisons and arithmetic to FP theory.
 inline z3::sort fpSort(z3::context &ctx, unsigned w) {
     need(w == 32 || w == 64, "floating-point format");
     return w == 32 ? ctx.fpa_sort<32>() : ctx.fpa_sort<64>();
@@ -16,7 +16,7 @@ inline z3::expr fpBits(const z3::expr &x) {
     auto &ctx = x.ctx();
     auto raw = x.mk_to_ieee_bv();
     auto w = width(raw);
-    // SMTのNaNは1種類。演算結果のquiet NaNの符号とペイロードは固定しない。
+    // SMT has a single canonical NaN; leave the sign and payload of computed quiet NaNs unconstrained.
     auto fraction = w == 32 ? 23u : 52u;
     auto arbitrary = z3::expr(ctx, Z3_mk_fresh_const(ctx, "nan", ctx.bv_sort(fraction)));
     auto nan = z3::concat(arbitrary.extract(fraction-1, fraction-1),
@@ -24,7 +24,7 @@ inline z3::expr fpBits(const z3::expr &x) {
     return z3::ite(x.mk_is_nan(), nan, raw);
 }
 inline z3::expr fpCompare(llvm::CmpInst::Predicate p, const z3::expr &a, const z3::expr &b) {
-    // LLVMの述語はunordered、less、greater、equalの真理値を4ビットで表現する。
+    // LLVM predicates encode unordered, less, greater, and equal truth values in 4 bits.
     using C = llvm::CmpInst;
     auto v = a.ctx().bool_val(false);
     if (p & C::FCMP_UNO)
@@ -66,7 +66,7 @@ z3::expr fpCast(unsigned op, const z3::expr &x, unsigned w, Verify verify) {
     using I = llvm::Instruction;
     auto &ctx = x.ctx();
     switch (op) {
-    // 整数からの変換ではNaNが発生しない。分岐を挟まず、メモリ経由でも元の式を復元できるようにする。
+    // Integer-to-float casts never produce NaN; avoid branching so the original term can be recovered across memory.
     case I::SIToFP: return z3::sbv_to_fpa(x, fpSort(ctx,w)).mk_to_ieee_bv();
     case I::UIToFP: return z3::ubv_to_fpa(x, fpSort(ctx,w)).mk_to_ieee_bv();
     case I::FPTrunc:
@@ -77,7 +77,7 @@ z3::expr fpCast(unsigned op, const z3::expr &x, unsigned w, Verify verify) {
         auto value = fp(x);
         auto rtz = z3::expr(ctx, Z3_mk_fpa_rtz(ctx));
         auto truncated = z3::expr(ctx, Z3_mk_fpa_round_to_integral(ctx, rtz, value));
-        // 切り捨てた後で範囲を調べる。例えば-0.75のunsigned変換は0。
+        // Check range after truncation toward zero; e.g., converting -0.75 to unsigned yields 0.
         auto power = z3::shl(ctx.bv_val(1,w+1), w-unsigned(sign));
         auto upper = z3::ubv_to_fpa(power, value.get_sort());
         auto lower = sign ? -upper : fp(ctx.bv_val(0,width(x)));

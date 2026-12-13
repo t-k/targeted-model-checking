@@ -1,6 +1,6 @@
 namespace Tmc.Returns
 
--- 戻り値とメモリをまとめた状態に対して、合流前後で任意の後続条件が同値になる。
+-- For a combined return-value and memory state, any postcondition is equivalent before and after merging.
 theorem continuation {State : Type} (p q : Prop) [Decidable p] (disjoint : ¬ (p ∧ q))
     (left right : State) (post : State → Prop) :
     ((p ∨ q) → post (if p then left else right)) ↔ ((p → post left) ∧ (q → post right)) := by
@@ -13,7 +13,7 @@ end Tmc.Returns
 
 namespace Tmc.Returns
 
--- 区間の両端が同じ回数だけ折り返すなら内部も同じ商を持つ。
+-- If both endpoints of an interval wrap the same number of times, interior points share the same quotient.
 theorem sameQuotient (lo x hi m : Nat) (a : lo ≤ x) (b : x ≤ hi)
     (same : lo / m = hi / m) : lo / m = x / m := by
   exact Nat.le_antisymm (Nat.div_le_div_right a)
@@ -33,7 +33,7 @@ end Tmc.Returns
 
 namespace Tmc.Returns
 
--- 各入力が抜ける反復は一つ。終了時のメモリとレジスタの組を同じ条件で選ぶ。
+-- Each input exits on a single iteration; select the exit memory-and-register pair under the same condition.
 def exits {S : Type} (atExit : Nat → S) (actual : Nat) : Nat → S
   | 0 => atExit 0
   | n+1 => if actual ≤ n then exits atExit actual n else atExit (n+1)
@@ -57,7 +57,7 @@ end Tmc.Returns
 
 namespace Tmc.Switch
 
--- 宛先を共有するラベルをまとめた後、任意の順で各腕の結果を選んでも同じ状態を得る。
+-- After grouping labels that share a target, selecting each arm's result in any order yields the same state.
 def merge {S : Type} (run : Nat → S) (actual : Nat) (initial : S) : List Nat → S
   | [] => initial
   | a :: rest => if actual = a then run a else merge run actual initial rest
@@ -77,7 +77,7 @@ end Tmc.Switch
 
 namespace Tmc.Switch
 
--- 新しいラベルへ直接入る入力は初期状態から、直前から来た入力は更新後の状態から実行する。
+-- Inputs entering a new label directly start from the initial state; fallthrough inputs continue from the updated state.
 theorem fallthrough {S : Type} (initial prior : S) (step : S → S) (direct fall : Prop)
     [Decidable direct] (exclusive : ¬(direct ∧ fall)) (post : S → Prop) :
     ((direct ∨ fall) → post (step (if direct then initial else prior))) ↔

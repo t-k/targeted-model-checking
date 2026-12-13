@@ -71,7 +71,7 @@ print("Native solver, interval, branch, loop and impact checks passed")
 
 with tempfile.TemporaryDirectory() as work:
     case = Path(work)/"sample.c"
-    check('int main(void){/* 境界 */ unsigned a=1u; // test\n'
+    check('int main(void){/* boundary */ unsigned a=1u; // test\n'
           '__CPROVER_assert(a==1u,"one"); return 0;}', entry="main")
     check(body('__CPROVER_assert(y==0u || x/y<=x,"guard");'))
     check(body('__CPROVER_assert(y!=0u && x/y<=x,"not total");'), 10)

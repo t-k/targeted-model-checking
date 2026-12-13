@@ -15,7 +15,7 @@ inline void Executor::declareArray(const string &name) {
     auto element = z3::select(ctx.constant(("@array." + name).c_str(), type), point);
     if (take("=")) {
         element = bv(0);
-        // 波括弧で指定した部分配列の末尾は0で埋め、次の行の先頭から再開する。
+        // Zero-pad the tail of a brace-enclosed sub-array and resume at the start of the next row.
         auto init = [&](const auto &self, size_t axis, uint64_t base, uint64_t size) -> void {
             expect("{");
             uint64_t offset = 0;
@@ -85,7 +85,7 @@ inline Executor::Arrays Executor::summarize(Arrays initial, const Events &events
             continue;
         require(!events.nested);
         auto at = [&](const z3::expr &i) { return replace(write.index, k, i); };
-        // 書き込み位置から反復番号を推定し、実際の全書き込みで元に戻ることを確認する。
+        // Infer the iteration index from the write position and verify inversion across all writes.
         auto base = at(bv(0));
         uint64_t step;
         require(simplify(at(bv(1)) - base).is_numeral_u64(step));
@@ -97,7 +97,7 @@ inline Executor::Arrays Executor::summarize(Arrays initial, const Events &events
             return simplify((delta * bv(inv.factor)) & bv(inv.mask));
         };
         prove(z3::implies(write.guard, ordinal(write.index) == k));
-        // 同じ要素に対する異なる書き込みを拒否し、既に書いた値を読む場合は帰納検査に進む。
+        // Reject conflicting writes to the same element, and fall back to induction when reading previously written elements.
         auto prior = replace(write.guard, k, earlier) && z3::ult(earlier, k);
         for (auto &other : events.accesses) {
             if (other.name != write.name || &other == &write)
@@ -120,8 +120,8 @@ inline Executor::Arrays Executor::summarize(Arrays initial, const Events &events
     return initial;
 }
 
-// 過去の書き込みを読む場合は、反復開始時の配列そのものを帰納仮説に加える。
-// 1反復に1か所の書き込みだけを扱い、ガード、位置、値、全スカラーの保存を確認する。
+// When reading prior writes, include the array state at iteration start in the inductive hypothesis.
+// Handle a single write per iteration and verify preservation of its guard, index, value, and all scalars.
 template <class Prove, class StateAt, class Update>
 inline void Executor::prefix(const Dependence &dep, const z3::expr &k, const z3::expr &n, size_t body,
                              unsigned depth, Arrays &entry, Arrays &after, Prove prove, StateAt stateAt,
@@ -160,7 +160,7 @@ inline void Executor::prefix(const Dependence &dep, const z3::expr &k, const z3:
         entry.at(w.name).element = z3::ite(applies && z3::ult(i, k), value, original).simplify();
         after.at(w.name).element = z3::ite(applies, value, original).simplify();
     } else {
-        // 固定した要素は、0回なら初期値、それ以外なら直前の反復が終わった時点の値。
+        // A fixed-index element holds its initial value at 0 trips, and otherwise the value after the previous iteration.
         auto repeated = [&](const z3::expr &count) {
             auto prior = replace(candidate, k, count - bv(1));
             return z3::ite(count != bv(0) && slot(w.name) == base, prior, original).simplify();

@@ -1,10 +1,10 @@
-// C標準ライブラリの文字列操作・アラインメント割当・算術・終了関数。
+// C standard library string, aligned-allocation, arithmetic, and termination functions.
 bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector<expr> &a) {
     auto ret = [&](const expr &e) {
         need(width(e) == bits(call.getType()), "return width");
         bind(&call, e);
     };
-    // 文字列長をNUL終端または上限limitまで安全に求める（読み取り境界とポインタタグを検証）。
+    // Safely compute string length up to the NUL terminator or limit (checking read bounds and pointer tags).
     auto stringLen = [&](const expr &p, const expr &limitVal) -> expr {
         bool concurrent = s.threads.workers.size() > 1;
         auto lim = resize(limitVal, 64).simplify();
@@ -178,8 +178,8 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         check(s.mem.valid(a[0], 8, 8, true), "posix_memalign output pointer");
         auto n = resize(a[2], 128);
         limit(z3::ule(n, bv(UINT32_MAX, 128)), "allocation exceeds object model");
-        // 失敗経路では出力先を変更せず、成功経路でのみ書き込む（未初期化出力先も安全に扱う）。
-        // 復帰値合流で両経路が潰れないよう排他的な選択変数でガードを分ける。
+        // Leave the output pointer untouched on failure and write only on success (safe even if output is uninitialized).
+        // Separate guards with an exclusive choice variable so return-value merging does not collapse both paths.
         need(pending.size() < 2048, "path budget");
         auto okAlloc = fresh("memalign", 1) != 0;
         State failState = s;

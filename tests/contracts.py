@@ -79,7 +79,7 @@ void invalid({params}) {{ __CPROVER_assert(join({args}) == 0, "zero"); }}
             verify("invalid", 10, full=True)
             if arity == 2:
                 if width < 32:
-                    # 小整数のビット演算はintに昇格するので事後条件で元の幅を指定する。
+                    # Bitwise ops on small integers promote to int, so cast back to the original width in the postcondition.
                     module.write_text(module.read_text().replace(
                         "return == (a & b)", f"return == (({ty})(a & b))"))
                 assert "PROVED" in verify("valid")

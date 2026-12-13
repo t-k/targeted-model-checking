@@ -1,4 +1,4 @@
-// 同じ条件でスカラーと配列を選ぶ。区間はどちらの腕の値も覆う。
+// Select scalars and arrays with the same guard; value ranges cover both arms.
 inline void Executor::merge(const z3::expr &test, const State &yes, const Arrays &taken) {
     for (auto &[name,a] : arrays) {
         auto &other = taken.at(name).element;
@@ -25,7 +25,7 @@ inline void Executor::selection(unsigned depth) {
     expect(")");
     expect("{");
 
-    // defaultが途中にあっても、後ろのcaseが一致するときには直接入らない。
+    // Even if default appears in the middle, later matching cases jump directly to themselves.
     auto start = pos;
     auto rest = ctx.bool_val(true);
     std::set<uint32_t> labels;
@@ -62,7 +62,7 @@ inline void Executor::selection(unsigned depth) {
     auto outer = path;
     State done;
     Arrays finished;
-    // defaultがない場合、不一致の入力では分岐前の状態をそのまま使う。
+    // Without a default label, unmatched inputs retain the pre-switch state.
     bool hasExit = !fallback;
     if (hasExit) {
         done = initial;
@@ -79,7 +79,7 @@ inline void Executor::selection(unsigned depth) {
             expect("default");
         expect(":");
         if (fall) {
-            // 直前から流れてきた入力だけが直前の書き込みを引き継ぐ。
+            // Only inputs falling through from the preceding case inherit its writes.
             merge(when,initial,saved);
             when = *fall || when;
         } else {

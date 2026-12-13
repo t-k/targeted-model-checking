@@ -9,7 +9,7 @@ struct Inverse {
     uint32_t factor, mask;
 };
 
-// 偶数の刻みから2の因子を除き、残った奇数の逆元をF*で証明した5段ニュートン法で求める。
+// Strip factors of 2 from an even step and compute the odd inverse via 5-step Newton iteration proved in F*.
 inline Inverse inverse(uint32_t step) {
     assert(step);
     unsigned shift = __builtin_ctz(step);

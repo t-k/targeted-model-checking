@@ -1,6 +1,6 @@
 namespace Tmc
 
--- 任意の初期値と固定差分について、各反復での剰余と閉形式が一致する。
+-- For any initial value and fixed stride, the remainder at each iteration matches the closed form.
 def iterate (x d m : Nat) : Nat → Nat
   | 0 => x % m
   | n+1 => (iterate x d m n + d) % m
@@ -11,7 +11,7 @@ theorem affine (x d m n : Nat) : iterate x d m n = (x + n * d) % m := by
   | succ n ih =>
     rw [iterate, ih, Nat.succ_mul, ← Nat.add_assoc, Nat.mod_add_mod]
 
--- unsigned加算を区間で狭めてよいのは、最大値でも折り返さない場合。
+-- Unsigned addition can be narrowed by intervals only when even the maximum values do not wrap around.
 theorem addRange (a b loA loB hiA hiB : Nat)
     (ha : loA ≤ a ∧ a ≤ hiA) (hb : loB ≤ b ∧ b ≤ hiB)
     (safe : hiA + hiB < 2^32) :
@@ -19,7 +19,7 @@ theorem addRange (a b loA loB hiA hiB : Nat)
   rw [Nat.mod_eq_of_lt (by omega : a + b < 2^32)]
   omega
 
--- 分岐を合流した値の区間はどちらの経路も含む。
+-- The interval of a merged branch value encloses both paths.
 theorem joinRange (p : Bool) (a b la lb ha hb : Nat)
     (left : la ≤ a ∧ a ≤ ha) (right : lb ≤ b ∧ b ≤ hb) :
     min la lb ≤ (if p then a else b) ∧ (if p then a else b) ≤ max ha hb := by
@@ -28,7 +28,7 @@ end Tmc
 
 namespace Tmc
 
--- k個の連続した整数を0から足した値を定義する。
+-- Define the sum of k consecutive integers starting from 0.
 def triangle : Nat → Nat
   | 0 => 0
   | n+1 => triangle n + n
@@ -40,7 +40,7 @@ theorem twiceTriangle (n : Nat) : 2 * triangle n + n = n * n := by
     rw [triangle, Nat.mul_add, Nat.succ_mul n (n+1), Nat.mul_succ n n]
     omega
 
--- 積の下位33ビットを2で割れば、三角数の下位32ビットが得られる。
+-- Dividing the low 33 bits of the product by 2 yields the low 32 bits of the triangular number.
 theorem triangleBits (n : Nat) :
     n * (n-1) % (2^33) / 2 = triangle n % (2^32) := by
   have h : n * (n-1) = 2 * triangle n := by
@@ -63,7 +63,7 @@ theorem differences (x d e m n : Nat) :
     congr 1
     omega
 
--- 検査済みの任意の1ステップを、実際の反復回数まで適用する。
+-- Apply any verified single step up to the actual iteration count.
 theorem summary {S : Type} (step : S → S) (initial : S)
     (candidate : Nat → Nat → S) (limit : Nat)
     (base : candidate 0 0 = initial)
@@ -80,7 +80,7 @@ end Tmc
 
 namespace Tmc
 
--- 開始地点から比較対象までの距離をgapとし、等号の有無で反復範囲を切り替える。
+-- Let gap be the distance from the start position to the bound, switching the iteration range based on strictness.
 theorem strictCount (k gap stride : Nat) (positive : 0 < stride) :
     k < (gap + stride - 1) / stride ↔ k * stride < gap := by
   rw [Nat.lt_iff_add_one_le, Nat.le_div_iff_mul_le positive, Nat.succ_mul]
@@ -91,7 +91,7 @@ theorem inclusiveCount (k gap stride : Nat) (positive : 0 < stride) :
   rw [Nat.lt_iff_add_one_le, Nat.le_div_iff_mul_le positive, Nat.succ_mul]
   omega
 
--- 最終更新までの距離が残りの範囲に収まれば、途中で折り返すこともない。
+-- If the distance to the final update fits in the remaining room, no intermediate step wraps around.
 theorem noWrap (k count stride room : Nat) (within : k ≤ count)
     (last : count * stride ≤ room) : k * stride ≤ room :=
   Nat.le_trans (Nat.mul_le_mul_right stride within) last

@@ -3,7 +3,7 @@ EXTENDS Naturals, FiniteSets
 VARIABLES labels, seen, selected, resumed
 Inputs == 0..4
 Arms == 1..3
-\* 末尾の入力はdefault。異なる入力から同じ腕へ進んでもよい。
+\* The last input is the default case; distinct inputs may branch to the same arm.
 Init == /\ labels \in [Inputs -> Arms]
         /\ labels[4] = 3
         /\ seen = {} /\ selected = [x \in Inputs |-> 0]

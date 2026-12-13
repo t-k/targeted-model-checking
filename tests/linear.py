@@ -1,4 +1,4 @@
-"""加減算のビット幅、折り返し、領域の非重複と反例を比較する。"""
+"""Compare bit widths, wrap-around, region disjointness, and counterexamples for addition/subtraction."""
 import os
 import re
 import subprocess

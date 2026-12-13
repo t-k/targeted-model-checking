@@ -1,4 +1,4 @@
-"""枝内の仮定と表明を合流させ、他の枝や後続の表明への影響を調べる。"""
+"""Join in-branch assumptions and assertions and verify their effect on sibling arms and subsequent assertions."""
 import os
 from pathlib import Path
 import re
@@ -83,14 +83,14 @@ for body,status in [
     ('if(x){__CPROVER_assume(y==1);__CPROVER_assume(y==2);}__CPROVER_assert(x,"other");',10),
 ]:
     run('void check(unsigned x,unsigned y){'+body+'}',status)
-# 両方とも矛盾するときは枝を選び直さず、二つの仮定の照会だけで打ち切る。
+# When both arms are infeasible, stop after querying the two assumptions without re-selecting arms.
 stats,_=run('void check(unsigned x){if(x<10){__CPROVER_assume(x==20);}else{__CPROVER_assume(x==3);}'
             '__CPROVER_assert(0,"dead");}',0)
 assert stats["queries"]==2,stats
 run('void check(unsigned x,double y){if(x){__CPROVER_assume(y==1.0);}else{__CPROVER_assume(y==2.0);}'
     '__CPROVER_assert(y==1.0,"local");}',10)
 for bad in (False,True):
-    # 先頭と中間の枝が消えても、他の枝のメモリや経路条件を復元する。
+    # Restore memory and path conditions of surviving arms even when leading or middle arms are pruned.
     result='y==4' if bad else 'y==3'
     run('void check(unsigned x){unsigned y=0;switch(x){case 0:y=1;__CPROVER_assume(0);break;'
         'case 1:y+=3;break;case 2:y=2;__CPROVER_assume(0);break;default:__CPROVER_assume(0);}'
@@ -108,7 +108,7 @@ for bad in (False,True):
     assert stats["paths"]==1 and stats["joins"]==6,stats
 print("Local guards and 24 conditional checks passed")
 
-# 未対応命令が到達不能なときだけ枝を除外する。兄弟の枝と合流後の表明は検査する。
+# Exclude an arm only when an unsupported instruction is unreachable; still check sibling arms and post-join assertions.
 cast='if(x){__CPROVER_assert(1,"dead");g=(unsigned long)&x;}'
 head='unsigned long g; void check(unsigned x){'
 for condition,status in (("!x",10),("x",124)):

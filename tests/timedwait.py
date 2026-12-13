@@ -1,4 +1,4 @@
-"""絶対期限、通知、ミューテックスの解放と再取得を独自モードで検査する。"""
+"""Check absolute deadlines, notifications, and mutex release/reacquisition in independent mode."""
 from pathlib import Path
 import os
 import subprocess
@@ -70,7 +70,7 @@ check(future+lock+spawn+wait+unlock+join,lock+"pthread_cond_destroy(&c);"+unlock
       "destroying awaited condition")
 check(future+lock+spawn+wait+unlock+join,lock+"pthread_cond_broadcast(&c);pthread_cond_destroy(&c);"+unlock)
 
-# 同じワーカーが繰り返し待つときの結果は互いに独立。
+# Repeated waits by the same worker yield independent outcomes.
 for condition in ("a==b","a!=b"):
     check(future+lock+wait.replace("int r","int a")+wait.replace("int r","int b")+
           f"A({condition});"+unlock,error="assertion")
@@ -82,7 +82,7 @@ assert int(out.split("joins=")[1].split()[0]) > 0,out
 check("struct timespec d={x,y};"+lock+spawn+wait+
       "if(y<0 || y>=1000000000) { A(r==EINVAL); A(stage==0); }"+unlock+join,
       lock+"stage=2;"+unlock)
-# 期限切れでも解放と再取得の間に通知を消費し得る。
+# Even when expired, a waiter may consume a notification between mutex release and reacquisition.
 check("struct timespec d={0,0};"+lock+spawn+wait+unlock+join,
       lock+"pthread_cond_destroy(&c);"+unlock,"destroying awaited condition")
 check("static pthread_mutex_t locks[2]={PTHREAD_MUTEX_INITIALIZER,PTHREAD_MUTEX_INITIALIZER};"+

@@ -9,7 +9,7 @@ inline string engineStamp(const fs::path &engine, const string &bound) {
 
 inline string inputPrefix(const string &stamp) { return "tmc-ir-v1" + stamp; }
 
-// 同じ翻訳単位の列でも、入口ごとに成功の記録を分ける。
+// Keep separate pass records per entry point even for the same sequence of translation units.
 struct InputProof {
     fs::path file;
     string marker;

@@ -1,4 +1,4 @@
-"""関数からの複数の復帰を合流しても、戻り値と呼出し先の更新が一致することを確かめる。"""
+"""Verify that merged multiple returns from a function preserve return values and caller-side updates."""
 import operator
 import os
 from pathlib import Path
@@ -156,7 +156,7 @@ assert int(re.search(r"ranges=(\d+)",stats)[1]) >= 1 and int(re.search(r"queries
 assert int(re.search(r"forwarded=(\d+)",stats)[1])>=141,stats
 stats = check(sequence+'__CPROVER_assert(sum<30,"last");}',10,False,"n.0 = #x000fffff")
 assert "queries=60 " in stats, stats
-# 端点以外の違反を見逃さず、仮定が排除した候補を反例にしない。
+# Catch interior violations without reporting candidates excluded by assumptions.
 check(sequence+'__CPROVER_assert(n!=42,"interior");}',10,False,"n.0 = #x0000002a")
 check(sequence+'__CPROVER_assume(n!=0);__CPROVER_assert(n!=0,"excluded");}',reference=False)
 stats = check('#include <stdlib.h>\nvoid check(unsigned n){__CPROVER_assume(n<=1);'
@@ -165,7 +165,7 @@ stats = check('#include <stdlib.h>\nvoid check(unsigned n){__CPROVER_assume(n<=1
 assert "exits=0 " in stats,stats
 print("Loop exit scheduling and sequential loops passed")
 
-# 区間で確定した場合もCBMCの判定と照合する。区間の内部では等号と不等号を両方試す。
+# Cross-check interval-decided cases against CBMC, testing both equalities and inequalities inside the interval.
 sources = {
     "mask": ("(x & 31u)", 0, 31),
     "shift": ("(x >> 27)", 0, 31),
@@ -191,7 +191,7 @@ check('void check(unsigned x){unsigned y=(x&7)+4294967294u;__CPROVER_assert(y>0,
 check('void check(unsigned x){unsigned y=(x&7)+4294967294u;__CPROVER_assert((y&3)<=3,"mask");}')
 print("Signed, unsigned and equality interval cases passed")
 
-# 32ビットすべてを独立な2ビットの反復数に分け、唯一の最大値と照合する。
+# Split all 32 bits into independent 2-bit loop counts and check against the unique maximum.
 full = sequence + "".join(f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10,16))
 for limit, status in [(48,0),(47,10)]:
     stats = check(full+f'__CPROVER_assert(sum<={limit},"many");}}', status, witness="n.0 = #xffffffff")

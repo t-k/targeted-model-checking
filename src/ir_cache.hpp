@@ -13,7 +13,7 @@ inline bool knownSlice(const string &key) {
     return fs::exists(path) && read_file(path) == digest("pass:" + key);
 }
 
-// 検証器の正常終了を確認したドライバだけが結果を公開する。
+// Only the driver publishes results after confirming the verifier exited cleanly.
 inline bool acceptSlice(string &report, const string &stamp, const string &entry,
                         bool commit = true) {
     auto split = report.find('\n');

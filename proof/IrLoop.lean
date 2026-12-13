@@ -1,11 +1,11 @@
 namespace Tmc.IrLoop
 
--- 状態には書き込み先、更新しないメモリ、呼出し元の状態を含める。
+-- The state includes the write destination, unmodified memory, and caller state.
 def run {S : Type} (step : S → S) (start : S) : Nat → S
   | 0 => start
   | i+1 => step (run step start i)
 
--- 初期状態と遷移が一致すれば終了時まで全状態が一致する。
+-- If the initial state and transitions match, all states match through termination.
 theorem prefixEq {S : Type} (step : S → S) (start : S) (candidate : Nat → S) (n : Nat)
     (base : candidate 0 = start)
     (preserve : ∀ i, i < n → step (candidate i) = candidate (i+1))
@@ -34,7 +34,7 @@ end Tmc.IrLoop
 
 namespace Tmc.IrLoop
 
--- 逆元の推定を1から始める。誤差が二乗されるので正しい下位ビット数が倍になる。
+-- Start the inverse estimate at 1; since the error is squared, the number of correct low bits doubles.
 def inverse (a : Int) : Nat → Int
   | 0 => 1
   | n+1 => let x := inverse a n; x * (2 - a*x)

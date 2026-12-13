@@ -42,7 +42,7 @@ int main(int argc, char **argv) {
     assert(ir::linearCandidate(scaled(a)));
     z3::expr_vector edge(ctx);
     edge.push_back(two);
-    // 根、等号、2個の加算と最初の加算の引数をたどった時点で512要素。
+    // Reaches 512 nodes after traversing the root, equality, two additions, and the first addition's argument.
     for (unsigned i=0;i<504;++i) edge.push_back(ctx.bool_val(true));
     assert(ir::linearCandidate(z3::mk_and(edge)));
     edge.push_back(ctx.bool_val(true));

@@ -1,4 +1,4 @@
-"""構造体とポインタの検査で起動方式を交互に変え、結果と統計の一致を確認する。"""
+"""Alternate binaries across struct and pointer checks and verify identical results and statistics."""
 from pathlib import Path
 import resource
 import statistics

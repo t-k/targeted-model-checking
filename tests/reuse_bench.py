@@ -1,4 +1,4 @@
-"""一括検査の初回、無変更、1入口変更で全入口の判定とリンク回数を確認する。"""
+"""Check verdicts across all entry points and link counts on cold, unchanged, and single-entry-edit batch runs."""
 from pathlib import Path
 import os
 import resource

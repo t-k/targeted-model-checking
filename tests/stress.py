@@ -1,4 +1,4 @@
-"""展開コストの大きな例で時間切れと検査成功を別に記録する。"""
+"""Record timeouts and successful checks separately on high-unrolling-cost examples."""
 import re
 import subprocess
 import tempfile
@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as work:
     assert late.returncode==10 and "@iteration" in late.stdout, late
     print(late.stdout)
 
-# キャッシュなしで記号的な上限と固定の大きな上限をそれぞれ計測する。
+# Measure a symbolic bound and a large fixed bound separately without caching.
 for kind in ("symbolic","million"):
     with tempfile.TemporaryDirectory() as work:
         source=(root/"examples/series.c").read_text()
@@ -51,7 +51,7 @@ for kind in ("symbolic","million"):
         assert "induction=2" in result.stderr and "quadratic=1" in result.stderr,result
         print(kind,"PASS",f"{elapsed:.4f}s",result.stderr.strip())
 
-# 書込み先の逆算、未更新の領域、前の要素への依存を空の作業ディレクトリで検査する。
+# Check destination inversion, untouched regions, and previous-element dependencies in an empty working directory.
 with tempfile.TemporaryDirectory() as work:
     start=time.perf_counter()
     result=subprocess.run([tmc,"--timeout-ms","30000","--engine","independent","--induct",
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as work:
     assert "arrays=2" in result.stderr and "prefixes=1" in result.stderr,result
     print("arrays PASS",f"{elapsed:.4f}s",result.stderr.strip())
 
-# 任意の行数で転置した部分と、転置先に残るゼロを全座標で検査する。
+# Check the transposed region and remaining zeros across all coordinates for arbitrary row counts.
 source = (root/"examples/grid.c").read_text()
 counts = []
 for rows in (10, 1000, 1000000):
@@ -79,7 +79,7 @@ for rows in (10, 1000, 1000000):
         print("transpose", rows, "PASS", f"{elapsed:.4f}s", result.stderr.strip())
 assert len(set(counts)) == 1, counts
 
-# 任意の反復数とポインタ更新、展開上限より後の違反をLLVMで検査する。
+# Check arbitrary iteration counts, pointer updates, and violations beyond the unwind bound in LLVM.
 for entry, expected in (("check", 0), ("late", 10)):
     with tempfile.TemporaryDirectory() as work:
         start = time.perf_counter()

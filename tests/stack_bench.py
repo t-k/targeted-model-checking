@@ -1,4 +1,4 @@
-"""固定長と可変長の入れ子を空のキャッシュで比較する。"""
+"""Compare nested fixed-size and variable-length arrays with an empty cache."""
 import argparse
 import resource
 import statistics
@@ -9,7 +9,7 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binaries", type=Path, nargs="*", default=[Path("build/tmc")])
-parser.add_argument("--baseline", type=Path, help="可変長配列に未対応の旧版")
+parser.add_argument("--baseline", type=Path, help="Legacy binary without variable-length array support")
 args = parser.parse_args()
 binaries = [p.resolve() for p in args.binaries]
 baseline = args.baseline.resolve() if args.baseline else None

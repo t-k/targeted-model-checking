@@ -10,7 +10,7 @@ Visit(i) ==
           \/ /\ parked' = parked \cup {i} /\ UNCHANGED <<done,skipped>>
           \/ /\ done' = done \cup {i} /\ UNCHANGED <<parked,skipped>>
        ELSE /\ skipped' = skipped \cup {i} /\ UNCHANGED <<parked,done>>
-\* 後続の検査を今行う場合も、保留中の出口がすべて含まれる。
+\* Even when running subsequent checks immediately, all parked exits are included.
 Resume(i) ==
     /\ i \in open \cap valid /\ parked # {}
     /\ open' = open \ {i} /\ parked' = {}

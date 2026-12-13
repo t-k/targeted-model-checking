@@ -21,7 +21,7 @@ static ssize_t receive(int fd, void *buf, size_t count) {
     return result;
 }
 static int configure(pid_t pid, pid_t group) {
-    // 子からの設定は常に失敗させ、親による設定の成否を切り替える。
+    // Always fail setpgid from the child, and toggle whether the parent call succeeds.
     if (getpid() != parent || event == Event::Denied) {
         errno = EPERM;
         return -1;

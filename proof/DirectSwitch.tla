@@ -3,7 +3,7 @@ EXTENDS Naturals, FiniteSets
 VARIABLES target, stops, pc, falling, exited, live, done
 Arms == 1..4
 Inputs == 0..4
-\* 入力0はラベルなし、残りはそれぞれの位置から実行する場合を表す。
+\* Input 0 has no label; the remaining inputs start executing from their respective positions.
 Init == /\ target \in [Inputs -> 0..4]
         /\ target[0] = 0
         /\ stops \in SUBSET Arms
@@ -21,7 +21,7 @@ Step ==
        /\ live' = value
        /\ UNCHANGED <<target,stops>>
 Next == IF pc <= 4 THEN Step ELSE UNCHANGED <<target,stops,pc,falling,exited,live,done>>
-\* 単独の入力を逐次実行したとき、最初のbreakまでに通る腕を数える。
+\* Count the arms traversed before the first break when executing a single input sequentially.
 Count(x) == Cardinality({a \in Arms : target[x] > 0 /\ target[x] <= a /\ stops \cap (target[x]..(a-1)) = {}})
 Safe == /\ falling \cap exited = {}
         /\ \A x \in falling : live[x] = pc-target[x]

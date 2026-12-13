@@ -10,7 +10,7 @@
 
 extern "C" bool same_clause(const uint8_t *, const uint8_t *, size_t);
 
-// 16バイト全てが一致したブロックだけを飛ばす。端数はPAL検証済みの比較に渡す。
+// Skip only blocks where all 16 bytes match; pass any trailing bytes to the PAL-verified comparison.
 inline bool equal_bytes(const uint8_t *a, const uint8_t *b, size_t n) {
 #if !defined(TMC_SCALAR) && defined(__aarch64__) && defined(__ARM_NEON)
     while (n >= 16) {

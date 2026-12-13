@@ -1,4 +1,4 @@
-// ヘッダを一度実行した地点で呼ぶ。次の反復へ持ち越す状態を固定位置のメモリだけに限定する。
+// Called once after the loop header executes; state carried across iterations is restricted to fixed memory locations.
 bool Machine::summarize(const BranchInst &branch) {
     auto *header = branch.getParent();
     auto *loop = loops.at(frame().function)->getLoopFor(header);
@@ -7,7 +7,7 @@ bool Machine::summarize(const BranchInst &branch) {
         !loop->contains(branch.getSuccessor(0)) || loop->contains(branch.getSuccessor(1)) ||
         !cmp || !cmp->getOperand(0)->getType()->isIntegerTy() || cmp->getParent()!=header)
         return false;
-    // 検査のための再実行では、分岐や呼出しで別の経路を作らない。
+    // Re-execution for verification must not fork extra paths via branches or calls.
     auto allowed = [](const Instruction &inst, bool body) {
         if (auto *load = dyn_cast<LoadInst>(&inst))
             return load->isSimple();
@@ -32,7 +32,7 @@ bool Machine::summarize(const BranchInst &branch) {
             return false;
         test.push_back(&inst);
     }
-    // 条件分岐の片側が検査失敗だけを表す場合、通常側に進み、実際の反復で分岐条件を検査する。
+    // If one branch arm only traps on a check failure, follow the normal arm and verify the condition at runtime.
     auto reason = [](const BasicBlock *target) -> string {
         auto *call = dyn_cast<CallInst>(&target->front());
         if (!call || !isa_and_nonnull<UnreachableInst>(call->getNextNode()))
@@ -112,7 +112,7 @@ bool Machine::summarize(const BranchInst &branch) {
         run(body);
         writes = nullptr;
         run(test);
-        // 両辺が動く場合も、差の変化量から最初の一致または交差を推定する。
+        // Even when both sides vary, infer the first match or crossing from the per-iteration delta of their difference.
         auto delta = normal((left()-start)-(eval(cmp->getOperand(1))-stop));
         auto pred = cmp->getPredicate();
         bool down = pred==CmpInst::ICMP_UGT || pred==CmpInst::ICMP_UGE ||
@@ -123,8 +123,8 @@ bool Machine::summarize(const BranchInst &branch) {
         auto count = zero;
         if (pred==CmpInst::ICMP_NE) {
             need(delta.is_numeral() && !z3::eq(delta,zero), "constant nonzero stride");
-            // delta*k = stop-start (mod 2^w) を2の共通因子で約分する。
-            // 余りがある場合は終了条件の証明に失敗し、通常展開に戻る。
+            // Cancel common factors of 2 in delta*k = stop - start (mod 2^w).
+            // Any remainder fails the exit proof and falls back to normal unrolling.
             uint64_t stride = concrete(delta);
             unsigned shift = __builtin_ctzll(stride);
             auto gap = (stop-start).extract(w-1,shift);
@@ -137,7 +137,7 @@ bool Machine::summarize(const BranchInst &branch) {
             auto distance = z3::zext(gap,1);
             auto stride = z3::zext(step,1);
             auto trips = z3::udiv(distance+stride-(inclusive ? 0 : 1),stride);
-            // 回数の推定には初回の条件を使う。後で任意の反復と終了時の実際の条件を検査する。
+            // Use the initial condition to estimate trip count; check arbitrary iterations and the exit condition afterward.
             count = z3::ite(before.frames.back().values.at(cmp)!=0,resize(trips,w),zero);
         }
         count = count.simplify();
@@ -147,7 +147,7 @@ bool Machine::summarize(const BranchInst &branch) {
             size_t last;
         };
         std::map<uint64_t,Cell> cells;
-        // バイト分解前の最後のstoreを使う。領域の重なりがないことを先に確認する。
+        // Use the last store before byte splitting after confirming no partial region overlaps.
         for (size_t i=0; i<first.size(); ++i) {
             auto &[p,v] = first[i];
             auto n = width(v)/8;
@@ -199,7 +199,7 @@ bool Machine::summarize(const BranchInst &branch) {
                 s.mem.write(c.address,value(c,i,tri));
             run(test);
         };
-        // 任意の三角数の値に対して遷移を確認する。kと違う幅の更新でもk+1を切り詰めない。
+        // Check transition for an arbitrary triangular number; do not truncate k + 1 even if updated at a narrower width.
         auto active = before.guard && z3::ult(k,count);
         at(k,t,active);
         prove(eval(cmp)!=0);
@@ -209,7 +209,7 @@ bool Machine::summarize(const BranchInst &branch) {
         at(count,triangle(count),before.guard);
         prove(eval(cmp)==0);
 
-        // 保存性が確認できた後に限り、実際の各反復で検査し、終了時のヘッダも再実行する。
+        // Only after preservation is proved, verify across all iterations and re-run the header at loop exit.
         sampling = false;
         ++summaries;
         ordinal = k;

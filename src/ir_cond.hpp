@@ -3,7 +3,7 @@
 #include <vector>
 
 namespace ir {
-// 通知先がなければ空の操作。signalでは待機者の選び方を全て残す。
+// No-op if there are no waiters; for signal, preserve all choices of which waiter to wake.
 inline std::vector<uint32_t> wakeChoices(uint32_t mask, bool broadcast) {
     if (broadcast || !mask)
         return {mask};

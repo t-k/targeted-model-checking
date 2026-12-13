@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
         result = subprocess.run(command, cwd=work, capture_output=True, timeout=15)
         assert result.returncode == code, result
 
-    # 監視対象の孫プロセスまでSIGTERMを無視させ、時間切れと外部中断の両方を検査する。
+    # Make even monitored grandchild processes ignore SIGTERM, and test both timeout and external interruption.
     source.write_text('void check(void) { __CPROVER_assert(1,"test"); }')
     mock = work / "cbmc"
     mock.write_text("""#!/usr/bin/python3
@@ -42,7 +42,7 @@ time.sleep(6)
                 if event == "interrupt":
                     job.send_signal(signal.SIGINT)
                 else:
-                    # 起動した検証ワーカーのPIDとコマンドを照合してから停止する。
+                    # Verify the spawned verification worker's PID and command line before terminating it.
                     leader = os.getpgid(int(marker.read_text()))
                     child = subprocess.check_output(
                         ["ps", "-p", str(leader), "-o", "ppid=,comm=,args="], text=True)

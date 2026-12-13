@@ -1,6 +1,6 @@
 namespace Tmc.Memory
 
--- 先頭を含み末尾を含まない表現では、幅0の位置だけが末尾に到達できる。
+-- In a half-open representation, only a zero-width position can reach the end.
 def within (lo hi pos width : Nat) : Prop := lo ≤ pos ∧ pos + width ≤ hi
 
 theorem narrow (lo hi field len pos width : Nat)
@@ -20,14 +20,14 @@ theorem narrowNoWrap (lo hi pos len : Nat)
   unfold within at parent
   omega
 
--- バイトとポインタの由来を同じ条件で合流する。観測は組に対する任意の述語でよい。
+-- Merge byte values and pointer provenance under the same condition; the observation may be any predicate on the pair.
 theorem merge {Bytes Tags : Type} (p : Bool) (a b : Bytes) (ta tb : Tags)
     (observe : Bytes → Tags → Prop) :
     observe (if p then a else b) (if p then ta else tb) ↔
     ((p = true → observe a ta) ∧ (p = false → observe b tb)) := by
   cases p <;> simp
 
--- 呼び出し先を列挙した後、候補漏れがないことと各候補での検査から全入力を覆う。
+-- After enumerating callees, exhaustiveness of candidates and per-candidate checks cover all inputs.
 theorem dispatch {Input Target : Type} (reach : Input → Prop) (dest : Input → Target)
     (candidates : List Target) (safe : Input → Target → Prop)
     (covers : ∀ x, reach x → dest x ∈ candidates)
@@ -36,7 +36,7 @@ theorem dispatch {Input Target : Type} (reach : Input → Prop) (dest : Input �
   intro x hx
   exact checked (dest x) (covers x hx) x hx rfl
 
--- 位置ごとの範囲式は、転送前の配列から読み取る仕様と一致する。
+-- The per-position range expression matches the specification of reading from the pre-transfer array.
 def transfer {α : Type} (old source : Nat → α) (dst src n i : Nat) : α :=
   if dst ≤ i ∧ i - dst < n then source (src + (i - dst)) else old i
 
@@ -49,13 +49,13 @@ theorem outside {α : Type} (old source : Nat → α) (dst src n i : Nat)
   unfold transfer
   split <;> first | omega | rfl
 
--- 読み出した時点の経路条件で選択肢が確定する。合流後は同じ仮定を要求し直す。
+-- The choice is fixed by the path condition at read time; re-require the same assumption after merging.
 theorem selectOnPath {α : Type} (guard test polarity : Bool) (yes no : α)
     (fact : guard = true → test = polarity) (active : guard = true) :
     (if test then yes else no) = (if polarity then yes else no) := by
   rw [fact active]
 
--- 親の末尾を越えず、残りを要素幅の倍数まで切り下げる。
+-- Round the remaining space down to a multiple of the element stride without exceeding the parent end.
 theorem tailExtent (start limit stride : Nat) (inside : start ≤ limit) (positive : 0 < stride) :
     let available := limit - start
     let finish := limit - available % stride

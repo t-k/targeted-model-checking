@@ -8,8 +8,8 @@ struct Bounds {
     uint64_t lo, hi;
 };
 
-// 符号ビットを反転し、符号付き比較を符号なしの順序に移す。
-// 符号境界をまたぐ区間は反転すると分裂するので全域を返す。
+// Flip the sign bit to map signed order into unsigned order.
+// An interval straddling the sign boundary splits when flipped, so return the full range.
 inline Bounds signedOrder(Bounds a, unsigned bits) {
     uint64_t sign = uint64_t(1) << (bits-1);
     if (a.lo < sign && a.hi >= sign)
@@ -27,7 +27,7 @@ inline Magnitude splitMagnitude(uint64_t value, uint64_t bias) {
     return {negative,negative ? bias-value : value-bias};
 }
 
-// 符号付きでは0をbiasに移した順序で扱う。乗算の最大・最小は四隅のいずれかにある。
+// For signed values, shift zero to bias; product extrema lie at one of the four corners.
 inline bool rangeFits(char op, Bounds a, Bounds b, unsigned bits, bool sign) {
     uint64_t limit = UINT64_MAX >> (64-bits);
     uint64_t bias = sign ? uint64_t(1) << (bits-1) : 0;
@@ -48,7 +48,7 @@ inline bool rangeFits(char op, Bounds a, Bounds b, unsigned bits, bool sign) {
     return op=='*' && corner(a.lo,b.lo) && corner(a.lo,b.hi) && corner(a.hi,b.lo) && corner(a.hi,b.hi);
 }
 
-// 符号付き順序の区間を保ったまま計算する。64ビット同士の積も符号付き128ビットに収まる。
+// Compute while preserving signed-order intervals; 64-bit products fit in signed 128-bit integers.
 inline Bounds signedArithmetic(char op, Bounds a, Bounds b, unsigned bits) {
     using Wide = __int128;
     Wide bias = Wide(1) << (bits-1);
@@ -62,12 +62,12 @@ inline Bounds signedArithmetic(char op, Bounds a, Bounds b, unsigned bits) {
     return {uint64_t(limits.first),uint64_t(limits.second)};
 }
 
-// 1〜64ビットの符号なし演算。区間全体の折り返し回数が等しい場合だけ端点を使える。
+// 1-to-64-bit unsigned arithmetic; endpoints apply only when the entire interval wraps the same number of times.
 inline Bounds arithmeticRange(char op, Bounds a, Bounds b, unsigned bits) {
     using Wide = unsigned __int128;
     Wide modulus = Wide(1) << bits;
     uint64_t mask = modulus - 1;
-    // Z3が減算を全ビット1との積に正規化する場合も、符号反転として扱う。
+    // Also treat Z3 normalizing subtraction as multiplication by all-ones as negation.
     if (op == '*' && (a.lo == mask || b.lo == mask)) {
         b = a.lo == mask ? b : a;
         a = {0,0};

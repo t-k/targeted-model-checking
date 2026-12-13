@@ -1,4 +1,4 @@
-"""F*への移行前後で出力を照合し、起動順を交互に入れ替えて初回検査を測る。"""
+"""Compare outputs before and after F* migration, alternating launch order to measure cold checks."""
 from pathlib import Path
 import resource
 import statistics
@@ -30,7 +30,7 @@ def compare(name, args, expected, engine="independent"):
                 assert baseline.setdefault(label, (p.stdout,p.stderr)) == (p.stdout,p.stderr), p
     stdout, stderr = baseline["before"]
     if name in ("limit=30","limit=29") and "ranges=0 returns=0 queries=61 " in stderr:
-        # 区間の確定と反例の直接評価で最後の照会を1件だけ省く。
+        # Interval narrowing and direct counterexample evaluation save one final query.
         count = 11 if name == "limit=30" else 10
         stderr = stderr.replace("ranges=0 returns=0 queries=61 ",
                                 f"ranges={count} returns=0 queries=60 ")

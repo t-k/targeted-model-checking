@@ -4,10 +4,10 @@
 #include <set>
 #include <type_traits>
 
-// 宣言・初期化済み局所変数・単一returnからなる副作用のない関数だけを受け入れる。
-// 元の演算子の結合順と型変換はCフロントエンドに任せる。
+// Accept only pure functions composed of declarations, initialized locals, and a single return.
+// Leave original operator precedence and implicit conversions to the C frontend.
 namespace pal_contract {
-// CBMCに渡す前処理済み翻訳単位内で、固定幅のキャストにも宣言と同じ型を使う。
+// Use the same underlying types for fixed-width casts as in typedefs inside the preprocessed unit passed to CBMC.
 inline string ctype(const string &word) {
     if (word == "int8_t")
         return "signed char";
@@ -39,7 +39,7 @@ struct Module {
     string name, parameters, arguments, body, summary, result;
     std::vector<string> conditions;
 
-    // 等価性は適用範囲だけで示す。公開関数では呼び出しごとにその範囲を検査する。
+    // Prove equivalence only within the precondition domain; check those preconditions at every call to exported functions.
     string requirements(bool assume) const {
         string out;
         for (size_t i=0; i<conditions.size(); ++i) {

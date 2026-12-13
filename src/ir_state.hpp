@@ -3,8 +3,8 @@
 #include <unordered_map>
 
 namespace ir {
-// 同じ深さの分岐点だけを照合する。祖先への循環を既検査の経路として閉じない。
-// ハッシュだけでは判定せず、Z3の式は参照を保持してAST番号の再利用を防ぐ。
+// Match only branch points at the same trace depth so ancestor cycles are not pruned as explored.
+// Compare full keys rather than hashes, and pin Z3 expressions to prevent AST ID reuse.
 class Seen {
     std::set<std::vector<uint64_t>> keys;
     std::unordered_map<unsigned,z3::expr> pinned;
@@ -119,7 +119,7 @@ class Seen {
             put(w.result.has_value());
             if (w.result)
                 term(*w.result);
-            // 分岐の直前はどのスレッドも選択し直すので、直前の実行者は結果に影響しない。
+            // Every thread is re-selected at a scheduling point, so which thread ran last does not affect future behavior.
             auto &frames = i==t.active ? s.frames : w.paused;
             put(frames.size());
             for (auto &frame : frames) {

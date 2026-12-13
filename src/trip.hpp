@@ -7,7 +7,7 @@ struct Trip {
     z3::expr count, safe;
 };
 
-// 刻みは正の定数。最後の更新が32ビットで折り返すときは、この回数を採用しない。
+// Step is a positive constant; reject this trip count if the final update wraps in 32 bits.
 inline Trip trip(const z3::expr &start, const z3::expr &end, bool up, bool inclusive, uint32_t step) {
     auto &ctx = start.ctx();
     auto low = up ? start : end;
@@ -25,7 +25,7 @@ inline Trip trip(const z3::expr &start, const z3::expr &end, bool up, bool inclu
     return {count.extract(31, 0).simplify(), z3::ule(count * stride, z3::zext(room, 32)).simplify()};
 }
 
-// 積の第33ビットを残してから2で割る。結果だけを32ビットに切り詰める。
+// Preserve bit 32 of the product before dividing by 2, then truncate only the final result to 32 bits.
 inline z3::expr triangle(const z3::expr &k) {
     auto wide = z3::zext(k, 1);
     return (wide * (wide - 1)).extract(32, 1).simplify();

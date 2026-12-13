@@ -1,4 +1,4 @@
-"""可変長引数関数（va_start/va_arg/va_end/va_copy・va_list受け渡し・境界違反）をCBMCと照合する。"""
+"""Cross-check variadic functions (va_start/va_arg/va_end/va_copy, va_list passing, and bounds violations) against CBMC."""
 import os
 from pathlib import Path
 import subprocess
@@ -167,7 +167,7 @@ void check(int x) {{
     check(src, 10 if (fail or oob) else 0, "va_arg out of bounds" if oob else "", reference=(not oob and op != "copy"))
 print("Varargs PICT cases passed", len(rows))
 
-# va_end後の誤用、0個へのva_arg、復帰後のダングリングva_listを検出する。
+# Detect misuse after va_end, va_arg on empty args, and dangling va_list after return.
 check("""
 int bad_after_end(int n, ...) {
     va_list ap; va_start(ap, n); va_end(ap);
@@ -183,7 +183,7 @@ int read_empty(int n, ...) {
 }
 void check(void) { (void)read_empty(0); }
 """, 10, "va_arg out of bounds", reference=False)
-# intを渡してdoubleとして取り出す型不一致UBを検出する。
+# Detect type-mismatch UB when passing an int and reading it as double.
 check("""
 double bad_type(int n, ...) {
     va_list ap; va_start(ap, n);
@@ -192,7 +192,7 @@ double bad_type(int n, ...) {
 }
 void check(void) { (void)bad_type(1, 0); }
 """, 10, "va_arg type mismatch", reference=False)
-# 共有va_listへの並行va_argのデータ競合を検出する。
+# Detect data races from concurrent va_arg on a shared va_list.
 check("""
 #include <pthread.h>
 void *worker(void *p) { va_list *ap = p; (void)va_arg(*ap, int); return 0; }
@@ -206,7 +206,7 @@ void run(int n, ...) {
 }
 void check(void) { run(2, 10, 20); }
 """, 10, "data race", reference=False)
-# 記号的なva_list選択で片方のみ型不一致ならFAIL、両方一致ならPASS。
+# Symbolic va_list selection must FAIL if one branch mismatches types and PASS if both match.
 check("""
 double sym_pick(int b, ...) {
     va_list a[2];
@@ -231,7 +231,7 @@ double sym_ok(int b, ...) {
 }
 void check(int b) { double v = sym_ok(b, 1.5, 2.5); A(v == ((b & 1) ? 2.5 : 1.5)); }
 """, 0, "", reference=False)
-# 別々の可変長引数呼出し由来の2つのva_listを記号選択し、片側の型不一致を検出する。
+# Symbolically select between two va_list objects from separate variadic calls and detect a type mismatch on one side.
 check("""
 double pick_two(int b, va_list a, va_list c) {
     va_list *p = (b & 1) ? &a : &c;

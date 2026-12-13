@@ -11,7 +11,7 @@ Init == /\ allowed \in SUBSET Inputs
         /\ valid \in SUBSET Inputs
         /\ seen = {} /\ live = {} /\ failed = {}
 
-\* 仮定の前の表明は全入力、後の表明は絞り込んだ入力だけを検査する。
+\* Assertions before an assumption check all inputs; assertions after it check only the narrowed inputs.
 Visit(a) ==
     /\ a \in Arms \ seen
     /\ seen' = seen \cup {a}

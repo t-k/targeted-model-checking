@@ -1,4 +1,4 @@
-"""LLVMビット・算術・飽和・浮動小数点丸め組込み関数とvolatile読み書きをCBMCおよび生IRで照合する。"""
+"""Check LLVM bit, arithmetic, saturating, and floating-point rounding intrinsics plus volatile accesses against CBMC and raw IR."""
 import os
 from pathlib import Path
 import subprocess
@@ -72,7 +72,7 @@ for row in rows:
         src = f"void check({u} a, {u} b) {{ {u} m = a > b ? a : b; A(m {op} a && m >= b); }}"
         check(src, 10 if fail else 0)
     elif kind == "sat":
-        # 飽和加算の符号なし検査
+        # Unsigned saturating addition check
         op = "==" if not fail else "!="
         src = f"void check({u} a, {u} b) {{ __CPROVER_assume(a == ({u})-1 && b == 1); {u} r = (a > ({u})-1 - b) ? ({u})-1 : ({u})(a + b); A(r {op} ({u})-1); }}"
         check(src, 10 if fail else 0)
@@ -84,11 +84,11 @@ for row in rows:
         check(src, 10 if fail else 0, reference=False)
 print("Intrinsics PICT cases passed", len(rows))
 
-# volatile読み書きの正常系・境界外検出。
+# Normal and out-of-bounds detection for volatile reads/writes.
 check("void check(unsigned x) { volatile unsigned v = x; unsigned y = v; A(y == x); }")
 check("void check(void) { volatile unsigned a[2] = {1, 2}; volatile unsigned *p = a; (void)p[2]; }", 10, "invalid read")
 
-# 生LLVM IRでbitreverse, fshl, fshr, abs(INT_MIN poison), smax/smin/umax/umin, sadd.sat/uadd.sat/ssub.sat/usub.sat, ceil/trunc/round/minnum/maxnumを直接検証する。
+# Directly verify bitreverse, fshl, fshr, abs(INT_MIN poison), smax/smin/umax/umin, sadd.sat/uadd.sat/ssub.sat/usub.sat, and ceil/trunc/round/minnum/maxnum in raw LLVM IR.
 def raw(ir, code, reason=""):
     llvm = Path(os.environ.get("LLVM_ROOT", "/opt/homebrew/opt/llvm@22"))
     with tempfile.TemporaryDirectory() as tmp:
@@ -191,7 +191,7 @@ define i64 @check() {
   %v = call i64 @llvm.cttz.i64(i64 0, i1 true)
   ret i64 %v
 }""", 10, "cttz of zero")
-# 未使用のpoison生成は即FAILにせずPASS、signaling NaNのminnumはNaNを返す。
+# Unused poison values PASS rather than failing immediately; minnum with signaling NaN returns NaN.
 raw("""
 declare i32 @llvm.ctlz.i32(i32, i1)
 define void @check() {

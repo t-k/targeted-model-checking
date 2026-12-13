@@ -1,4 +1,4 @@
-"""浮動小数点の判定をCBMCと具体値の期待結果に照らす。"""
+"""Compare floating-point verdicts against CBMC and concrete expected values."""
 import os
 from pathlib import Path
 from subprocess import run

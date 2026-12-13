@@ -1,4 +1,4 @@
--- NEONの比較命令が一致時255、不一致時0を返すという意味論をモデル化する。
+-- Model NEON comparison semantics returning 255 on match and 0 on mismatch.
 namespace Simd
 
 abbrev Bytes := Nat → UInt8
@@ -36,7 +36,7 @@ theorem mask_correct (a b : Bytes) (start n : Nat) :
       rw [ite_eq_left (h n (by omega)), ih.mpr (fun i hi => h i (by omega))]
       rfl
 
--- 最終ブロックに満たない端数は逐次比較に委ねる。
+-- Delegate any trailing bytes shorter than a full block to scalar comparison.
 def vectorized (a b : Bytes) (start len : Nat) : Prop :=
   if len ≥ 16 then
     minMask a b start 16 = 255 ∧ vectorized a b (start + 16) (len - 16)

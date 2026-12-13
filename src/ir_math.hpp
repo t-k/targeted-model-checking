@@ -36,7 +36,7 @@ inline z3::expr arithmetic(unsigned op, const z3::expr &a, const z3::expr &b) {
     }
 }
 
-// 加減算は1ビット、乗算は元の幅だけ拡張し、結果の再拡張と照合する。
+// Widen add/sub by 1 bit and multiply by the original bit width, then compare with the widened result.
 inline z3::expr fits(unsigned op, const z3::expr &a, const z3::expr &b, const z3::expr &result,
                      bool sign) {
     auto bits = a.get_sort().bv_size();
@@ -83,7 +83,7 @@ inline z3::expr compare(unsigned predicate, const z3::expr &a, const z3::expr &b
     }
 }
 
-// with.overflowは折り返した値とフラグを返す。違反の判定はフラグを使う命令に委ねる。
+// with.overflow returns the wrapped value and overflow flag; leave violation checks to instructions inspecting the flag.
 inline std::pair<z3::expr, z3::expr> overflow(unsigned intrinsic, const z3::expr &a, const z3::expr &b) {
     math::width(a, b);
     using I = llvm::Instruction;

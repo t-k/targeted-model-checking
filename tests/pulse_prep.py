@@ -1,4 +1,4 @@
-"""テスト専用のツールチェーンで事前準備の公開、破損と依存の変化を検査する。"""
+"""Check preparation publication, corruption, and dependency changes in an isolated test toolchain."""
 import os
 from pathlib import Path
 import shutil
@@ -68,7 +68,7 @@ echo checked >>"$CALLS"
     active(False)
     extra.unlink()
     old = next((binary/"pal-checked").iterdir())
-    recipe.write_text(recipe.read_text()+"\n# 事前準備の設定を変更\n")
+    recipe.write_text(recipe.read_text()+"\n# Modify preparation settings\n")
     active(False)
     run(prep,env=env,cwd=work,check=True)
     new, = set((binary/"pal-checked").iterdir())-{old}

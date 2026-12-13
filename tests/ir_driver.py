@@ -1,4 +1,4 @@
-"""実際のClangで翻訳したビットコードを使ってドライバの公開条件を検査する。"""
+"""Check driver publication conditions using bitcode compiled by real Clang."""
 import os
 from pathlib import Path
 import subprocess

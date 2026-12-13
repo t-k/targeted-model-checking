@@ -1,6 +1,6 @@
 namespace Tmc.Scan
 
--- 停止位置がなければ、どの位置から走査を始めても終端を返す。
+-- If there is no stop position, scanning from any starting point returns the end.
 def first (stop : Nat → Bool) (i : Nat) : Nat → Nat
   | 0 => i
   | n + 1 => if stop i then i else first stop (i + 1) n
@@ -18,7 +18,7 @@ theorem skip (stop tagged : Nat → Bool) (n i : Nat)
     rw [first, ite_eq_right noStop, ih (i + 1) tail]
     omega
 
--- 候補の作り方には依存しない。手前に停止がなく、候補で停止するか区間の終端ならよい。
+-- Independent of how the candidate is constructed: it suffices that no earlier stop exists and the candidate is a stop or the interval end.
 theorem certified (stop : Nat → Bool) (n i k : Nat)
     (inside : i ≤ k ∧ k ≤ i + n)
     (hit : k = i + n ∨ stop k)

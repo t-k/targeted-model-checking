@@ -168,8 +168,8 @@ class Machine {
         inputs.emplace(name, x);
         return x;
     }
-    // 経路条件を含む問合せ全体で、入力が同じ剰余を通してしか現れない場合を探す。
-    // x%dをxで置き換えてx<dを課すと、得られるモデルは元の式も満たす。
+    // Check whether an input appears only through the same remainder across the whole query including path conditions.
+    // Replacing x % d with x under x < d ensures any satisfying model also satisfies the original formula.
     std::vector<expr> remainders;
     unsigned residues = 0, linear = 0, linearAttempts = 0;
     bool wideSubtraction = false;
@@ -192,7 +192,7 @@ class Machine {
         }
         return goal;
     }
-    // 経路を捨てるのは充足不能が確認できた場合だけ。
+    // Discard a path only when unsatisfiability is confirmed.
     bool possible(const expr &guard, bool model = false) {
         auto g = guard.simplify();
         if (g.is_false())
@@ -202,7 +202,7 @@ class Machine {
         ++queries;
         z3::expr_vector assumptions(ctx);
         assumptions.push_back(representative(g));
-        // 入口内で4回証明できなければ、残りは元の検査だけを行う。
+        // After 4 failed proofs within an entry point, fall back to the original solver check for remaining queries.
         if (wideSubtraction && joins && linearAttempts-linear<4 && linearCandidate(assumptions[0])) {
             ++linearAttempts;
             if (linearUnsat(assumptions[0])) {
@@ -249,7 +249,7 @@ class Machine {
         auto p = eval(gep.getPointerOperand());
         auto *ty = gep.getSourceElementType();
         bool flexible = false;
-        // extern配列の添字計算にはリンク後も長さ0の宣言型が残る。
+        // Indexing an extern array can retain a zero-length declared type even after linking.
         if (auto *decl = dyn_cast<ArrayType>(ty); decl && !decl->getNumElements()) {
             auto *base = gep.getPointerOperand();
             if (auto *call = dyn_cast<IntrinsicInst>(base);
@@ -261,7 +261,7 @@ class Machine {
             if (array && !global->isDeclaration() && array->getNumElements() &&
                 array->getElementType()==decl->getElementType() && index && index->isZero())
                 ty = array;
-            // Clangがメンバー選択と添字を別のGEPにした場合、先行するGEPで既に限界を設定した。
+            // When Clang splits member selection and indexing into separate GEPs, the prior GEP already set the bound.
             else if (auto *member = dyn_cast<GEPOperator>(gep.getPointerOperand()))
                 flexible = member->getResultElementType() == decl && member->getNumIndices() >= 2 &&
                            index && index->isZero();
@@ -269,7 +269,7 @@ class Machine {
         auto move = [&](const expr &amount) {
             p = s.mem.advance(p, amount, [&](auto pred, auto why) { check(pred, why); });
         };
-        // 構造体メンバーや多次元配列の行は、親の末尾までアクセスできない。
+        // Struct members and multi-dimensional array rows cannot access up to the parent's end.
         auto narrow = [&](uint64_t length) {
             need(length <= UINT32_MAX, "subobject size");
             check(s.mem.valid(p, length, 1, false), "subobject outside parent");
@@ -371,7 +371,7 @@ class Machine {
         if (frame().undefValues.count(v))
             return fresh("undef", bits(v->getType()));
         auto value = frame().values.at(v);
-        // 経路で既に確定した選択だけを読み出し時に簡約する。合流後の式には持ち越さない。
+        // Simplify selects on read only when already decided along the current path; do not carry them past joins.
         if (v->getType()->isPointerTy() && value.is_ite()) {
             auto cond = value.arg(0);
             bool conjunction = s.guard.is_and();
@@ -505,7 +505,7 @@ class Machine {
             std::swap(x, value);
         if (!value.is_numeral() || x.is_numeral())
             return;
-        // 数値としての等号では符号付きゼロを区別できない。ビット列の一意性を別途検査する。
+        // Floating-point numeric equality conflates signed zeros; check bit-pattern uniqueness separately.
         if (!possible(s.guard && x != value)) {
             s.fixed.emplace_back(x, value);
             ++fixedCount;
@@ -522,7 +522,7 @@ class Machine {
                 ++depth;
         check(ctx.bool_val(depth < bound), "recursion bound");
         if (!loops.count(f)) {
-            // 非同期ラベルが通常の基本ブロックに翻訳されたまま、逐次実行で合格させない。
+            // Reject async labels lowered to ordinary basic blocks instead of letting sequential execution pass them.
             for (auto &block : *f)
                 need(!block.getName().starts_with("__CPROVER_ASYNC_"), "asynchronous label");
             DominatorTree tree(*f);
@@ -590,7 +590,7 @@ class Machine {
             frame().varargs = base;
         }
     }
-    // 同じブロックのphiは遷移前の値を同時に読む。
+    // All PHIs in the same block read their incoming values simultaneously before updating.
     void enter(const BasicBlock *dest, const BasicBlock *from) {
         auto &f = frame();
         auto *loop = loops.at(f.function)->getLoopFor(dest);
@@ -618,8 +618,8 @@ class Machine {
         }
         f.pc = &*dest->getFirstNonPHIIt();
     }
-    // 両腕が直線的に同一点へ到達する場合、別々に安全性を検査してから合流する。
-    // 呼び出し・生存期間の変化・ループの出入りはこの経路には含めない。
+    // When both straight-line arms reach a common join block, check safety separately before merging.
+    // Exclude calls, lifetime changes, and loop entries/exits from this fast path.
     bool join(const BranchInst &branch, const expr &cond) {
         auto *from = branch.getParent();
         auto *left = branch.getSuccessor(0), *right = branch.getSuccessor(1);
@@ -635,7 +635,7 @@ class Machine {
             if (!br || !br->isUnconditional())
                 return nullptr;
             for (auto &inst : *arm)
-                // 並行実行で合流する腕は共有イベントも書き込みも含まない。
+                // Under concurrency, joined arms must contain neither shared events nor memory writes.
                 if (isa<CallBase, AllocaInst>(inst) ||
                     (s.threads.workers.size()>1 && (visibility.sharedEvent(&inst) || inst.mayWriteToMemory())))
                     return nullptr;
@@ -645,7 +645,7 @@ class Machine {
         auto *end = a == right ? right : b == left ? left : a == b ? a : nullptr;
         if (!end || !compatible(end))
             return false;
-        // 同期操作のアドレスなど、後で具体値が必要な結果まで記号化しない。
+        // Do not symbolize results that later require concrete values, such as synchronization object addresses.
         if (s.threads.workers.size()>1) {
             for (auto &phi : end->phis()) {
                 const Value *result = &phi;
@@ -671,7 +671,7 @@ class Machine {
             }
             need(frame().pc->getParent() == end, "invalid branch join");
         };
-        // 腕が到達不能でも通常の検査は経路条件つきなので誤った反例を報告しない。
+        // Even if an arm is unreachable, checks carry the path guard and will not report spurious counterexamples.
         auto before = s;
         auto orig = before;
         arm(left, cond);
@@ -711,7 +711,7 @@ class Machine {
     }
     using Edges = std::vector<std::pair<expr, const BasicBlock *>>;
 
-    // UBSanの異常終了だけが別の出口の場合、継続条件を検査してから通常の辺に進む。
+    // When the only alternate exit is a UBSan trap, verify the continuation guard and follow the normal edge.
     static const CallInst *trap(const BasicBlock *block) {
         if (block->size()!=2 || !isa<UnreachableInst>(block->getTerminator()))
             return nullptr;
@@ -745,7 +745,7 @@ class Machine {
     static bool checkedArm(const BasicBlock *block) {
         return guarded(block) || llvm::any_of(*block,armCall);
     }
-    // 最初の腕に沿って合流候補を並べ、他の腕が最初に交わる位置の最大値を取る。
+    // Walk merge candidates along the first arm and take the farthest first intersection with the other arms.
     const BasicBlock *commonEnd(const BasicBlock *from,const Edges &edges) {
         auto &info = *loops.at(frame().function);
         auto *loop = info.getLoopFor(from);
@@ -793,11 +793,11 @@ class Machine {
         auto *end = commonEnd(from,edges);
         if (!end)
             return false;
-        // 復帰値を読むだけの出口は呼出し側の合流に任せる。
+        // Leave exits that merely read and return a value to caller-side return combining.
         if (frame().caller && isa<ReturnInst>(end->getTerminator()) &&
             llvm::all_of(*end, [](const Instruction &i) { return isa<PHINode,LoadInst,ReturnInst>(i); }))
             return false;
-        // 仮定を含む腕では、合流点まで到達した入力の和集合に後続の検査を限定する。
+        // When arms contain assumptions, restrict subsequent checks to the union of inputs reaching the join.
         auto before = s;
         std::optional<State> merged;
         bool filtered = false;
@@ -811,7 +811,7 @@ class Machine {
                 while (frame().pc->getParent()!=end)
                     need(execute(true),"unexpected return during arm");
             } catch (const std::domain_error &) {
-                // 未対応命令に到達し得る場合や、到達不能を証明できない場合は検査を中止する。
+                // Abort verification if an unsupported instruction may be reachable or unreachability cannot be proved.
                 if (possible(incoming))
                     throw;
                 filtered = true;
@@ -856,11 +856,11 @@ class Machine {
             throw Infeasible{};
         s = std::move(*merged);
         s.guard = filtered ? s.guard.simplify() : before.guard;
-        // 浮動小数点の等号から得た置換は、その腕の中だけで有効。
+        // Substitutions learned from floating-point equalities apply only within that arm.
         s.fixed = std::move(before.fixed);
         return true;
     }
-    // 分岐と間接呼び出しで共通の探索順・経路上限を使う。
+    // Share the same exploration order and path budget across branches and indirect calls.
     template<class Transition>
     void forkPath(std::optional<State> &first, const expr &condition, Transition transition) {
         auto guard = (s.guard && condition).simplify();
@@ -894,7 +894,7 @@ class Machine {
         return true;
     }
 
-    // 深さ優先探索で先に積んだ同じループの出口と合流する。外側の反復上限は混ぜない。
+    // Merge with an earlier DFS exit of the same loop without mixing outer iteration counts.
     void takeEdge(const BasicBlock *dest, const BasicBlock *from) {
         enter(dest, from);
         if (!combineReturns || pending.empty() || s.threads.workers.size()!=1)
@@ -908,7 +908,7 @@ class Machine {
             return;
         auto &info = *loops.at(frame().function);
         auto *loop = info.getLoopFor(from);
-        // UBSanがヘッダと比較を別ブロックに分けても、回数はヘッダで数える。
+        // Even when UBSan splits the header and comparison across blocks, count iterations at the header.
         if (!loop || loop->getParentLoop() || info.getLoopFor(dest))
             return;
         auto *header = loop->getHeader();
@@ -920,7 +920,7 @@ class Machine {
                         [](const expr &a,const expr &b) { return z3::eq(a,b); }) ||
             !compatibleMemory(other))
             return;
-        // 集約ポインタ由来が両側で一致しない場合はループ出口合流を行わない。
+        // Skip loop-exit merging if aggregate pointer provenance differs between the two sides.
         for (const auto &[v, slots] : frame().aggPtrs) {
             auto it = prior.aggPtrs.find(v);
             if (it == prior.aggPtrs.end() || it->second.size() != slots.size())
@@ -938,7 +938,7 @@ class Machine {
                 if (!z3::eq(pslots.at(off), p))
                     p = z3::ite(other.guard, pslots.at(off), p).simplify();
         }
-        // 出口のphiはenterで評価済み。片側だけで定義された命令は出口を支配しない。
+        // Exit PHIs were evaluated in enter; instructions defined on only one side do not dominate the exit.
         auto &values = frame().values;
         for (auto it=values.begin(); it!=values.end();) {
             auto found = prior.values.find(it->first);
@@ -984,7 +984,7 @@ class Machine {
         limit(covered, "unresolved function pointer");
         resume(first);
     }
-    // 同じ呼出しの未探索の枝の下に復帰を一つ保留する。残りがすべて到達不能でも通常の探索で再開する。
+    // Park one return below unexplored sibling branches of the same call; if the rest are infeasible, normal search resumes it.
     void collect(uint64_t id, uint64_t epoch, const CallInst *dest, bool hasValue) {
         if (!combineReturns || s.threads.workers.size() != 1 || s.syncEpoch != epoch)
             return;
@@ -1001,7 +1001,7 @@ class Machine {
             auto &other = pending[base-1];
             if (!compatibleMemory(other))
                 return;
-            // 分岐条件は互いに排他的。各経路固有の定数代入を呼出し元で共有しない。
+            // Branch guards are mutually exclusive; do not leak path-specific constant substitutions to the caller.
             s.mem.merge(other.guard, other.mem);
             if (hasValue) {
                 auto &value = frame().values.at(dest);
@@ -1057,13 +1057,13 @@ class Machine {
         : layout(dl), bound(b), stats(verbose), induct(induction) {}
     void run(Module &m, Function *entry) {
         need(layout.isLittleEndian() && layout.getPointerSizeInBits() == 64, "target layout");
-        // データ領域の番号と重複しない上位ビットを関数に割り当てる。
+        // Assign functions high-bit IDs disjoint from data region IDs.
         for (auto &f : m)
             if (f.hasAddressTaken()) {
                 targets.push_back(&f);
                 code.emplace(&f, bv((uint64_t(1) << 63) | targets.size(), 128));
             }
-        // 同期オブジェクトの識別と静的初期化子の判定には、合流前の具体的な値が必要。
+        // Identifying synchronization objects and static initializers requires concrete pre-merge values.
         for (auto &f : m) {
             auto name = f.getName();
             name.consume_front("\01_");
@@ -1244,7 +1244,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         if (f.getIntrinsicID() == Intrinsic::lifetime_end)
             s.mem.release(p);
         else if (!obj.live.is_true()) {
-            // 再入時は新しい領域番号を使い、旧ポインタを復活させない。
+            // Allocate a fresh region ID on re-entry so stale pointers are not revived.
             auto *base = dyn_cast<AllocaInst>(call.getArgOperand(call.arg_size() - 1));
             need(base, "indirect lifetime restart");
             auto next = s.mem.allocate(obj.size, Storage::Stack, obj.alignment);
@@ -1366,7 +1366,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         auto size = a[1].simplify();
         auto overflowed = ctx.bool_val(false);
         if (array) {
-            // 積がsize_tに収まらないときはサイズ0の再割り当てと区別して必ず失敗する。
+            // When the product overflows size_t, fail immediately rather than treating it as a size-0 realloc.
             auto product = resize(size,128) * resize(a[2],128);
             overflowed = z3::ugt(product,bv(UINT64_MAX,128)).simplify();
             if (overflowed.is_true()) {
@@ -1378,7 +1378,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         check(overflowed || s.mem.freeable(a[0]), "invalid realloc");
         limit(overflowed || z3::ule(size,bv(UINT32_MAX)), "allocation exceeds object model");
         auto success = (!overflowed && fresh("allocation",1) != 0).simplify();
-        // サイズ0でNULLを返す場合、解放と旧領域の維持の両方を調べる。
+        // When size-0 realloc returns NULL, model both freeing and keeping the old allocation.
         auto release = ctx.bool_val(name == "reallocf");
         auto zero = (!overflowed && size == 0).simplify();
         if (!release.is_true() && !zero.is_false())
@@ -1505,7 +1505,7 @@ bool Machine::execute(bool inArm) {
                 s.mem.write(p,z3::ite(success,arg(2),old),pointer);
                 output(z3::concat(bit(success),old));
             } else {
-                // 失敗した比較交換は読取りのみ。成功経路だけが書込みを公開する。
+                // A failed compare-exchange performs only a read; only the succeeding path publishes a write.
                 auto accept = (s.guard && success).simplify();
                 auto reject = (s.guard && !success).simplify();
                 bool canWrite = possible(accept);
@@ -1715,7 +1715,7 @@ bool Machine::execute(bool inArm) {
             a = resize(a, 64);
             b = resize(b, 64);
         }
-        // bindで上位と下位の比較に分かれる前に、1回だけ使う商を処理する。
+        // Rewrite single-use quotients before bind splits or widens the comparison.
         auto singleDivision = [](const Value *v) {
             auto *op = dyn_cast<BinaryOperator>(v);
             return op && op->getOpcode() == Instruction::UDiv && op->hasOneUse();
@@ -1793,7 +1793,7 @@ bool Machine::execute(bool inArm) {
     } else if (auto *inst = dyn_cast<CastInst>(current)) {
         auto op = inst->getOpcode();
         if (op == Instruction::PtrToInt) {
-            // 減算時に両方のポインタを直接評価する。アドレスの整数値は作らない。
+            // Evaluate both pointers directly during subtraction without materializing integer addresses.
             need(inst->hasOneUse() && pointerDifference(*inst->user_begin()), "unsupported address cast");
             return true;
         }
@@ -1816,7 +1816,7 @@ bool Machine::execute(bool inArm) {
                 }
             }
             auto result = fpCast(op, x, w, verify).simplify();
-            // 隠れビットを含む仮数の幅以内なら、全入力を丸めずに表現できる。
+            // Within the significand width including the implicit bit, all integer inputs convert without rounding.
             if ((op == Instruction::SIToFP || op == Instruction::UIToFP) &&
                 width(x) <= (w == 32 ? 24u : 53u))
                 conversions.emplace(result.id(), ExactConversion{result, x, op == Instruction::SIToFP});
@@ -1992,7 +1992,7 @@ bool Machine::execute(bool inArm) {
             }
             if (induct && s.threads.workers.size()==1 && summarize(*inst))
                 return true;
-            // 現在の経路をそのまま進める場合は再照会も状態のコピーも不要。
+            // Continuing directly along the current path requires neither re-querying nor copying state.
             if (cond.is_true() || cond.is_false())
                 takeEdge(inst->getSuccessor(cond.is_true() ? 0 : 1), inst->getParent());
             else if (!join(*inst, cond)) {
@@ -2048,7 +2048,7 @@ int Program::driver(const string &name, std::ostream &out) {
                 diagnostic.print("tmc-ir",errs());
                 return 2;
             }
-            // 要約内の表明や仮定が通常の関数定義に置換される前に拒否する。
+            // Reject definitions of reserved verification assertions/assumptions before linking replaces them.
             for (auto name : {"__CPROVER_assert","__CPROVER_assume",
                               "__CPROVER_atomic_begin","__CPROVER_atomic_end",
                               "__CPROVER_r_ok","__CPROVER_w_ok","__CPROVER_OBJECT_SIZE",
@@ -2069,7 +2069,7 @@ int Program::driver(const string &name, std::ostream &out) {
         if (!linked || verifyModule(*linked,&errs()))
             return 2;
     }
-    // internalizeとGlobalDCEが他の入口の定義を削除しないよう、複数入口だけ複製する。
+    // Clone the linked module only for multi-entry runs so internalize and GlobalDCE do not strip other entries.
     auto module = shared ? CloneModule(*linked) : std::move(linked);
     auto *entry = module->getFunction(name);
     if (!entry || entry->isDeclaration()) {
@@ -2078,12 +2078,12 @@ int Program::driver(const string &name, std::ostream &out) {
     }
     need(!module->getGlobalVariable("llvm.global_ctors") &&
              !module->getGlobalVariable("llvm.global_dtors"), "global constructors or destructors");
-    // リンク後の参照をたどる。関数テーブルや大域初期値からの参照も残る。
+    // Trace post-link references, retaining targets referenced from function tables and global initializers.
     auto count = module->size();
     internalizeModule(*module, [&](const GlobalValue &g) { return &g == entry; });
     ModuleAnalysisManager analyses;
     GlobalDCEPass().run(*module, analyses);
-    // 検査付きの標準関数が参照するオブジェクトサイズをLLVMの規則で展開する。
+    // Lower llvm.objectsize calls referenced by fortified stdlib functions using LLVM's rules.
     SmallVector<IntrinsicInst *> sizes;
     for (auto &f : *module)
         if (f.getIntrinsicID() == Intrinsic::objectsize)
@@ -2099,7 +2099,7 @@ int Program::driver(const string &name, std::ostream &out) {
         return 2;
     if (stats)
         std::cerr << "llvm functions=" << count << " retained=" << module->size() << "\n";
-    // 行番号の変化は検査結果に影響しない。反例を表示する実行用IRには位置情報を残す。
+    // Line number edits do not affect verification; keep debug locations in the executed IR for counterexamples.
     auto fingerprint = [&] {
         auto copy = CloneModule(*module);
         StripDebugInfo(*copy);

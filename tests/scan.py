@@ -1,4 +1,4 @@
-"""標準関数の停止位置と実際に読む範囲を検査する。"""
+"""Check stop positions and actual read ranges of standard string/memory scan functions."""
 import os
 from pathlib import Path
 import subprocess
@@ -71,7 +71,7 @@ check('void *a[8]; memset(a,1,sizeof a); a[0]=a; A(strnlen((char*)a,64)<=64);',1
 check('char a[64],b[64]; memset(a,1,64); memset(b,1,64); a[31]=b[31]=0; b[32]=2; A(!strncmp(a,b,64));')
 check('void *a[8]; memset(a,1,sizeof a); a[0]=a; A(!memchr(a,255,64));',124)
 
-# すべての候補が同じ結果になるとは限らない。後の書き込みより先に停止する例も含める。
+# Not all candidates yield the same result; include cases that stop before a later write.
 for row in (root/"build/firstbyte.tsv").read_text().splitlines()[1:]:
     op, position, offset = row.split()
     code = f"""char storage[8200], b[8200], *a=storage+{offset};

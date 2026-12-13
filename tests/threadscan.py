@@ -1,4 +1,4 @@
-"""停止位置の読み出し、同期、記号的な半開区間を両方の実行順で照合する。"""
+"""Cross-check stop-position reads, synchronization, and symbolic half-open ranges in both execution orders."""
 import os
 from pathlib import Path
 import subprocess
@@ -60,7 +60,7 @@ for row in (root/"build/threadscan.tsv").read_text().splitlines()[1:]:
     check(reader,f"{dest}[{pos}]={int(pos!=k)};",order=="race" and pos<=k,setup,order,k+4)
 
 for reverse in (False, True):
-    # nが0か1なら2バイト目を読まず、2なら読む。
+    # Does not read the second byte when n is 0 or 1; reads it when n is 2.
     for bound in (1,3):
         check("A(strnlen(a,n)==n);","a[1]=1;",bound==3,
               f"n=x%{bound+1}; memset(a,1,sizeof a);",reverse=reverse)
@@ -97,13 +97,13 @@ check("free(heap);","A(heap[0]==1);",False,alloc,order="join",reverse=True)
 check("A(heap[0]==1);","A(reallocarray(heap,x,2)==0);",False,
       "heap=malloc(8); __CPROVER_assume(heap!=0); heap[0]=1; __CPROVER_assume(x>((size_t)-1)/2);")
 
-# 剰余以外の被除数の出現を無視すると、1023以上の入力で成立する競合を見落とす。
+# Ignoring non-modulo occurrences of the dividend misses races triggered by inputs >= 1023.
 check("A(a[n]==0);","a[0]=0;",True,"__CPROVER_assume(x==1023); n=x%1023;",size=1024)
 check("A(a[n]==0);","a[x%5]=0;",True,"__CPROVER_assume(x==35); n=x%7;")
 check("A(a[n]==0);","a[0]=0;",False,"__CPROVER_assume(x==1024); n=x%1023;",size=1024)
 out = check("A(a[n]==0);","a[1019]=0;",True,"n=x%1023;",size=1024)
 assert "x.0 = #x00000000000003fb" in out and "residues=0 " not in out and "residues=" in out, out
-# 同じ入力を2種類の除数で使う場合、代表値の範囲外でも反例が残る。
+# When the same input is used with two divisors, counterexamples can lie outside the representative range.
 check("A(a[n]==0);","a[x%5]=0;",True,"n=x%7; __CPROVER_assume(x>7 && x<40);")
 check("A(a[n]==0);","a[0]=0;",True,"n=x%7; __CPROVER_assume(x>=7 && x<10);")
 check("A(a[n]==0);","a[0]=0;",False,"n=x%7; __CPROVER_assume(x>=8 && x<10);")

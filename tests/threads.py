@@ -1,4 +1,4 @@
-"""逐次一貫なアトミック操作とスレッドの実行順序を検査する。"""
+"""Check sequentially consistent atomic operations and thread execution orderings."""
 import os
 from pathlib import Path
 from subprocess import run
@@ -47,7 +47,7 @@ check(atomic+'void check(void){unsigned y=atomic_load_explicit(&n,memory_order_a
 check(atomic+'void check(void){atomic_store(&n,1); __CPROVER_assert(n==2,"wrong");}',10)
 print("Sequentially consistent atomics and weak compare-exchange passed",flush=True)
 
-# 小さいプログラムの全順序から、到達可能な最終値を独立に計算する。
+# Independently compute reachable final values across all interleavings of small programs.
 def outcomes(op, workers):
     def explore(total, stages):
         if not stages:
@@ -154,7 +154,7 @@ check("int i;void run(void){i++;}void check(void){__CPROVER_ASYNC_1: run();"
       '__CPROVER_assert(i==1,"unsupported");}',124)
 print("Thread identity, exit, trylock, CAS and atomic sections passed")
 
-# 子が作成側のハンドル変数を参照するときも独立の同期が必要。
+# Independent synchronization is also required when a child reads the creator's handle variable.
 handle = header+"""pthread_t t; atomic_uint ready;
 void *worker(void *p){
 if(atomic_load(&ready)) __CPROVER_assert(pthread_equal(t,pthread_self()),"handle");
@@ -226,7 +226,7 @@ for action, reason in [("pthread_cond_destroy(&c)","awaited condition"),
     assert reason in check(waiting.replace("ACTION",action),10)
 print("Condition lifecycle, missed signals, spurious wakeups and reacquisition passed")
 
-# 2人とも待機中に通知が届いた場合、1人の起床だけでは合流できない。
+# When two threads are waiting and notified, waking only one cannot complete the join.
 two = cond+"""
 void *worker(void *p){
   pthread_mutex_lock(&m);
@@ -249,7 +249,7 @@ assert "deadlock" in check(two.replace("pthread_cond_broadcast","pthread_cond_si
                           .replace("pthread_cond_destroy(&c);",""),10)
 print("Multiple waiters and destruction before reacquisition passed")
 
-# 通常待機者への通知を期限切れの待機者が消費する場合がある。
+# An expired timed waiter can still consume a signal meant for a normal waiter.
 mixed = cond+"""#include <time.h>
 void *waiter(void *p){
   pthread_mutex_lock(&m);

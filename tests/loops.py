@@ -1,4 +1,4 @@
-"""小さいループは独立に列挙し、帰納要約とCBMCの展開結果を照合する。"""
+"""Enumerate small loops independently and compare inductive summaries with CBMC unrolling."""
 import os
 import subprocess
 import tempfile

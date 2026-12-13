@@ -1,4 +1,4 @@
-"""逐次一貫なアトミック操作の対象を入力で選び、公開時刻の伝播を検査する。"""
+"""Select sequentially consistent atomic targets via symbolic input and check publication timestamp propagation."""
 import os
 from pathlib import Path
 import re
@@ -53,7 +53,7 @@ for row in (root/"build/publication.tsv").read_text().splitlines()[1:]:
         "fetch":f"unsigned v=atomic_fetch_add(&flag[{r}],0);",
         "fail":f"unsigned v=2; A(!atomic_compare_exchange_strong(&flag[{r}],&v,3));",
     }[observe]
-    # 不一致のときは意図的に同期なしで読む。値が同じでも競合になる。
+    # On mismatch, intentionally read without synchronization; even equal values cause a data race.
     reader += f"if(v || {w}!={r}) A(payload==7);"
     check(writer,reader,match!="same",setup)
 
@@ -74,7 +74,7 @@ check("atomic_store(&flag[i],1); memset(&flag[0],0,sizeof(flag[0]));","",setup=s
       after="A(atomic_load(&flag[i])==i);")
 check("atomic_store(&flag[i],1);","memset(&flag[0],0,sizeof(flag[0]));",True,setup)
 check("atomic_store(&flag[i],1);","memset(&flag[0],0,sizeof(flag[0]));",setup=setup+"__CPROVER_assume(i);")
-# アドレスの数を変えても実行順と同期先の種類は変わらない。
+# Changing the number of addresses does not change execution orders or synchronization target kinds.
 paths = []
 for count in (2, 65536):
     out = check("payload=7; atomic_store(&flag[i],1);",
@@ -83,7 +83,7 @@ for count in (2, 65536):
     paths.append(int(re.search(r" paths=(\d+)",out)[1]))
 assert paths[0]==paths[1], paths
 
-# 二つの公開が同じアドレスのときは、最後の公開に対応する時刻を取得する。
+# When two publications target the same address, acquire the timestamp of the last publication.
 check("atomic_store(&flag[i],1); payload=7; atomic_store(&flag[j],2);",
       "if(atomic_load(&flag[i])==2) A(payload==7);",setup="i=x&1; j=(x>>1)&1;")
 check("payload=7; atomic_store(&flag[i],1); atomic_store(&flag[0],2);",
@@ -92,7 +92,7 @@ check("payload=7; atomic_store(&flag[0],1); atomic_store(&flag[i],2);",
       "if(atomic_load(&flag[0])) A(payload==7);",setup=setup)
 check("atomic_store(&flag[i],1); payload=7; atomic_store(&flag[1-i],2);",
       "if(atomic_load(&flag[i])==1) A(payload==7);",True,setup)
-# 2番目の公開を読むには、最初の公開と不一致だった経路で命令を再開する必要がある。
+# Reading the second publication requires resuming the instruction on the path that mismatched the first.
 out = check("atomic_store(&flag[0],1); atomic_store(&flag[1],2);",
             "unsigned v=atomic_load(&flag[i]); A(v!=2);",setup=setup,error="assertion")
 assert int(re.search(r" acquireSplits=(\d+)",out)[1]) > 0, out

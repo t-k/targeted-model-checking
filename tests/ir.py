@@ -1,4 +1,4 @@
-"""CBMCから独立した実行と、同一入力での参照判定を別々に検査する。"""
+"""Verify standalone execution independent of CBMC and cross-check verdicts on identical inputs."""
 import os
 from pathlib import Path
 from subprocess import run

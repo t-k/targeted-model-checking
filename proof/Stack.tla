@@ -28,7 +28,7 @@ Restore(f,i) ==
        /\ active' = [active EXCEPT ![f] = prefix]
        /\ saves' = [saves EXCEPT ![f] = SubSeq(@,1,i-1) \o SubSeq(@,i+1,n)]
        /\ live' = live \ (Ids(active[f]) \ Ids(prefix))
-       \* 保存時の集合を基準に、以降に確保した領域だけが失効することを確認する。
+       \* Verify that, relative to the saved set, only regions allocated afterward are retired.
        /\ retired' = retired \cup (Ids(active[f]) \ top.keep)
        /\ UNCHANGED next
 Next == \E f \in Frames : Save(f) \/ Allocate(f) \/ (\E i \in DOMAIN saves[f] : Restore(f,i))

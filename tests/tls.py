@@ -1,4 +1,4 @@
-"""スレッド固有の初期化、ポインタの共有と終了時の生存期間を検査する。"""
+"""Check thread-local initialization, pointer sharing, and lifetime at thread exit."""
 from pathlib import Path
 import os
 import subprocess
@@ -79,7 +79,7 @@ check(base+"""void *run(void *p){A(x==11);x=9;return p;}
 void check(void){pthread_t a,b;pthread_create(&a,0,run,0);pthread_create(&b,0,run,0);
 pthread_join(a,0);pthread_join(b,0);A(x==11);}""")
 
-# 本体とヘルパーの両方で更新しても、他のスレッドから観測できない。
+# Updates in both the body and helper remain invisible to other threads.
 def paths(n):
     out = check("_Thread_local unsigned value; void update(void){"+"++value;"*n+
                 f'A(value=={n});'+"} void *run(void *p){update();return p;}"
@@ -97,7 +97,7 @@ void check(void){pthread_t t;pthread_create(&t,0,run,0);pthread_join(t,0);A(x==1
 check("""void *run(void *p){*(int*)p=88;return p;}
 void check(void){int local=0;pthread_t t;pthread_create(&t,0,run,&local);local=3;pthread_join(t,0);}""","data race")
 
-# 構造体の配列メンバーもアドレスが公開されない限りは私有。
+# Struct array members also remain private as long as their addresses do not escape.
 aggregate = "_Thread_local struct Record { unsigned tag; unsigned data[4]; } state;"
 
 
@@ -113,7 +113,7 @@ check(aggregate+"""void *run(void *p){*(unsigned*)p=2;return p;}
 void check(unsigned i){pthread_t t;pthread_create(&t,0,run,&state.data[1]);state.data[i%4]=3;pthread_join(t,0);}""",
       "data race")
 
-# 別単位でサイズが確定するTLS配列。
+# TLS array whose size is defined in another translation unit.
 with tempfile.TemporaryDirectory() as work:
     src,unit = (Path(work)/n for n in ("caller.c","data.c"))
     src.write_text('extern _Thread_local int table[]; void check(void){__CPROVER_assert(table[2]==8,"item");}')

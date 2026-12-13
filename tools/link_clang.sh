@@ -1,5 +1,5 @@
 #!/bin/sh
-# macOSで検証器が参照するClangとLLVMの実装だけを専用ライブラリにまとめる。
+# Bundle only the Clang and LLVM implementations referenced by the verifier on macOS into a dedicated library.
 set -eu
 output=$1
 shift
@@ -11,7 +11,7 @@ export LC_ALL=C
 nm -uj "$@" >"$scratch/imports"
 grep -E '^_.*(llvm|clang|LLVM)' "$scratch/imports" | sort -u >"$scratch/exports"
 test -s "$scratch/exports"
-# 参照されるシンボルを残し、それ以外の実装をリンク時に除去する。
+# Keep referenced symbols and strip all other implementations at link time.
 sed 's/^/-Wl,-u,/' "$scratch/exports" >"$scratch/roots"
 libs=$("$LLVM_ROOT/bin/llvm-config" --link-static --libs --system-libs all)
 name=libtmc-llvm.dylib
@@ -23,12 +23,12 @@ $CXX -dynamiclib -Wl,-dead_strip -Wl,-install_name,@rpath/$name \
     -lclangBasic -lclangEdit -lclangAPINotes -lclangOptions -lclangIndex -lclangExtractAPI \
     -lclangRewrite -lclangAnalysisLifetimeSafety $libs -o "$scratch/$name"
 
-# ライブラリの内容が変わった場合は、親子が照合する実行ファイル自体も変わる。
+# When the library contents change, the executable verified by parent and child also changes.
 sum=$(/usr/bin/shasum -a 256 "$scratch/$name")
 folder=llvm-${sum%% *}
 $CXX "$@" -L"$PREFIX/lib" -lz3 -lcrypto "$scratch/$name" \
     -Wl,-rpath,@loader_path/"$folder" -o "$scratch/tmc-clang"
-# 古いヘルパーが使用中でも、その依存先を置き換えない。
+# Do not overwrite dependencies that an older helper may still be using.
 mkdir -p "$dir/$folder"
 if ! cmp -s "$scratch/$name" "$dir/$folder/$name"; then
     mv -f "$scratch/$name" "$dir/$folder/$name"

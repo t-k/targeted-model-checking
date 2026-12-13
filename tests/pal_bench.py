@@ -1,4 +1,4 @@
-"""PALの新規証明、再利用、単一モジュールの変更を別々に測る。"""
+"""Measure fresh PAL proofs, cache reuse, and single-module edits separately."""
 from pathlib import Path
 import resource
 import statistics
@@ -42,6 +42,6 @@ with tempfile.TemporaryDirectory() as directory:
     guard = work/"pal_guard.c"
     guard.write_text(guard.read_text().replace("uint32_t result = x / d;", "uint32_t result = (x / d);"))
     measure("edit",1,1)
-    # 生成Pulseそのものが変わる編集を、括弧だけの変更と分けて測る。
+    # Measure an edit that changes the generated Pulse separately from a parenthesization-only edit.
     guard.write_text(guard.read_text().replace("result = (x / d);","result = (x + 0u) / d;"))
     measure("expression",1,1)

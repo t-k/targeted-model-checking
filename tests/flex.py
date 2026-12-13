@@ -1,4 +1,4 @@
-"""構造体末尾の配列を、親の範囲と要素単位の境界で検査する。"""
+"""Check trailing struct arrays against both enclosing object bounds and per-element bounds."""
 import os
 from pathlib import Path
 import resource
@@ -54,7 +54,7 @@ for row in rows:
     expected = 10 if length=="empty" or position=="past" else 0
     check(source,expected,matrix=kind=="row")
     if kind=="row":
-        # CBMC 6.11.0が二次元の柔軟配列で停止しても、同じ配置の構造体で照合する。
+        # Even when CBMC 6.11.0 aborts on 2D flexible arrays, cross-check with a struct of identical layout.
         wrapped = source.replace("typedef unsigned Row[3];","typedef struct {unsigned cell[3];} Row;")
         check(wrapped.replace("][1]", "].cell[1]"),expected)
 print("Flexible member differential cases passed",len(rows),flush=True)
@@ -71,7 +71,7 @@ check(header+'struct F t={3,{7,8,9}};void check(void){__CPROVER_assert(t.a[2]==9
 check(header+'struct F t={3,{7,8,9}};void check(void){t.a[3]=1;}',10,False)
 check('struct F{unsigned len;unsigned a[][3];};void check(void){struct F *p=malloc(sizeof *p+24);'
       'if(p)p->a[0][3]=1;}',10,False)
-# 端数に先頭のフィールドが収まっても、不完全な要素を参照させない。
+# Disallow referencing an incomplete trailing element even when its leading field fits in the remainder.
 check('struct E{unsigned x,y;};struct F{unsigned len;struct E a[];};'
       'void check(void){struct F *p=malloc(sizeof *p+12);if(p)p->a[1].x=1;}',10,False)
 check('struct F{unsigned len;unsigned a[0];unsigned end;};'

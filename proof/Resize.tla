@@ -4,7 +4,7 @@ VARIABLES size, current, live, bytes, kept
 Slots == 1..3
 Init == /\ current = 1 /\ live = {1} /\ size = 3 /\ kept = Slots
         /\ bytes = [i \in Slots |-> 1]
-\* 値はバイトを得た世代。縮小では旧配列をそのまま共有できる。
+\* Values record the generation that produced the byte; shrinking can share the old array directly.
 Success(n) ==
     /\ current < 4
     /\ current' = current + 1 /\ live' = (live \ {current}) \cup {current'}

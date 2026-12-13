@@ -3,7 +3,7 @@
 #include <assert.h>
 #include "generated/TmcCore.h"
 
-// 移行前の実装を参照式として残し、抽出された関数と全入力で比較する。
+// Keep the pre-migration implementation as a reference expression and compare it against extracted functions over all inputs.
 void check_private_use(void) {
     uint32_t kind;
     uint8_t flags;
@@ -191,7 +191,7 @@ void check_tail(void) {
     assert(length<=available);
 }
 
-// 端点の計算を、より広い整数型で直接評価した数学的な結果と比較する。
+// Compare endpoint calculation against the mathematical result evaluated directly in a wider integer type.
 void check_offset(void) {
     uint32_t base,from,to,limit;
     int64_t result=(int64_t)base+to-from;
@@ -206,7 +206,7 @@ void check_product(uint8_t b) {
     assert(TmcCore_productFits(a,b,limit)==(a*b<=limit));
 }
 
-// 変異試験では検証済み実装との同値性を全64ビットで比較する。
+// In mutation testing, compare equivalence against the verified implementation over all 64-bit inputs.
 void check_product_equivalence(void) {
     uint64_t a,b,limit;
     assert(TmcCore_productFits(a,b,limit)==(b==0 || a<=limit/b));

@@ -55,9 +55,11 @@ jobs:
           mkdir -p "dist/${pkg}/build"
           cp tmc "dist/${pkg}/tmc"
           cp build/tmc build/tmc-ir build/tmc-clang build/tmc-sat build/tmc-prove "dist/${pkg}/build/"
-          if [ -f build/libtmc-clang.dylib ]; then
-            cp build/libtmc-clang.dylib "dist/${pkg}/build/"
-          fi
+          for d in build/llvm-*; do
+            if [ -d "$d" ]; then
+              cp -R "$d" "dist/${pkg}/build/"
+            fi
+          done
           cp -R examples "dist/${pkg}/"
           cp README.md LICENSE CHANGELOG.md "dist/${pkg}/"
           tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"

@@ -4,7 +4,7 @@
 #include <vector>
 
 namespace ir {
-// 保存値はアドレスとして観測させず、同じ関数の復元命令にだけ渡す。
+// Never expose stacksave results as observable addresses; pass them only to stackrestore in the same function.
 inline bool isStackRestore(const llvm::User *use) {
     auto *call=llvm::dyn_cast<llvm::IntrinsicInst>(use);
     return call && call->getIntrinsicID()==llvm::Intrinsic::stackrestore;
@@ -47,7 +47,7 @@ inline bool privateStackSave(const llvm::CallInst &save) {
         auto *store=llvm::dyn_cast<llvm::StoreInst>(use);
         if (!store)
             return false;
-        // 宛先が専用のallocaなら、この命令で使われたsaveは書き込む値に限られる。
+        // When stored into a private alloca, the save value appears only as the stored operand.
         if (!privateStackSlot(store->getPointerOperand()))
             return false;
     }
@@ -61,13 +61,13 @@ inline bool savedStackValue(const llvm::Value *value) {
     return save && save->getIntrinsicID()==llvm::Intrinsic::stacksave;
 }
 
-// localsの添字は復元後も再利用しない。同じ深さに再確保しても保存位置を区別できる。
+// Never reuse locals indices after restore so reallocations at the same depth stay distinct.
 inline uint64_t stackToken(const std::vector<unsigned> &active) {
     uint64_t stamp=active.empty()?0:uint64_t(active.back())+1;
     return (stamp<<32) | (active.size()+1);
 }
 
-// フレーム内の動的な割り当てだけを逆順に廃棄する。領域番号は再利用しない。
+// Release only dynamic frame allocations in LIFO order; region IDs are never reused.
 template<class Release>
 bool restoreStack(std::vector<unsigned> &active,uint64_t token,Release release) {
     auto depth=TmcCore_stackDepth(uint32_t(token),active.size());

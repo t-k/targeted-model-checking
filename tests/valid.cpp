@@ -111,7 +111,7 @@ int main(int argc,char **argv) {
     fields.write(address(1,0,8,4),word(7));
     fields.reallocate(src,c.bv_val(8,64),c.bool_val(true),c.bool_val(false));
     assert(!fields.regions().back().last);
-    // 任意の位置で、選択した旧領域の先頭部分と新しい領域の値・由来が一致する。
+    // At any index, the prefix of the selected old region matches the new region's bytes and provenance tags.
     ir::Memory symbolic;
     auto oldSize=c.bv_const("old_size",32), newSize=c.bv_const("new_size",32);
     auto index=c.bv_const("index",32);

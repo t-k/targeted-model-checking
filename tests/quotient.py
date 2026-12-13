@@ -1,4 +1,4 @@
-"""商を比較する式の同値性、反例、除算の安全条件を検査する。"""
+"""Check equivalence, counterexamples, and division safety conditions for quotient comparisons."""
 import os
 from pathlib import Path
 import resource

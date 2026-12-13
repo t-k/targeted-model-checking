@@ -1,4 +1,4 @@
-"""多方向分岐の合流と各分岐の検査を独立に照合する。"""
+"""Check multi-way branch joins and per-branch assertions independently."""
 import os
 from pathlib import Path
 import re

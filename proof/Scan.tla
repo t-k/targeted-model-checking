@@ -8,7 +8,7 @@ Next == /\ UNCHANGED <<stops,n>>
         /\ IF i = n \/ result < n THEN UNCHANGED <<i,result>>
            ELSE /\ i' = i + 1
                 /\ result' = IF i \in stops THEN i ELSE result
-\* 候補は任意の停止位置か長さ。手前に証人がない場合だけ採用する。
+\* A candidate is any stop position or the length; accept it only when no earlier witness exists.
 Accepted(k) == /\ k = n \/ (k < n /\ k \in stops)
                /\ \A j \in 0..(k-1) : j \notin stops
 Safe == /\ (i = n \/ result < n) => (\A k \in 0..n : Accepted(k) <=> k = result)

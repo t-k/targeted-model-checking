@@ -1,4 +1,4 @@
-"""符号なし整数の直接検査で各ラベルと合流後の値を照合する。"""
+"""Check each label and post-join values under direct unsigned integer checking."""
 import os
 from pathlib import Path
 import subprocess
@@ -87,7 +87,7 @@ check('__CPROVER_assume(n==1);'+short+'__CPROVER_assert(s==4,"assume");')
 check('__CPROVER_assume(n==1);'+short+'__CPROVER_assert(s!=4,"assume");',10)
 print("Direct switch endpoints, SMT fallback and assumptions passed")
 
-# 4個のラベルの全てのbreak配置を調べる。未一致の入力も含めて逐次実行の結果を計算する。
+# Test all break placements across 4 labels, computing sequential execution results including unmatched inputs.
 for default in (None,0,1,2,3):
     blocks = []
     for mask in range(16):

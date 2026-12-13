@@ -1,4 +1,4 @@
-"""PulseEquivでNEON SIMD比較とF*抽出Cの出荷LLVM IR等価性を検証する。"""
+"""Verify shipped LLVM IR equivalence for NEON SIMD comparison and F*-extracted C using PulseEquiv."""
 import os
 import subprocess
 import tempfile
@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert r.returncode == 0 and "Equal (checked)" in r.stdout, (n, r.returncode, r.stdout, r.stderr)
     print("PulseEquiv SIMD equal_bytes == same_clause (checked, n=0,1,15,16,17,32,33) passed")
 
-    # 2. KaRaMeL抽出C (src/generated/TmcCore.h) vs 参照Cの出荷LLVM IR等価性
+    # 2. Shipped LLVM IR equivalence: KaRaMeL-extracted C (src/generated/TmcCore.h) vs reference C
     krml_c = work / "krml.c"
     ref_c = work / "core_ref.c"
     krml_c.write_text("""

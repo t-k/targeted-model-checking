@@ -15,7 +15,7 @@ Write(addr, atomic) ==
        /\ reference' = [x \in Inputs |-> [reference[x] EXCEPT ![addr[x]] = IF atomic THEN k ELSE 0]]
 Next == IF Len(history) = 4 THEN UNCHANGED <<history,reference>>
         ELSE \E addr \in Targets, atomic \in BOOLEAN : Write(addr,atomic)
-\* 各入力について、取得候補は具体的な最後の公開元と一致し、高々一つになる。
+\* For each input, the acquire candidate matches the concrete last publisher and is at most one.
 Safe == \A x \in Inputs, p \in Locations :
     {i \in 1..Len(history) : x \in history[i].live /\ history[i].site[x] = p}
       = IF reference[x][p] = 0 THEN {} ELSE {reference[x][p]}

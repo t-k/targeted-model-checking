@@ -1,4 +1,4 @@
-"""多次元の添字を独立に検査し、入れ子の書き込みをCBMCと照合する。"""
+"""Check multidimensional subscripts independently and cross-check nested writes against CBMC."""
 import os
 from pathlib import Path
 import subprocess

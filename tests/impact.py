@@ -1,4 +1,4 @@
-"""入口単位の再利用と、変更された依存先の再検査を確認する。"""
+"""Verify per-entry reuse and re-checking when dependencies change."""
 import os
 from pathlib import Path
 from subprocess import run

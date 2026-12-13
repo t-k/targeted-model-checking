@@ -100,7 +100,7 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_odd_inverse --z3
 	cbmc -Isrc tests/core.c --function check_aggregate_bounds
 	cbmc -Isrc tests/core.c --function check_rwlock_action
-	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
+	# Give each function called in CBMC main its own entry point so independent assertions do not multiply branches.
 	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_stack check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse check_aggregate_bounds check_rwlock_action
 
 .PHONY: pal-cache
@@ -228,7 +228,7 @@ build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_stack.hpp src/linear.hpp src/ir_ac
 build/tmc-ir: src/ir_main.cpp build/ir.o
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $^ $(IR_LIBS) -o $@
 
-# 対応する静的アーカイブがあるmacOS環境では起動時に読むライブラリを小さくする。
+# Shrink the library loaded at startup on macOS when the corresponding static archives exist.
 ifeq ($(shell uname -s),Darwin)
 ifneq ($(and $(wildcard $(LLVM_ROOT)/lib/libclangFrontend.a),$(wildcard $(LLVM_ROOT)/lib/libLLVMCore.a),$(wildcard $(LLVM_ROOT)/bin/llvm-config)),)
 CLANG_LINK ?= local
@@ -239,7 +239,7 @@ CLANG_LINK ?= shared
 build/clang.o: src/clang.cpp src/clang_row.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
-# 同一秒内にリンク方法を切り替えた場合も、更新時刻だけで既存の出力を採用しない。
+# Do not reuse an existing output solely by timestamp if the link mode changed within the same second.
 .PHONY: relink-clang
 ifneq ($(shell cat build/clang-link.mode 2>/dev/null),$(CLANG_LINK))
 build/tmc-clang: relink-clang

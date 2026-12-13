@@ -1,6 +1,6 @@
 namespace Tmc.Array
 
--- 書き込みのあった位置だけを、添字から復元した反復番号で参照する。
+-- Reference only written positions using the iteration index recovered from the subscript.
 def written {V : Type} (initial value : Nat → V) (index inverse : Nat → Nat)
     (enabled : Nat → Bool) (k p : Nat) : V :=
   if inverse p < k ∧ enabled (inverse p) ∧ index (inverse p) = p
@@ -32,7 +32,7 @@ end Tmc.Array
 
 namespace Tmc.Array
 
--- 固定要素に対する更新は反復回数0の値と各反復後の値を区別する。
+-- Updates to a fixed element distinguish the value at iteration 0 from the value after each iteration.
 def accumulated {V : Type} (initial value : Nat → V) (atIndex count p : Nat) : V :=
   if count ≠ 0 ∧ p = atIndex then value (count-1) else initial p
 
@@ -41,7 +41,7 @@ theorem accumulateStep {V : Type} (initial value : Nat → V) (atIndex k p : Nat
       if p = atIndex then value k else accumulated initial value atIndex k p := by
   by_cases h : p = atIndex <;> simp [accumulated, h]
 
--- 逆元の誤差を二乗する更新。32ビットへの切り詰めは別途検査する。
+-- Update that squares the inverse error; 32-bit truncation is checked separately.
 theorem refineInverse (odd factor : Int) :
     1 - odd * (factor * (2 - odd * factor)) = (1 - odd * factor) * (1 - odd * factor) := by
   grind

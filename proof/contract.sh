@@ -8,7 +8,7 @@ case "$1" in
 translate)
     pal -q --portable -I"$root/test/include" -DC2PULSE --only-function "$3" "$2" -o "$dir"
     test -s "$file"
-    # ヘッダのすり替えなどで条件が消えた場合は証明記録を公開しない。
+    # Do not publish a proof receipt if conditions disappeared due to header substitution or similar changes.
     count=$(grep -Ec '^[[:space:]]*requires[[:space:]]+pure[[:space:]]+' "$file" || :)
     test "$count" -eq "$4"
     grep -Eq "^[[:space:]]*ensures[[:space:]]+(rewrites_to|pure)[[:space:]]+.*ret_${3}([^[:alnum:]_]|$)" "$file"

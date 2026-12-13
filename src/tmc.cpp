@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
     unsetenv("TMC_TEMP");
     if (!timeout)
         return worker(argc, argv);
-    // 子がシグナルで停止しても、監視側がこの実行の一時領域だけを回収する。
+    // Ensure the supervisor cleans up only this run's scratch directory even if the child dies by signal.
     std::error_code ec;
     fs::create_directories(".tmc", ec);
     if (ec) {

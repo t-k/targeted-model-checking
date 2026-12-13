@@ -1,4 +1,4 @@
-"""CBMCメモリ述語・__CPROVER_nondet_*・bzero/bcmpをCBMCと照合する。"""
+"""Check CBMC memory predicates, __CPROVER_nondet_*, and bzero/bcmp against CBMC."""
 import os
 from pathlib import Path
 import subprocess
@@ -63,7 +63,7 @@ for row in rows:
     ref = pred not in ("live",) and not (pred == "w_ok" and storage == "readonly")
     check(src, 10 if fail else 0, reference=ref)
 print("CBMC memory predicates PICT cases passed", len(rows))
-# 構造体先頭メンバーの__CPROVER_r_okは割当てオブジェクト全体(8バイト)で真になる（CBMC一致）。
+# __CPROVER_r_ok on the first struct member is true across the whole allocated object (8 bytes), matching CBMC.
 check("""
 struct Pair { unsigned a; unsigned b; };
 void check(void) {
@@ -72,7 +72,7 @@ void check(void) {
     A(!__CPROVER_r_ok(&s.a, 9));
 }""")
 
-# __CPROVER_nondet_*（整数・bool・double）とbzero/bcmpの検証。
+# Verify __CPROVER_nondet_* (int, bool, double) and bzero/bcmp.
 check("""
 int __CPROVER_nondet_int(void);
 _Bool __CPROVER_nondet_bool(void);

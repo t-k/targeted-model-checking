@@ -9,7 +9,7 @@
 #include <vector>
 
 static void check(size_t n, size_t offset, const std::string &diff) {
-    // 末尾の直後に余白を作らず、過剰読み取りをASanで検出する。
+    // Leave no padding right after the end so ASan catches any over-read.
     std::vector<uint8_t> left(n + offset), right(n + (offset * 7) % 16);
     auto a = left.data() + offset;
     auto b = right.data() + (offset * 7) % 16;
@@ -36,7 +36,7 @@ static void bench() {
     constexpr size_t n = 1024 * 1024;
     std::vector<uint8_t> a(n, 1), b(n, 1);
     for (auto fn : {same_clause, equal_bytes}) {
-        // 関数呼び出しがループ外に移動しないようにする。
+        // Prevent the compiler from hoisting the function call out of the loop.
         auto volatile call = fn;
         std::array<double, 5> ms{};
         for (auto &sample : ms) {

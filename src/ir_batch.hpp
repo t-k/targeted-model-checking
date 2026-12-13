@@ -19,7 +19,7 @@ inline std::string sdkPath(std::string path) {
     return path;
 }
 
-// 成功応答に続く指紋は共通のacceptSliceで照合する。
+// Fingerprints following a pass/hit reply are verified by the shared acceptSlice helper.
 inline int batchCode(const std::string &text, const std::string &name) {
     if (text.rfind("0\nPASS "+name+"\n",0)==0 || text.rfind("0\nHIT "+name+"\n",0)==0)
         return 0;

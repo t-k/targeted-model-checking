@@ -1,4 +1,4 @@
-"""同じ入力の初回検査を独自エンジンとCBMCで測定する。"""
+"""Measure cold verification on identical inputs with the custom engine and CBMC."""
 from pathlib import Path
 import os
 import resource
@@ -126,7 +126,7 @@ for label, body, counter in [
             samples.append((elapsed,after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
     print(label+" wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))),flush=True)
 
-# 同じ共有値へ二つのワーカーが書き込む。合流前のバイナリでも同じ成功を要求する。
+# Two workers write to the same shared value; require the same PASS even before joining.
 samples = []
 for _ in range(5):
     with tempfile.TemporaryDirectory() as work:
@@ -150,7 +150,7 @@ void check(void){pthread_t t0;pthread_create(&t0,0,worker,0);pthread_t t1;pthrea
 print(p.stderr.strip())
 print("threads wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))
 
-# 連続する復帰を合流し、条件付きの和の両端を検査する。
+# Join consecutive returns and check both ends of the conditional sum.
 for count in (8, 20):
     times = []
     for _ in range(3):
@@ -170,7 +170,7 @@ for count in (8, 20):
                 reference(f"calls={count}", [source])
     print(f"calls={count} wall={statistics.median(times):.5f}s", p.stderr.splitlines()[-1])
 
-# 全20回が7を返す組み合わせだけが違反する。合流した式からも具体的な反例を取得する。
+# Only the combination where all 20 calls return 7 violates the assertion; extract a concrete counterexample from the joined formula.
 with tempfile.TemporaryDirectory() as work:
     source = Path(work)/"late.c"
     calls = "".join(f"s+=f((x>>{i})&1u);" for i in range(20))
@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory() as work:
         assert p.returncode == 10 and trace in p.stdout, p
     print("Counterexample after 20 calls confirmed")
 
-# 同じ入力でプロセスの構成だけを切り替え、初回と変更なしの再検証を対で測る。
+# Switch only process topology on identical inputs to measure cold and unchanged re-verification pairs.
 for units, count in [(1, 1), (2, 1), (9, 1), (33, 1), (1, 8)]:
     with tempfile.TemporaryDirectory() as tmp:
         files = [Path(tmp)/f"unit{i}.c" for i in range(units)]
@@ -217,7 +217,7 @@ for units, count in [(1, 1), (2, 1), (9, 1), (33, 1), (1, 8)]:
             print(f"units={units} entries={count} {mode} cold/warm wall,cpu ms",
                   *(round(1000*statistics.median(xs), 2) for times in samples.values() for xs in zip(*times)))
 
-# 通常展開で完走できる同一の入力を使い、LLVMの帰納要約を比較する。
+# Compare LLVM inductive summaries on an identical input that completes under normal unrolling.
 with tempfile.TemporaryDirectory() as tmp:
     source = Path(tmp)/"counter.c"
     original = (root/"examples/ir_loop.c").read_text()
@@ -242,7 +242,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(f"counter induction={induction} wall,cpu ms",
               *(round(1000*statistics.median(xs),2) for xs in zip(*times)),p.stderr.splitlines()[-1])
 
-# 反復数は各ループで独立に0〜3。最大値に到達する入力だけが後半の反例になる。
+# Each loop runs 0 to 3 iterations independently; only inputs reaching the maximum trigger the trailing counterexample.
 with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp)/"sequence.c"
     prefix = 'void check(unsigned n){unsigned sum=0;'+''.join(
@@ -263,7 +263,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert "exits=30 " in result.stderr and "paths=1 " in result.stderr,result
         print(f"sequence limit={limit} wall={statistics.median(samples):.5f}s",result.stderr.splitlines()[-1])
 
-# 逐次処理との比較用に長さ、終端の表現、領域の大きさを変える。
+# Vary length, terminator representation, and buffer size for comparison against sequential execution.
 for label, body in [
     ("full", "char a[4096]; memset(a,1,4096); A(strnlen(a,4096)==4096);"),
     ("short", "char a[4096]; memset(a,1,4096); __CPROVER_assume(n<4); A(strnlen(a,n)==n);"),
@@ -285,7 +285,7 @@ for label, body in [
                 assert " scanSummaries=1 scanBytes=0 " in p.stderr,p
         print(f"scan {label} wall={statistics.median(samples):.5f}s")
 
-# 終端を1023通りから選ぶ。走査と書き込みの重なる例と重ならない例を照合する。
+# Choose the terminator among 1023 offsets; check both overlapping and disjoint scan/write cases.
 for pos, expected in [(6024,0), (5000,10)]:
     samples = []
     for _ in range(9):
@@ -305,7 +305,7 @@ pthread_create(&t,0,worker,0);""" + f"a[{pos}]=1;pthread_join(t,0);}}")
             assert "scanBytes=0 " in p.stderr and "residues=0 " not in p.stderr,p
     print(f"threadscan offset={pos} wall={statistics.median(samples):.5f}s")
 
-# アドレスの組数だけを増やし、同期関係の分割と探索経路が増えないことを確認する。
+# Increase only the number of address pairs and confirm synchronization splits and explored paths do not grow.
 reference_counts = None
 for count in (2, 256, 65536):
     samples = []
@@ -333,7 +333,7 @@ pthread_create(&t,0,worker,0);payload=7;atomic_store(&flag[i],1);pthread_join(t,
     print(f"publication count={count} wall={statistics.median(samples):.5f}s "
           f"paths={counts[0]} acquireSplits={counts[1]} alternatives={counts[2]}")
 
-# 通知と時間切れが競合しても、待機結果の全組み合わせを列挙しない。
+# Even when signal and timeout race, do not enumerate all combinations of wait outcomes.
 for count in (1,4,8):
     samples = []
     for _ in range(5):
@@ -357,7 +357,7 @@ void check(void){struct timespec d={2147483647,0};pthread_t t;pthread_mutex_lock
             paths = int(p.stderr.split(" paths=")[1].split()[0])
     print(f"timedwait count={count} wall={statistics.median(samples):.5f}s steps={steps} paths={paths}")
 
-# アドレスが外に出ないTLS変数の更新回数を増やしても実行順の候補は増えない。
+# Increasing updates to non-escaping TLS variables must not increase candidate execution orders.
 tls_paths = None
 for variant,count in (("scalar",1),("scalar",4),("scalar",12),("member",1),("member",6)):
     samples = []

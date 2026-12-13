@@ -1,4 +1,4 @@
-"""整数の上下限、オーバーフローフラグ、折り返し後の値をCBMCと照合する。"""
+"""Check integer bounds, overflow flags, and wrapped values against CBMC."""
 import os
 from pathlib import Path
 import re

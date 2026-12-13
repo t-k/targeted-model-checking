@@ -1,6 +1,6 @@
 namespace Tmc.Floating
 
--- 経路条件の下で別のビット列が不可能な場合だけ、後続の観測に定数を代入できる。
+-- A constant can be substituted into subsequent observations only when no other bit pattern is possible under the path condition.
 theorem propagate {Input Value : Type} (reachable : Input → Prop)
     (value : Input → Value) (constant : Value)
     (unique : ¬ ∃ x, reachable x ∧ value x ≠ constant)
@@ -20,7 +20,7 @@ theorem propagate {Input Value : Type} (reachable : Input → Prop)
     rw [same x hx]
     exact h x hx
 
--- 整数の絶対値が仮数の幅に収まれば、2進有効数字を捨てずに表現できる。
+-- If an integer's magnitude fits within the significand width, it can be represented without dropping binary significant bits.
 def representable (precision n : Nat) : Prop :=
   ∃ significand exponent : Nat, significand < 2^precision ∧ n = significand * 2^exponent
 

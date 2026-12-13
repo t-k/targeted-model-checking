@@ -55,7 +55,7 @@ int main() {
                 assert(solver.check()==z3::unsat);
             }
         }
-        // 既に定数除算や商どうしの比較なら同じ式を残す。
+        // Keep expressions unchanged when already comparing constant divisions or two quotients.
         auto c=z3::udiv(n,ctx.bv_val(1,w));
         assert(z3::eq(ir::ordered(x,c,true),z3::ult(x,c)));
         assert(z3::eq(ir::ordered(c,x,false),z3::ule(c,x)));

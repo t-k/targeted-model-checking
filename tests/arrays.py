@@ -1,4 +1,4 @@
-"""独自の配列要約、反復間の依存と反例を検査する。"""
+"""Verify custom array summaries, loop-carried dependencies, and counterexamples."""
 import os
 import subprocess
 import tempfile
@@ -77,7 +77,7 @@ check('unsigned a[4]={0};for(unsigned i=0;i<4;i++){a[i]=x;'
       '__CPROVER_assert(i!=3u || a[i]!=x,"late");}',10)
 check('unsigned a[4]={0};while(x<4u){a[x]=x;++x;}__CPROVER_assert(x>=4u,"end");')
 print("Array bounds, in-place updates, dependences and large ranges passed")
-# 正順と逆順のCBMC照合は独立した作業ディレクトリで実行する。
+# Run forward and reverse CBMC cross-checks in independent working directories.
 with ThreadPoolExecutor(max_workers=2) as pool:
     list(pool.map(check,[
         'unsigned a[8]={0};a[0]=x;for(unsigned i=1;i<8;++i){a[i]=a[i-1u]+y;}'

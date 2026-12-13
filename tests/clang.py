@@ -1,4 +1,4 @@
-"""同じ場所と引数で通常のClangと一括起動のビットコードおよび判定を比較する。"""
+"""Compare bitcode and verdicts between regular Clang and batch invocation with identical paths and arguments."""
 import os
 from pathlib import Path
 from subprocess import run, check_output
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as temp:
     later=work/"later.out"
     invalid=run([*cmd[:-4],"undefined_entry",work/"error.out","check",later],cwd=work,capture_output=True)
     assert invalid.returncode==2 and not later.exists(),invalid
-    # 要約は別の名前で再作成しても同じビットコードになる。呼び出し側だけのマクロは渡さない。
+    # Rebuilding a summary under another name produces identical bitcode; caller-only macros are not forwarded.
     caller = work/"caller.c"
     caller.write_text("unsigned divide(unsigned);void test(void){(void)divide(ARG);}")
     previous = None
@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert not list((work/".tmc").glob("tmp.*"))
 print("Multi-entry warm reuse, error and status parity passed")
 
-# 親が正常な終了と全応答を確認するまで、どの入口の成功も公開しない。
+# Do not publish any entry's success until the parent confirms clean exit and all replies.
 with tempfile.TemporaryDirectory() as temp:
     import shutil
     import sys
@@ -203,7 +203,7 @@ if sdk:
         assert not list((work/".tmc").glob("tmp.*"))
     print("SDK pipe with closed standard input passed")
 
-# 名前付きパイプの読み込みを待たせ、翻訳が完了する前に時間上限に到達させる。
+# Block reading on a named pipe so the timeout expires before translation finishes.
 with tempfile.TemporaryDirectory() as temp:
     work=Path(temp)
     src=work/"first.c"

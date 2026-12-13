@@ -1,4 +1,4 @@
-"""再割り当ての成功と失敗で、保存される値と領域の寿命を検査する。"""
+"""Check preserved values and region lifetimes across realloc success and failure."""
 import os
 from pathlib import Path
 import subprocess
@@ -60,7 +60,7 @@ check('realloc(&n,8);',10,False,"invalid realloc")
 check(base+'unsigned *q=realloc(p,0);if(q)free(q);',reference=False)
 check(base+'unsigned *q=realloc(p,0);if(!q)free(p);',10,False,"invalid free")
 check(base+'unsigned *q=realloc(p,0);if(q)*q=1;',10,False)
-# 縮小で失われた値を再拡大で復活させない。拡大した部分を未指定の値として扱う。
+# Do not resurrect values lost on shrink after growing again; treat newly grown bytes as unspecified.
 check(base+'unsigned *q=realloc(p,4);__CPROVER_assume(q!=0);'
       'unsigned *r=realloc(q,16);if(r)__CPROVER_assert(r[3]==n,"tail");',10,False,"assertion")
 check(base+'unsigned *q=malloc(16);__CPROVER_assume(q!=0);q[3]=5;'
@@ -68,7 +68,7 @@ check(base+'unsigned *q=malloc(16);__CPROVER_assume(q!=0);q[3]=5;'
       '__CPROVER_assert((n?q:p)[3]==(n?5:n),"other");free(n?q:p);free(r);}',reference=False)
 print("Resize lifetime, zero length, symbolic aliases and regrowth passed")
 
-# 失敗時に解放する系統と、積の桁あふれで元の領域を残す系統を区別する。
+# Distinguish variants that free on failure from variants that preserve the original region on product overflow.
 def variant(body, code=0, reason=None):
     check('extern void *reallocarray(void *,size_t,size_t);'
           'extern void *reallocf(void *,size_t);'+base+body, code, False, reason)

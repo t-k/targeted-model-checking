@@ -1,4 +1,4 @@
-"""PALの事前条件は等価性の検査で仮定し、呼び出し元では毎回検査する。"""
+"""Assume PAL preconditions during equivalence checking and verify them at every caller."""
 from pathlib import Path
 import os
 import subprocess
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as directory:
         verify(engine,"bounded")
         verify(engine,"unchecked",10)
     assert "PAL HIT quotient" in verify("independent","bounded")
-    # 公開された要約の表明を、別の翻訳単位の空実装で消せてはならない。
+    # Assertions in a published summary must not be silenced by an empty stub in another translation unit.
     caller.write_text(header+"void test(void){quotient(4,17);}")
     shadow = work/"shadow.c"
     shadow.write_text("void __CPROVER_assert(_Bool v,const char *s){}")
@@ -52,12 +52,12 @@ with tempfile.TemporaryDirectory() as directory:
         assert "reserved verification function" in out,out
     caller.write_text(header+"void __CPROVER_assume(_Bool v){} void test(void){quotient(4,17);}")
     assert "reserved verification function" in verify("independent","test",2)
-    # 相反する呼び出しを同じ入口に置く。1回目の成功で次の呼び出しを省略しない。
+    # Place conflicting calls in the same entry point; a passing first call must not skip subsequent checks.
     caller.write_text(header+"void test(void){quotient(2,1);quotient(4,16);}")
     verify("independent","test")
     module.write_text(original.replace("d <= 16u","d <= 15u"))
     assert "PROVED quotient" in verify("independent","test",10)
-    # 事前条件を満たす場合だけ本体と等価な要約。
+    # Summary equivalent to the body only when the precondition holds.
     module.write_text(original.replace("_requires(d != 0u)","_requires(d == 1u)")
                       .replace("return == (x / d)","return == (x)"))
     caller.write_text(header+"void test(uint32_t x){__CPROVER_assert(quotient(x,1)==x,\"result\");}")
@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     caller = work/"caller.c"
     caller.write_text(header+"void test(void){quotient(5,1);}")
-    # 5件目だけを変更し、4件の成功記録と失敗の後始末を確認する。
+    # Modify only the 5th module and verify 4 cached successes plus cleanup on failure.
     command = [tmc,"--engine","independent","--stats"]
     for i in range(5):
         mod = work/f"part{i}.c"
@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory() as directory:
     mod.write_text(compound)
     p = subprocess.run(command,cwd=work,capture_output=True,text=True,timeout=90)
     assert p.returncode==0 and p.stdout.count("PAL HIT ")==4 and "PROVED quotient" in p.stdout,p
-    # 検証済みの式を維持したまま事前条件だけを無効にしたヘッダを拒否する。
+    # Reject a header that disables preconditions while preserving the verified expression.
     pal = Path(os.environ.get("PAL_ROOT",Path.home()/".local/share/toolchains/pal"))
     fake = work/"fake"
     (fake/"test/include").mkdir(parents=True)

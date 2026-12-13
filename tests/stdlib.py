@@ -1,4 +1,4 @@
-"""C標準ライブラリ（strcpy/strncpy/strcat/strncat/stpcpy/strrchr/strdup/strndup/aligned_alloc/posix_memalign/abs/abort/exit）をCBMCと照合する。"""
+"""Cross-check C stdlib functions (strcpy/strncpy/strcat/strncat/stpcpy/strrchr/strdup/strndup/aligned_alloc/posix_memalign/abs/abort/exit) against CBMC."""
 import os
 from pathlib import Path
 import subprocess
@@ -90,21 +90,21 @@ for row in rows:
             check(src, 10 if fail else 0, reference=False)
 print("Stdlib PICT cases passed", len(rows))
 
-# abs/labs/llabs、abort、exit/_Exitの検証。
+# Verify abs/labs/llabs, abort, and exit/_Exit.
 check("void check(int x){__CPROVER_assume(x>-100 && x<100); A(abs(x)>=0);}")
 check("void check(void){(void)abs(-2147483647-1);}", 10, "signed abs overflow", reference=False)
 check("void check(void){abort();}", 10, "abort", reference=False)
 check("void check(unsigned x){if(x==0) exit(0); A(x!=0);}")
 check("void check(unsigned x){if(x==0) _Exit(0); A(x!=0);}", reference=False)
-# 隣接配列へのstrncat、strncat(buf,buf,0)、未初期化出力先のposix_memalign、ワーカーからのexit。
+# strncat into an adjacent array, strncat(buf,buf,0), posix_memalign with uninitialized out-pointer, and exit from a worker thread.
 check('void check(void){struct {char src[1]; char dst[2];} s={{\'x\'}, ""}; strncat(s.dst, s.src, 1); A(s.dst[0]==\'x\' && s.dst[1]==0);}', reference=False)
 check('void check(void){char b[4]="ab"; strncat(b, b, 0); A(strcmp(b,"ab")==0);}', reference=False)
 check('#include <pthread.h>\nvoid *w(void *p){(void)p; exit(0); return 0;} void check(void){pthread_t t; pthread_create(&t,0,w,0); pthread_join(t,0);}', reference=False)
 check('void check(void){volatile unsigned al=64; void *p=aligned_alloc(al,64); if(p){A(__CPROVER_OBJECT_SIZE(p)==64); free(p);}}', reference=False)
 check('void check(void){char b[32]; void *p=__builtin_assume_aligned(b+1,16); A(p!=0);}', 10, "violated LLVM assumption", reference=False)
-# strncatでソースの終端NULが追記先と重なるケース。
+# Case where strncat's source terminating NUL overlaps the destination append range.
 check('void check(void){char b[4]="ab"; strncat(b, b+2, 1);}', 10, "overlapping string copy", reference=False)
-# posix_memalignの1回目失敗・2回目成功が復帰値合流で失われないことを確認する。
+# Verify that a first-failed, second-succeeded posix_memalign is not lost when merging return values.
 check("""
 int try_twice(void) {
     void *p = 0;
@@ -114,7 +114,7 @@ int try_twice(void) {
 }
 void check(void) { A(try_twice() == 0); }
 """, 10, "assertion", reference=False)
-# llvm.assumeのalignバンドルでNULLとオフセットの有効/無効を検証する。
+# Verify valid/invalid NULL and offset cases with llvm.assume align operand bundles.
 llvm_root = Path(os.environ.get("LLVM_ROOT", "/opt/homebrew/opt/llvm@22"))
 for off_val, expected_rc in ((16, 0), (1, 10)):
     ir = f"""

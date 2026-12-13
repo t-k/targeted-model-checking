@@ -1,4 +1,4 @@
-"""生成Pulseの再利用と、Cの等価性検査を分けて確認する。"""
+"""Verify generated Pulse reuse separately from C equivalence checking."""
 import os
 from pathlib import Path
 import shutil
@@ -34,7 +34,7 @@ with TemporaryDirectory() as tmp:
     assert "PAL HIT quotient" in verify(work,changed,os.environ)
     assert len(list((work/".tmc").glob("*.pulse")))==2
 
-# 全行で実際のPALを実行し、検証器への呼び出し回数だけを隔離したスタブで観測する。
+# Run real PAL on all rows and observe only verifier invocation counts via an isolated stub.
 for row in (root/"build/pulse_cache.tsv").read_text().splitlines()[1:]:
     pulse,environment,engine,record = row.split()
     with TemporaryDirectory() as tmp:
@@ -63,7 +63,7 @@ exit "${TEST_EXIT:-0}"
         assert "PROVED quotient" in out and "PAL HIT" not in out,out
         if pulse==environment=="same":
             assert receipt.read_bytes()!=b"broken"
-        # 不正な実装を同じPulseに変換する翻訳器でも、Cの照合が失敗すれば公開しない。
+        # Even if a translator maps a buggy implementation to the same Pulse, do not publish if C equivalence fails.
         if hit:
             pal = work/"pal"
             real = shutil.which("pal")

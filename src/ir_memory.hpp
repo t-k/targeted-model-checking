@@ -38,7 +38,7 @@ struct Object {
     Storage storage;
     unsigned alignment;
     bool readonly;
-    // 正本のバイト列とタグを常に更新し、無条件の書込みだけを記録する。
+    // Always update the canonical byte and tag arrays, and record only unconditional last writes.
     struct Write {
         z3::expr address, value;
         unsigned count;
@@ -47,15 +47,15 @@ struct Object {
     std::optional<Write> last = std::nullopt;
 };
 
-// ポインタは上から部分領域の終端、先頭、再利用しない領域番号、バイト位置の各32ビット。
-// メモリに保存する8バイトとは別に、由来とバイト順をタグで保持する。
-// 読み書きの前に領域の生存、幅、書込み権限、アラインメントを検証する。
+// Pointers pack four 32-bit fields (MSB to LSB): subobject end, subobject start, monotonic region ID, and byte offset.
+// Separately from the 8 stored bytes, provenance and byte order are tracked in tag arrays.
+// Validate region liveness, width, write permission, and alignment before every memory access.
 class Memory {
     std::vector<Object> objects;
     static z3::expr id(const z3::expr &p) { return p.extract(63, 32).simplify(); }
     static z3::expr offset(const z3::expr &p) { return p.extract(31, 0).simplify(); }
 
-    // 分岐間で共有するのは不変なアドレスの分解結果だけ。式を保持し、IDの再利用を防ぐ。
+    // Only immutable decoded addresses are shared across branches; pin terms to prevent AST ID reuse.
     struct Decoded {
         z3::expr term;
         uint64_t upper, lower;
@@ -86,7 +86,7 @@ class Memory {
                 f(number - 1, p.ctx().bool_val(true));
             return;
         }
-        // 割り当ての成否や二つのポインタの選択では、両腕に現れない領域に触れない。
+        // For allocation success/failure or two-pointer selects, avoid touching regions absent from both arms.
         uint64_t yes, no;
         if (obj.is_ite() && obj.arg(1).is_numeral_u64(yes) && obj.arg(2).is_numeral_u64(no)) {
             if (yes && yes <= objects.size())
@@ -107,7 +107,7 @@ class Memory {
             auto &no = objects[i];
             const auto &other = yes.objects[i];
             need(z3::eq(no.live, other.live) && z3::eq(no.size, other.size), "incompatible lifetimes");
-            // 両経路が同じ位置に同じ型で書いた場合は転送値にも同じ選択条件を適用する。
+            // When both paths wrote the same location and type, apply the same select condition to the forwarded value.
             if (!z3::eq(no.bytes, other.bytes) || !z3::eq(no.tags, other.tags)) {
                 if (no.last && other.last &&
                     canForward(z3::eq(no.last->address,other.last->address),
@@ -133,7 +133,7 @@ class Memory {
                                         ctx.array_sort(address, ctx.bv_sort(8)));
         auto end = resize(size, 32);
         auto tags = z3::const_array(address, ctx.bv_val(0, 132));
-        // ヒープや大きなスタック領域が現れるまで従来の式を保つ。16バイトは単一ロードの最大幅。
+        // Keep the legacy term layout until a heap or large stack object appears; 16 bytes is the max single-load width.
         uint64_t n;
         if (!addresses && (kind == Storage::Heap || (kind == Storage::Stack && size.is_numeral_u64(n) && n > 16)))
             addresses = std::make_shared<Addresses>();
@@ -198,7 +198,7 @@ class Memory {
         });
         return ok.simplify();
     }
-    // CBMCの__CPROVER_r_ok/__CPROVER_w_okは部分オブジェクト境界ではなく割当てオブジェクト全体で判定する。
+    // CBMC's __CPROVER_r_ok/__CPROVER_w_ok check against the full allocated object rather than subobject bounds.
     z3::expr objectValid(const z3::expr &p, const z3::expr &bytes, bool write) const {
         auto &c = p.ctx();
         auto ok = c.bool_val(false);
@@ -214,7 +214,7 @@ class Memory {
         });
         return ok.simplify();
     }
-    // 解放対象は部分領域ではなく、ポインタの由来に対応する割当て全体。
+    // Free/size queries apply to the whole allocation from pointer provenance, not a subobject.
     z3::expr objectSize(const z3::expr &p) const {
         auto size = p.ctx().bv_val(0, 64);
         each(p, [&](unsigned i, const z3::expr &match) {
@@ -251,8 +251,8 @@ class Memory {
             objects[i].live = (objects[i].live && !match).simplify();
         });
     }
-    // 新しい領域番号を割り当て、成功した場合だけ先頭部分を観測可能にする。
-    // 配列の式は不変なので、失敗時の旧領域への書き込みとは独立している。
+    // Allocate a new region ID and make the preserved prefix visible only on success.
+    // Array terms are immutable, so writes to the old region on failure remain independent.
     z3::expr reallocate(const z3::expr &p, const z3::expr &size, const z3::expr &success,
                         const z3::expr &releaseOnFailure) {
         auto &c = p.ctx();
@@ -272,7 +272,7 @@ class Memory {
             uint64_t from, to;
             bool known = previous.is_numeral_u64(from) && size.is_numeral_u64(to);
             bool share = known && TmcCore_prefix(from,to);
-            // 先頭への書き込みを丸ごと保持する場合だけ、新しいアドレスに転送値を付け替える。
+            // Rebind the forwarded write to the new address only when the entire prefix write is preserved.
             if (known && selected.is_true() && old.last && z3::eq(old.last->address,p) &&
                 TmcCore_prefix(from,old.last->count) && TmcCore_prefix(to,old.last->count))
                 dest.last = Object::Write{next,old.last->value,old.last->count,old.last->pointer};
@@ -288,7 +288,7 @@ class Memory {
         });
         return z3::ite(success,next,c.bv_val(0,128));
     }
-    // 呼び出し側でメンバーの先頭が親の範囲内であることを確認してから境界を狭める。
+    // Narrow bounds only after the caller verifies the member start is within the parent.
     static z3::expr tail(const z3::expr &p, unsigned stride) {
         need(stride > 0, "zero size array element");
         auto start = offset(p);
@@ -301,7 +301,7 @@ class Memory {
             end = end - z3::urem(available,p.ctx().bv_val(stride,32));
         return z3::concat(end,z3::concat(start,p.extract(63,0))).simplify();
     }
-    // 大きな添字が下位ビットへの切り詰めで有効になるのを防ぐ。
+    // Prevent large indices from wrapping into valid offsets upon low-bit truncation.
     template <class Check>
     z3::expr advance(const z3::expr &p, const z3::expr &delta, Check check) const {
         auto sum = resize(offset(p), 128) + delta;
@@ -364,7 +364,7 @@ class Memory {
         limit(complete || (plain && raw == 0), "non-pointer bytes used as pointer");
         return first.simplify();
     }
-    // ABIがポインタを含む構造体をi64配列等へ変換して運ぶ際、完全なポインタ由来を保持して読み出す。
+    // Preserve full pointer provenance when ABI lowers pointer-bearing structs into i64 arrays.
     template <class Limit>
     std::pair<z3::expr, std::optional<z3::expr>> loadRawOrPointer(const z3::expr &p, Limit limit) const {
         auto raw = read(p, 8);
@@ -385,7 +385,7 @@ class Memory {
         limit(complete || (plain && raw == 0), "pointer representation read as integer");
         return {ctx.bv_val(0, 64), z3::ite(complete, first, ctx.bv_val(0, 128)).simplify()};
     }
-    // 転送前の配列から任意の1バイトの式を作る。重なるmemmoveも更新前の由来を読む。
+    // Build a single-byte expression from the pre-transfer array so overlapping memmove reads prior provenance.
     void transfer(const z3::expr &dest, const z3::expr &src, const z3::expr &count, bool fill) {
         auto &ctx = dest.ctx();
         auto index = z3::expr(ctx, Z3_mk_fresh_const(ctx, "index", ctx.bv_sort(32)));

@@ -26,7 +26,7 @@ static int simulatedSet(pid_t pid, pid_t group) {
         assert(setpgid(pid, group) == 0);
     if (death == Death::None)
         return 0;
-    // 通知前に待機中の子が死亡した状態を、設定の前後で再現する。
+    // Reproduce a waiting child dying before notification, both before and after setpgid.
     assert(kill(pid, SIGKILL) == 0);
     siginfo_t info{};
     assert(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0 && info.si_pid == pid);

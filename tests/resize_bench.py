@@ -1,4 +1,4 @@
-"""再割り当てで経路条件と書き込み転送を利用する前後の初回実行を比較する。"""
+"""Compare cold-run performance before and after using path conditions and write forwarding for realloc."""
 from pathlib import Path
 import re
 import resource

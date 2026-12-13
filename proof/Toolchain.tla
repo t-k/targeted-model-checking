@@ -13,6 +13,6 @@ Commit ==
     /\ UNCHANGED <<published, reader>>
 Read == /\ reader' = helper /\ UNCHANGED <<published, helper, staged>>
 Next == (\E v \in Versions \cup {0} : Build(v)) \/ Install \/ Commit \/ Read
-\* 中断で一時出力を失っても公開済みと使用中のヘルパーは対応するライブラリを参照できる。
+\* Even if an interruption loses staged output, published and active helpers still refer to valid libraries.
 Safe == /\ helper \in published /\ reader \in published /\ published \subseteq Versions
 ====

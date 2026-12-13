@@ -21,7 +21,7 @@ class Visibility {
     }
 
   public:
-    // 同じ変数のアドレスが別の関数から公開される可能性も含め、全ての利用を調べる。
+    // Inspect every use, including the possibility that the same TLS address escapes via another function.
     void inspectTls(const llvm::GlobalVariable &g) {
         std::vector<const llvm::Value *> addresses;
         for (auto *user : g.users()) {
@@ -30,7 +30,7 @@ class Visibility {
                 return;
             addresses.push_back(call);
         }
-        // GEPは基底の領域を保つ。派生したアドレスも全て確認してから一括登録する。
+        // GEPs stay within the base region; verify all derived addresses before registering them together.
         for (size_t i=0; i<addresses.size(); ++i) {
             auto *address = addresses[i];
             for (auto *use : address->users()) {
@@ -45,7 +45,7 @@ class Visibility {
         privateTls.insert(addresses.begin(),addresses.end());
     }
 
-    // スタック領域のアドレスを別の場所へ渡していなければ、その操作で実行順を分ける必要はない。
+    // If a stack slot's address never escapes, accesses to it need not create scheduling splits.
     bool privateSlot(const llvm::Value *address) const {
         using namespace llvm;
         if (!isa<AllocaInst>(address))

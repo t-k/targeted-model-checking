@@ -62,7 +62,7 @@ struct Temp {
     }
 };
 
-// 読み手には完成した記録だけを公開する。
+// Expose only complete records to readers.
 inline void publish(const fs::path &dest, string_view data) {
     Temp tmp(dest.parent_path());
     tmp.write(data);

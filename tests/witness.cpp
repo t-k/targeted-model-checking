@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
         vars.emplace(name,c.bv_const(name.c_str(),32));
         assert(bool(ir::endpointModel(vars.begin()->second == 0,vars)) == (i < 8));
     }
-    // 同じ比較を共有する。論理積の辺4094本と比較の辺2本で上限になる。
+    // Share the same comparison: 4094 conjunction edges plus 2 comparison edges reach the limit.
     z3::expr_vector terms(c);
     auto zero = x == 0;
     for (unsigned i=0;i<4094;++i)

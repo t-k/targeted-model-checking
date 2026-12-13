@@ -1,6 +1,6 @@
 namespace Tmc.Threads
 
--- 実行可能な後続状態の集合が同一なら、一度検査した残りの深さの結果を再利用できる。
+-- If the set of reachable successor states is identical, a previously checked result for the remaining depth can be reused.
 def safe {State : Type} (step : State → State → Prop) (ok : State → Prop) :
     Nat → State → Prop
   | 0, s => ok s
@@ -21,27 +21,27 @@ theorem reuse {State Key : Type} (step : State → State → Prop) (ok : State �
     obtain ⟨u, hu, he⟩ := next a b t eq ht
     exact ih u t he (h.2 u hu)
 
--- 不可分な加算の結果はワーカーの順序に依存しない。
+-- The result of atomic addition is independent of worker order.
 theorem commute (v a b modulus : Nat) :
     ((v + a) % modulus + b) % modulus = ((v + b) % modulus + a) % modulus := by
   rw [Nat.mod_add_mod, Nat.mod_add_mod, Nat.add_right_comm]
 
--- 同期で受け取った時刻を取り込むと、両方の履歴が保存される。
+-- Incorporating the clock received on synchronization preserves both histories.
 theorem acquire (before published : Nat) :
     before ≤ max before published ∧ published ≤ max before published := by omega
 
 end Tmc.Threads
 
--- 作成時の時計を子が受け取っても、その直後の出力先書込みにはまだ同期していない。
+-- Even if the child inherits the creation clock, it has not yet synchronized with subsequent writes to the output target.
 theorem Tmc.Threads.creatorOutput (snapshot : Nat) :
     snapshot < snapshot + 1 ∧ max snapshot (snapshot + 1) = snapshot + 1 := by omega
 
--- 停止位置を含む読取りと、長さで制限した範囲は同じ位置集合を表す。
+-- A read up to and including a stop position and a length-bounded span denote the same set of positions.
 theorem Tmc.Threads.scanSpan (first limit pos : Nat) :
     pos < (if first < limit then first + 1 else limit) ↔ pos < limit ∧ pos ≤ first := by
   split <;> omega
 
--- 空区間が含まれるときも、実際に共有するバイトがある場合に限って重なる。
+-- Even when empty intervals are possible, intervals overlap if and only if they actually share a byte.
 theorem Tmc.Threads.overlap (a b n m : Nat) :
     (n ≠ 0 ∧ m ≠ 0 ∧ a < b + m ∧ b < a + n) ↔
       ∃ i, a ≤ i ∧ i < a + n ∧ b ≤ i ∧ i < b + m := by
@@ -51,7 +51,7 @@ theorem Tmc.Threads.overlap (a b n m : Nat) :
   · rintro ⟨i, h⟩
     omega
 
--- ほかに被除数を参照しない問合せでは剰余の全域を代表値で網羅する。
+-- Queries that do not otherwise reference the dividend cover the full residue range via representatives.
 theorem Tmc.Threads.residue (d : Nat) (hd : 0 < d) (p : Nat → Prop) :
     (∃ x, p (x % d)) ↔ ∃ x, x < d ∧ p x := by
   constructor
@@ -60,7 +60,7 @@ theorem Tmc.Threads.residue (d : Nat) (hd : 0 < d) (p : Nat → Prop) :
   · rintro ⟨x, lt, h⟩
     exact ⟨x, by rwa [Nat.mod_eq_of_lt lt]⟩
 
--- 新しい公開でどの成分も進まない場合は、取得の有無で経路を分ける必要がない。
+-- If a new publication advances no component, there is no need to split paths on whether an acquire occurred.
 theorem Tmc.Threads.skipAcquire {α : Type} (now published : α → Nat)
     (seen : ∀ i, published i ≤ now i) :
     (fun i => max (now i) (published i)) = now := by
@@ -68,13 +68,13 @@ theorem Tmc.Threads.skipAcquire {α : Type} (now published : α → Nat)
   have bound := seen i
   omega
 
--- 一致側の実行と不一致側の再開で、元の経路条件の入力を重複なく網羅する。
+-- Executing the matching branch and resuming the mismatch branch partition the inputs satisfying the original path condition.
 theorem Tmc.Threads.replay (guard hit : Prop) :
     ((guard ∧ hit) ∨ (guard ∧ ¬ hit) ↔ guard) ∧
     ¬ ((guard ∧ hit) ∧ (guard ∧ ¬ hit)) := by
   by_cases h : hit <;> simp [h]
 
--- スレッドと呼び出し番号で決まる新しい入力は、先行する全ての起床結果を保ったまま自由に選べる。
+-- A new input keyed by worker and call number can be chosen freely while preserving all prior wake outcomes.
 theorem Tmc.Threads.freshWake (inputs : Nat × Nat → Bool) (worker call : Nat) (outcome : Bool) :
     ∃ next : Nat × Nat → Bool, next (worker, call) = outcome ∧
       ∀ w n, w ≠ worker ∨ n < call → next (w, n) = inputs (w, n) := by
@@ -88,11 +88,11 @@ theorem Tmc.Threads.freshWake (inputs : Nat × Nat → Bool) (worker call : Nat)
 
 namespace Tmc.Threads
 
--- 公開されていないスレッド固有の状態だけを読む操作をモデル化する。
+-- Model an operation that reads only unpublished thread-local state.
 def localStep {α : Type} (s : Nat → α) (worker : Nat) (op : α → α) : Nat → α :=
   fun i => if i = worker then op (s i) else s i
 
--- 別のスレッドの値は変化せず、二つの操作の順序を交換しても最終状態が一致する。
+-- Values of other threads are unchanged, and swapping the order of two operations yields the same final state.
 theorem independentLocals {α : Type} (s : Nat → α) (a b : Nat) (f g : α → α) (ne : a ≠ b) :
     localStep s a f b = s b ∧ localStep s b g a = s a ∧
     localStep (localStep s a f) b g = localStep (localStep s b g) a f := by

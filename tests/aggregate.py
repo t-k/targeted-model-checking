@@ -1,4 +1,4 @@
-"""小型構造体・配列のAggregate値渡し・値返し・extractvalue/insertvalueをCBMCおよび生IRで照合する。"""
+"""Check aggregate pass-by-value, return-by-value, and extractvalue/insertvalue for small structs and arrays against CBMC and raw IR."""
 import os
 from pathlib import Path
 import subprocess
@@ -140,7 +140,7 @@ void check(unsigned c, unsigned v) {{
     check(src, 0 if outcome == "pass" else 10, reference=(outcome != "oob" or shape == "ptr_field"))
 print("Aggregate PICT cases passed", len(rows))
 
-# 生LLVM IRでinsertvalue / extractvalue / ネストAggregate / poisonベース / 定数Aggregateを検証する。
+# Verify insertvalue, extractvalue, nested aggregates, poison bases, and constant aggregates in raw LLVM IR.
 def raw(ir, code, reason=""):
     llvm = Path(os.environ.get("LLVM_ROOT", "/opt/homebrew/opt/llvm@22"))
     with tempfile.TemporaryDirectory() as tmp:
@@ -169,7 +169,7 @@ define void @check() {
   ret void
 }""", 0)
 
-# 未初期化（poison）フィールドを読むと反例が見つかり、自己比較でも誤PASSしない。
+# Reading an uninitialized (poison) field produces a counterexample and does not falsely pass even on self-comparison.
 raw("""
 declare void @__CPROVER_assert(i1, ptr)
 define void @check() {
@@ -188,7 +188,7 @@ define void @check() {
   call void @__CPROVER_assert(i1 %ok, ptr null)
   ret void
 }""", 10, "assertion")
-# 分岐合流phiで[1 x i64]のポインタ由来が片方だけ消えないこと。
+# Pointer provenance in [1 x i64] must be preserved across both arms of a branch-join phi.
 raw("""
 declare void @__CPROVER_assert(i1, ptr)
 define void @check(i1 %c) {
@@ -218,11 +218,11 @@ m:
   call void @__CPROVER_assert(i1 %ok, ptr null)
   ret void
 }""", 10, "assertion")
-# 空構造体・ゼロ長配列のロードはクラッシュせずUNKNOWN。
+# Loading an empty struct or zero-length array must return UNKNOWN without crashing.
 raw("define void @check() { %p = alloca i8\n %v = load {}, ptr %p\n ret void }", 124, "empty struct value")
 raw("define void @check() { %p = alloca i8\n %v = load [0 x i64], ptr %p\n ret void }", 124, "aggregate array length")
 print("Raw IR insertvalue/extractvalue checks passed")
-# エントリ関数が小型構造体を値引数として直接受け取るケース（CBMCと照合）。
+# Entry function directly receiving a small struct by value (compared against CBMC).
 check("""
 struct Pair { unsigned a, b; };
 void check(struct Pair p) {

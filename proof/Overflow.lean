@@ -1,6 +1,6 @@
 namespace Tmc.Overflow
 
--- 順序を保つように移した区間で、数学的な和または差が表現可能かを調べる。
+-- Check whether the mathematical sum or difference is representable on order-preserving shifted intervals.
 theorem offset (a b c d x y bias limit : Int)
     (hx : a ≤ x ∧ x ≤ b) (hy : c ≤ y ∧ y ≤ d)
     (add : bias ≤ a + c ∧ b + d ≤ limit + bias) :
@@ -13,7 +13,7 @@ theorem subtract (a b c d x y bias limit : Int)
     0 ≤ x + bias - y ∧ x + bias - y ≤ limit := by
   omega
 
--- 一方の因子を固定すれば、その符号によって両端の順序が決まる。
+-- Fixing one factor determines the endpoint ordering by its sign.
 theorem line (a b x y lo hi : Int) (hx : a ≤ x ∧ x ≤ b)
     (ha : lo ≤ a*y ∧ a*y ≤ hi) (hb : lo ≤ b*y ∧ b*y ≤ hi) :
     lo ≤ x*y ∧ x*y ≤ hi := by

@@ -10,7 +10,7 @@
 namespace ir {
 
 #ifdef __APPLE__
-// SDKの標準出力を直接ヘルパーに渡す。両方が正常終了するまで結果は採用しない。
+// Pipe SDK stdout directly to the helper; accept results only if both processes exit cleanly.
 inline bool compileWithSdk(const std::vector<string> &command, const fs::path &log) {
     struct Pipe {
         int fd[2] = {-1,-1};
@@ -20,7 +20,7 @@ inline bool compileWithSdk(const std::vector<string> &command, const fs::path &l
         throw runtime_error("SDK pipe");
     auto &[reader,writer] = channel.fd;
     for (int &fd : channel.fd) {
-        // 呼び出し側が標準入力などを閉じていても、転送用の記述子と重ねない。
+        // Avoid colliding with transfer descriptors even if the caller closed stdin/stdout/stderr.
         if (fd<=2) {
             int copy = fcntl(fd,F_DUPFD_CLOEXEC,3);
             if (copy<0)
@@ -49,7 +49,7 @@ inline bool compileWithSdk(const std::vector<string> &command, const fs::path &l
 }
 #endif
 
-// パスの異なる一時ヘッダがデバッグ情報を変えないよう、宣言の出所を固定する。
+// Fix the declaration location so temporary header paths do not perturb debug info.
 inline int drive(const std::vector<fs::path> &sources, const std::vector<string> &flags,
                  const std::vector<string> &entries, const string &bound, bool stats, const fs::path &bin,
                  const string &library = {}, std::vector<string> *deferred = nullptr, bool allowBatch = true) {
@@ -76,7 +76,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     bool combined = allowBatch && fs::exists(bin/"tmc-clang") &&
                     (!mode || string_view(mode) != "external") && !getenv("CCC_OVERRIDE_OPTIONS");
     auto engine = bin / (combined ? "tmc-clang" : "tmc-ir");
-    // 寿命マーカーを得るためにO1のフロントエンドを使い、LLVMの最適化パスは無効にする。
+    // Run the O1 frontend to emit lifetime markers while disabling LLVM optimization passes.
     std::vector<string> options{clang, "-emit-llvm", "-c", "-O1", "-Xclang", "-disable-llvm-passes",
                                 "-D__CPROVER__=1", "-ffp-contract=off", "-fno-builtin", "-fno-discard-value-names", "-gline-tables-only",
                                 "-fsanitize=array-bounds,signed-integer-overflow,shift,integer-divide-by-zero,vla-bound",
@@ -96,7 +96,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     auto baseOptions=options;
     options.insert(options.end(), flags.begin(), flags.end());
 
-    // 各翻訳単位を一度だけコンパイルし、照合したビットコードそのものを全入口で共有する。
+    // Compile each translation unit once and share the verified bitcode across all entry points.
     std::vector<std::unique_ptr<Temp>> bitcode;
     const auto stamp = engineStamp(engine,bound);
     string identity = inputPrefix(stamp);
@@ -104,7 +104,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     std::set<string> unsuccessful;
     auto record = [&](const fs::path &path) {
         auto data = read_file(path);
-        // Darwinではビットコードの先頭にLLVMのラッパーヘッダが付く。
+        // On Darwin, bitcode begins with an LLVM wrapper header.
         if (data.compare(0, 4, "BC\xc0\xde") != 0 && data.compare(0, 4, "\xde\xc0\x17\x0b") != 0)
             throw runtime_error("missing LLVM bitcode");
         identity += digest(data);
@@ -114,7 +114,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         auto count = sources.size();
         auto optionCount = std::to_string(options.size());
         if (!library.empty()) {
-            // 最後の要約には-Dや-Iを含まない共通オプションだけを渡す。
+            // Pass only common options without -D or -I to the final summary unit.
             summary = std::make_unique<Temp>(".tmc",".c");
             summary->write(library);
             ++count;
@@ -149,11 +149,11 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         }
         for (auto &bc : bitcode)
             record(bc->path);
-        // 全応答を確認してから公開する。途中の不正な応答で先頭だけが成功として残らないようにする。
+        // Validate all replies before publishing so a partial invalid reply never leaves earlier entries marked passed.
         for (size_t i=0; i<entries.size(); ++i) {
             auto text = read_file(replies[i]->path);
             if (text=="CACHED "+entries[i]+"\n" && InputProof(identity,entries[i]).known()) {
-                // 公開前にも再照合する。記録が消えた場合に未検査の入口を成功にしない。
+                // Re-verify before publishing so a missing cache record never marks an unchecked entry as passed.
                 results.emplace_back(0,"");
                 continue;
             }
@@ -169,7 +169,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             results.emplace_back(rc,std::move(report));
         }
     }
-    // 終了順によらず入力順でリンクする。途中で失敗した場合も一時ファイルより先に子を回収する。
+    // Link in input order regardless of completion order; reap children before temporary files on failure.
     constexpr size_t batch = 4;
     for (size_t start = 0; !combined && start < sources.size(); start += batch) {
         std::vector<std::unique_ptr<Child>> jobs;
@@ -189,7 +189,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     }
 
     if(!combined && !library.empty()) {
-        // 呼び出し側のマクロで検証済みの要約が変わらないように別の翻訳単位にする。
+        // Compile in a separate translation unit so caller macros cannot alter verified summaries.
         Temp text(".tmc",".c");
         text.write(library);
         auto bc=std::make_unique<Temp>(".tmc",".bc");
@@ -203,7 +203,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     for (size_t index=0; index<entries.size(); ++index) {
         const auto &entry = entries[index];
         InputProof proof(identity,entry);
-        // 同じ入口の成功が別の応答の反例や不明を隠さないようにする。
+        // Prevent a passing reply for the same entry from hiding a counterexample or unknown result in another.
         if (combined && results[index].first==0 && unsuccessful.count(entry))
             continue;
         if ((!combined || results[index].first==0) && proof.known()) {

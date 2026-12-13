@@ -1,4 +1,4 @@
-"""可変長配列の寿命を単独、入れ子、再入、呼び出しで照合する。"""
+"""Check variable-length array lifetimes across single, nested, recursive, and call scopes."""
 import os
 from pathlib import Path
 import subprocess
@@ -130,7 +130,7 @@ check("void check(unsigned n){__CPROVER_assume(n==3);unsigned a[n*n];unsigned *p
 check("void check(unsigned n){__CPROVER_assume(n==2);int a[3][n++];unsigned i=1;int *p=a[i++];p[1]=42;A(n==3&&i==2&&a[1][1]==42);}",reference=False)
 check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][n][n];int *p=a[0][0];A(p[n]==0);}",10,"invalid read",False)
 check("#define ROW(a,i) ((a)[i])\nvoid check(unsigned n){__CPROVER_assume(n==2);int a[2][n];int *p=ROW(a,0);n=1;p[1]=1;A(p[1]==1);}",reference=False)
-# 修飾子、初期化子リスト、条件演算子、再代入、寿命切れ、inline関数、3次元の中間定数、サイズ式内アクセス。
+# Qualifiers, initializer lists, conditional operators, reassignment, expired lifetimes, inline functions, 3D middle constants, and accesses inside size expressions.
 check("void check(unsigned n){__CPROVER_assume(n==2);const unsigned a[3][n];const unsigned *p=a[1];(void)p[n];}",10,"invalid read",False)
 check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *ps[2]={a[0],a[1]};ps[0][n]=1;}",10,"invalid write",False)
 check("void check(unsigned n,unsigned c){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=c?a[0]:a[1];p[n]=1;}",10,"invalid write",False)
@@ -142,7 +142,7 @@ check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][3][n];int (*p)[n]=
 check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][3][n];int (*p)[n]=a[1];int (*end)[n]=p+3;A(end==&p[3]);}",reference=False)
 check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][3][n];int (*p)[n]=a[1];p[3][0]=5;}",10,"subobject outside parent",False)
 check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned b[read_out(a[1],n)+1];b[0]=1;}",10,"invalid read",False)
-# 評価されるsizeof(VLA型/VLA式)、未評価sizeof、仮引数境界、明示キャスト、typeof、__builtin_dynamic_object_size。
+# Evaluated sizeof(VLA type/expr), unevaluated sizeof, parameter bounds, explicit casts, typeof, and __builtin_dynamic_object_size.
 check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];(void)sizeof(unsigned[read_out(a[0],n)+1]);}",10,"invalid read",False)
 check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];(void)sizeof(*(read_out(a[0],n),&a[0]));}",10,"invalid read",False)
 check("static unsigned read_ok(unsigned *p,unsigned *c){++*c;return p[0];}void check(unsigned n){__CPROVER_assume(n==2);unsigned c=0;unsigned a[3][n];a[0][0]=3;unsigned long s=sizeof(unsigned[read_ok(a[0],&c)+1]);A(c==1&&s==4*sizeof(unsigned));}",reference=False)
@@ -154,9 +154,9 @@ check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];A(__builti
 check("void check(unsigned n,unsigned c){__CPROVER_assume(n==2);unsigned a[3][n];A(__builtin_dynamic_object_size((void*)a[1],0)==2*n*sizeof(unsigned));A(__builtin_dynamic_object_size(a[1]+1,0)==(2*n-1)*sizeof(unsigned));A(__builtin_dynamic_object_size(1+a[1],0)==(2*n-1)*sizeof(unsigned));A(__builtin_dynamic_object_size(1[a],0)==2*n*sizeof(unsigned));A(__builtin_dynamic_object_size(c?a[0]:a[1],0)==(c?3:2)*n*sizeof(unsigned));A(__builtin_dynamic_object_size(_Generic(n,unsigned:a[1]+1),0)==(2*n-1)*sizeof(unsigned));A(__builtin_dynamic_object_size(__extension__(a[1]+1),0)==(2*n-1)*sizeof(unsigned));A(__builtin_dynamic_object_size(a[1]?:a[0],0)==2*n*sizeof(unsigned));}",reference=False)
 check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n][n];A(__builtin_dynamic_object_size(a[1][1],0)==(2*n*n-n)*sizeof(unsigned));}",reference=False)
 check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];A(__builtin_dynamic_object_size(a[1],0)==2*n*sizeof(unsigned));unsigned *p=a[1];p[n]=1;}",10,"invalid write",False)
-# 利用者定義の同名C識別子との非衝突。
+# No collision with a user-defined C identifier of the same name.
 check("void *__tmc_row(void *p,unsigned long n){(void)n;return p;}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=a[1];A(__tmc_row(p,0)==p);p[n]=1;}",10,"invalid write",False)
-# 予約シンボルをasmラベルで宣言のみ（ファイル/ブロックスコープ未使用含む）・定義する置換は拒否する。
+# Reject replacements that declare (including unused file/block scope) or define the reserved symbol via asm labels.
 for snippet in (
     'void *hijack(void *p,unsigned long n) __asm__("__tmc.row");void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];(void)hijack(a[1],4);}',
     'void *hijack(void *p,unsigned long n) __asm__("__tmc.row");void check(void){}',
@@ -169,7 +169,7 @@ for snippet in (
         env=dict(os.environ,PATH="/bin:/usr/bin",TMC_CLANG="batch")
         p=subprocess.run([tmc,"--engine","independent",path,"check"],cwd=tmp,text=True,capture_output=True,env=env,timeout=25)
         assert p.returncode==2,(snippet,p.returncode,p.stdout,p.stderr)
-# 外部Clang経路と内蔵経路でキャッシュが分離され、外部のPASSを内蔵が誤再利用しない。
+# Separate caches between external and built-in Clang paths so built-in does not wrongly reuse an external PASS.
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/"row_cache.c"
     path.write_text(decl+"void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=a[1];p[n]=7;}")
@@ -180,7 +180,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert p1.returncode==0,p1.stdout+p1.stderr
     p2=subprocess.run([tmc,"--engine","independent",path,"check"],cwd=tmp,text=True,capture_output=True,env=env_int,timeout=25)
     assert p2.returncode==10 and "invalid write" in (p2.stdout+p2.stderr),(p2.returncode,p2.stdout,p2.stderr)
-# 生LLVM IRで予約関数の呼び出し規約違反と範囲外・過大サイズを検査する。
+# Check calling-convention violations, out-of-bounds, and oversized calls to the reserved function in raw LLVM IR.
 def raw_row(decl_line,body,code,reason):
     llvm=Path(os.environ.get("LLVM_ROOT","/opt/homebrew/opt/llvm@22"))
     with tempfile.TemporaryDirectory() as tmp:

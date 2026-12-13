@@ -11,7 +11,7 @@ struct Equal {
 };
 using Clauses = std::unordered_set<string_view, std::hash<string_view>, Equal>;
 
-// CBMCの1行1節形式だけを再利用する。ヘッダの変数数は論理的な制約ではない。
+// Reuse only CBMC's one-clause-per-line DIMACS format; the header variable count is not a logical constraint.
 static bool clauses(string_view data, Clauses &set) {
     if (data.substr(0, 6) != "p cnf ") return false;
     auto pos = data.find('\n');
@@ -31,7 +31,7 @@ static bool clauses(string_view data, Clauses &set) {
 }
 
 static bool contains(string_view current, string_view prior) {
-    // 完全一致なら節集合の割り当てを省く。
+    // Skip building clause sets on an exact match.
     if (Equal{}(current, prior)) return true;
     Clauses old, fresh;
     if (!clauses(prior, old) || !clauses(current, fresh)) return false;

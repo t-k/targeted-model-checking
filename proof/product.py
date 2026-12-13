@@ -1,4 +1,4 @@
-"""第2因子の全256通りを分割し、各因子で残る二つの入力を記号的に検査する。"""
+"""Partition all 256 values of the second factor and symbolically check the remaining two inputs for each factor."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess

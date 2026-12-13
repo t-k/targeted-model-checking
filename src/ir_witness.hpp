@@ -8,8 +8,8 @@
 #include <vector>
 
 namespace ir {
-// 合流後の大きな式で、実際に参照された入力ビットをまとめて0か1にする。
-// マスクは候補の選択だけに使う。元の式が真にならなければ通常のSMT検査に戻る。
+// In large post-join formulas, drive all referenced input bits together to 0 or 1.
+// Masks only pick candidate models; if the original formula is not satisfied, fall back to full SMT.
 inline std::optional<z3::model> endpointModel(
     const z3::expr &goal, const std::map<std::string,z3::expr> &inputs) {
     if (inputs.empty() || inputs.size() > 8)

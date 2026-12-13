@@ -1,4 +1,4 @@
-// 各スレッドは次の共有操作まで進む。待機中の呼び出しは再開時に条件を再確認する。
+// Each thread runs until its next shared operation; blocked calls recheck their condition on resume.
 bool Machine::schedule() {
     if (seen.duplicate(s)) {
         ++revisits;
@@ -72,7 +72,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
              target->getReturnType()->isPointerTy(),"thread entry");
         check(s.mem.valid(a[0],8,8,true),"thread handle");
         auto handle = bv(base+workers.size(), pointerHandles ? 128 : 64);
-        // 子が引き継ぐのは作成前の履歴だけ。作成側の出力先は別の共有書込みとして扱う。
+        // The child inherits only pre-creation history; writing the thread handle is a separate shared write.
         workers.emplace_back();
         startTls(workers.size()-1);
         workers.back().clock = workers[id].clock;
@@ -111,7 +111,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
              !a.empty() && width(a[0])==128,
          "unsupported pthread operation");
     auto key = concrete(a[0].extract(63,0));
-    // Clangはホスト向けに翻訳する。初期化子は同じホストのヘッダから取得する。
+    // Clang compiles for the host, so match initializers from the same host headers.
     auto initialized = [&](const auto &initial,bool allowZero) {
         auto bytes = reinterpret_cast<const unsigned char *>(&initial);
         bool nonzero = false;
@@ -236,7 +236,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             need(a.size()==(timed ? 3u : 2u) && width(a[1])==128 && (!timed || width(a[2])==128),
                  "condition wait signature");
         if (wait && w.relock) {
-            // 通知済みの待機者は条件変数の破棄後も元のmutexを再取得する。
+            // A signaled waiter still reacquires the original mutex even if the condvar was destroyed.
             check(s.mem.valid(a[1],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),true),"invalid mutex");
             auto &lock = threads.locks.at(*w.relock);
             check(ctx.bool_val(!lock.destroyed && !lock.owner),"invalid reacquisition");
@@ -244,7 +244,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             lock.owner=id;
             w.relock.reset();
             if (timed) {
-                // 再取得の直前でも通知なしの起床があり得る。通知と時間切れの競合も両方残す。
+                // Spurious wakeups or races between signal and timeout can occur right before reacquisition; keep both.
                 need(w.timedResult.has_value(),"missing timed wait result");
                 bind(&call,*w.timedResult);
                 w.waiting.reset();
@@ -283,7 +283,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
                 if (other.waiting==key)
                     check(ctx.bool_val(other.relock==mutex),"condition bound to different mutex");
             if (timed) {
-                // 初回だけ期限を読み、再取得時には記録した値を使う。
+                // Read the deadline once on entry and reuse the recorded result upon reacquisition.
                 static_assert(sizeof(timespec::tv_sec)==8 && sizeof(timespec::tv_nsec)==8);
                 check(s.mem.valid(a[2],sizeof(timespec),alignof(timespec),false),"invalid deadline");
                 access(a[2],sizeof(timespec),true,false,false);
@@ -303,7 +303,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
                     positive = (sec > 0 || (sec == 0 && ns != 0)).simplify();
                     invalid = invalid.simplify();
                 }
-                // 不正なナノ秒はmutexを解放せずに返す。記号値なら正常側も残す。
+                // Invalid nanoseconds return EINVAL without unlocking the mutex; keep the valid branch if symbolic.
                 if (!invalid.is_false() && possible(s.guard && invalid)) {
                     if (!possible(s.guard && !invalid)) {
                         bind(&call,bv(EINVAL,32));
@@ -317,11 +317,11 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
                     rejected.reschedule = workers.size()>1;
                     s.guard = (s.guard && !invalid).simplify();
                 }
-                // 時計はエポック以降。正の期限では通知なしの起床も時間切れもあり得る。
+                // Clock is post-epoch; a positive deadline allows either wakeup or timeout.
                 auto timeout = bv(ETIMEDOUT,32);
                 w.timedResult = timeout;
                 if (!positive.is_false()) {
-                    // 同じ実行中の各待機には別の記号を使い、スケジュール間では同じ番号を共有する。
+                    // Use a distinct symbol per wait in an execution, shared across schedules.
                     auto slot = std::make_pair(id,w.timedCalls++);
                     auto it = wakeInputs.find(slot);
                     if (it == wakeInputs.end())
@@ -334,14 +334,14 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             lock.owner.reset();
             w.relock=mutex;
             frame().pc=&call;
-            // 期限切れでも再取得はスケジューラを経由する。
+            // Even on timeout, mutex reacquisition goes through the scheduler.
             if (timed && workers.size()==1)
                 return;
-            // 通知前に待機集合を抜ける場合と、通知を消費できる場合を分ける。
+            // Split between leaving the wait set before signal and waiting to consume a signal.
             need(pending.size()<2048,"path budget");
             pending.push_back(s);
             pending.back().reschedule=true;
-            // 期限切れでも同時に届いた通知を消費し得る。
+            // Even an expired wait can still consume a concurrent signal.
             w.waiting=key;
             return;
         }
@@ -380,7 +380,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         return;
     }
     if (!locks.count(key)) {
-        // 通常の静的初期化子だけを受け付ける。
+        // Accept only standard static initializers.
         need(initialized(initial,true),"mutex initializer");
         locks[key] = {};
     }

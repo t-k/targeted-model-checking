@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace ir {
-// 同じ入力列を検査する一括実行だけで使う。各入口の記号状態は共有しない。
+// Used only for batch runs checking the same inputs; symbolic state is not shared across entries.
 class Program {
     llvm::LLVMContext context;
     std::unique_ptr<llvm::Module> linked;

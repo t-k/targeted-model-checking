@@ -1,4 +1,4 @@
-"""PALの共通ライブラリを事前検証する。対象の関数自体は実行ごとに別の場所で検証する。"""
+"""Pre-verify the shared PAL library; target functions themselves are verified separately per run."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-# 同じ段に置くファイル間に依存はない。各段の完了後に次の段を検証する。
+# Files in the same layer are independent; verify the next layer after each layer completes.
 layers = [
     "Bytes.fsti ConstSeq.fsti Float.fsti Target.fsti",
     "Encoding.fst Etype.fst Ptr.fsti",
@@ -70,7 +70,7 @@ def prepare():
         if key()!=identity or {p.name for p in cache.iterdir()}!=expected:
             raise RuntimeError("PAL dependency set changed")
         (cache/"complete").write_text(fingerprint(cache,identity))
-        # 通常はディレクトリごと公開する。破損時も検証済みのファイルだけを置き換える。
+        # Normally publish the whole directory; on partial failure, replace only the verified files.
         try:
             cache.rename(dest)
         except OSError:
