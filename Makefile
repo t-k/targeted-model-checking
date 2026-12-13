@@ -353,6 +353,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover_contracts.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/weak_ptrint.py
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/advanced_c.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/stdlib.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/varargs.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/rwlock.py
@@ -471,6 +472,7 @@ sanitize-ir: build/tmc
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/cprover.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/cprover_contracts.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/weak_ptrint.py
+	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/advanced_c.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/stdlib.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/varargs.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/rwlock.py

@@ -12,7 +12,10 @@ namespace ir {
 // Returns {rewritten_source, changed}. When no CBMC contract tokens appear,
 // returns immediately without modifying the source.
 inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &src) {
-    if (src.find("__CPROVER_loop_invariant") == std::string::npos &&
+    bool needQsort = src.find("qsort(") != std::string::npos || src.find("qsort (") != std::string::npos;
+    bool needBsearch = src.find("bsearch(") != std::string::npos || src.find("bsearch (") != std::string::npos;
+    if (!needQsort && !needBsearch &&
+        src.find("__CPROVER_loop_invariant") == std::string::npos &&
         src.find("__CPROVER_assigns") == std::string::npos &&
         src.find("__CPROVER_decreases") == std::string::npos &&
         src.find("__CPROVER_forall") == std::string::npos &&
@@ -563,6 +566,56 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
             next.push_back(out[i++]);
         }
         out = std::move(next);
+    }
+
+    if (needQsort) {
+        static const char *qsortDef =
+            "\nstatic void __tmc_qsort(void *base, unsigned long nmemb, unsigned long size, "
+            "int (*compar)(const void *, const void *)) {\n"
+            "  unsigned char *b = (unsigned char *)base;\n"
+            "  for (unsigned long i = 1; i < nmemb; ++i) {\n"
+            "    for (unsigned long j = i; j > 0 && compar(b + (j - 1) * size, b + j * size) > 0; --j) {\n"
+            "      unsigned char *p = b + (j - 1) * size;\n"
+            "      unsigned char *q = b + j * size;\n"
+            "      for (unsigned long k = 0; k < size; ++k) {\n"
+            "        unsigned char tmp = p[k]; p[k] = q[k]; q[k] = tmp;\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
+            "}\n#define qsort __tmc_qsort\n";
+        // Insert after the last #include so system <stdlib.h> declarations are unaffected.
+        size_t insertPos = 0, pos = 0;
+        while ((pos = out.find("#include", pos)) != std::string::npos) {
+            size_t nl = out.find('\n', pos);
+            insertPos = nl == std::string::npos ? out.size() : nl + 1;
+            pos = insertPos;
+        }
+        out.insert(insertPos, qsortDef);
+        changed = true;
+    }
+    if (needBsearch) {
+        static const char *bsearchDef =
+            "\nstatic void *__tmc_bsearch(const void *key, const void *base, unsigned long nmemb, "
+            "unsigned long size, int (*compar)(const void *, const void *)) {\n"
+            "  const unsigned char *b = (const unsigned char *)base;\n"
+            "  unsigned long lo = 0, hi = nmemb;\n"
+            "  while (lo < hi) {\n"
+            "    unsigned long mid = lo + (hi - lo) / 2;\n"
+            "    const void *elem = b + mid * size;\n"
+            "    int c = compar(key, elem);\n"
+            "    if (c == 0) return (void *)elem;\n"
+            "    if (c < 0) hi = mid; else lo = mid + 1;\n"
+            "  }\n"
+            "  return (void *)0;\n"
+            "}\n#define bsearch __tmc_bsearch\n";
+        size_t insertPos = 0, pos = 0;
+        while ((pos = out.find("#include", pos)) != std::string::npos) {
+            size_t nl = out.find('\n', pos);
+            insertPos = nl == std::string::npos ? out.size() : nl + 1;
+            pos = insertPos;
+        }
+        out.insert(insertPos, bsearchDef);
+        changed = true;
     }
 
     return {out, changed};

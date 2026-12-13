@@ -206,6 +206,130 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         check(ctx.bool_val(false), "abort");
         return true;
     }
+    if (name == "snprintf" || name == "__snprintf_chk" || name == "sprintf" || name == "__sprintf_chk") {
+        bool bounded = name == "snprintf" || name == "__snprintf_chk";
+        bool fortified = name.ends_with("_chk");
+        unsigned fmtIdx = 1u + unsigned(bounded) + (fortified ? 2u : 0u);
+        need(a.size() > fmtIdx && width(a[0]) == 128 && width(a[fmtIdx]) == 128, "snprintf signature");
+        uint64_t bufSize = bounded ? concrete(resize(a[1], 64)) : UINT64_MAX;
+        if (fortified) {
+            unsigned objIdx = bounded ? 3u : 2u;
+            uint64_t objSize = concrete(resize(a[objIdx], 64));
+            if (bounded)
+                check(ctx.bool_val(bufSize <= objSize), "snprintf destination bounds");
+            else
+                bufSize = objSize;
+        }
+        // Read concrete format string.
+        std::string fmt;
+        for (uint64_t i = 0; i < 256; ++i) {
+            auto cp = z3::concat(a[fmtIdx].extract(127, 32),
+                                 (a[fmtIdx].extract(31, 0) + bv(i, 32)).simplify()).simplify();
+            check(s.mem.valid(cp, 1, 1, false), "format string out of bounds");
+            uint64_t ch = concrete(s.mem.read(cp, 1));
+            if (ch == 0)
+                break;
+            fmt.push_back(static_cast<char>(ch));
+        }
+        std::vector<expr> outBytes;
+        unsigned argPos = fmtIdx + 1;
+        auto pushStr = [&](const std::string &str) {
+            for (unsigned char c : str)
+                outBytes.push_back(bv(c, 8));
+        };
+        for (size_t i = 0; i < fmt.size(); ++i) {
+            if (fmt[i] != '%') {
+                outBytes.push_back(bv(static_cast<unsigned char>(fmt[i]), 8));
+                continue;
+            }
+            need(i + 1 < fmt.size(), "incomplete format specifier");
+            if (fmt[i + 1] == '%') {
+                outBytes.push_back(bv('%', 8));
+                ++i;
+                continue;
+            }
+            size_t j = i + 1;
+            bool isLong = false, isLongLong = false;
+            if (j < fmt.size() && fmt[j] == 'l') {
+                isLong = true; ++j;
+                if (j < fmt.size() && fmt[j] == 'l') { isLongLong = true; ++j; }
+            } else if (j < fmt.size() && fmt[j] == 'z') {
+                isLong = true; ++j;
+            }
+            need(j < fmt.size() && argPos < a.size(), "format argument mismatch");
+            char spec = fmt[j];
+            auto val = a[argPos++];
+            i = j;
+            if (spec == 'c') {
+                outBytes.push_back(resize(val, 8));
+            } else if (spec == 's') {
+                need(width(val) == 128, "format %s pointer");
+                auto slen = stringLen(val, bv(UINT64_MAX, 64));
+                uint64_t n = concrete(slen);
+                for (uint64_t k = 0; k < n; ++k) {
+                    auto sp = z3::concat(val.extract(127, 32),
+                                         (val.extract(31, 0) + bv(k, 32)).simplify()).simplify();
+                    outBytes.push_back(s.mem.read(sp, 1));
+                }
+            } else if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X') {
+                uint64_t v = 0;
+                unsigned w = (isLong || isLongLong) ? 64u : 32u;
+                auto rv = resize(val, w).simplify();
+                need(rv.is_numeral_u64(v), "symbolic integer in snprintf");
+                char tmp[32];
+                int written = 0;
+                if (spec == 'd' || spec == 'i') {
+                    long long sv = (w == 32u) ? static_cast<int32_t>(v) : static_cast<int64_t>(v);
+                    written = std::snprintf(tmp, sizeof(tmp), "%lld", sv);
+                } else if (spec == 'u') {
+                    unsigned long long uv = (w == 32u) ? static_cast<uint32_t>(v) : v;
+                    written = std::snprintf(tmp, sizeof(tmp), "%llu", uv);
+                } else if (spec == 'x') {
+                    unsigned long long uv = (w == 32u) ? static_cast<uint32_t>(v) : v;
+                    written = std::snprintf(tmp, sizeof(tmp), "%llx", uv);
+                } else {
+                    unsigned long long uv = (w == 32u) ? static_cast<uint32_t>(v) : v;
+                    written = std::snprintf(tmp, sizeof(tmp), "%llX", uv);
+                }
+                pushStr(std::string(tmp, size_t(written)));
+            } else {
+                throw std::domain_error("unsupported format specifier");
+            }
+        }
+        uint64_t totalLen = outBytes.size();
+        if (!bounded) {
+            check(s.mem.valid(a[0], totalLen + 1, 1, true), "sprintf destination bounds");
+            if (fortified)
+                check(ctx.bool_val(totalLen + 1 <= bufSize), "sprintf destination bounds");
+            checkAssigns(a[0], bv(totalLen + 1, 64));
+            if (s.threads.workers.size() > 1)
+                access(a[0], totalLen + 1, false, true, false);
+            for (uint64_t k = 0; k < totalLen; ++k) {
+                auto dp = z3::concat(a[0].extract(127, 32),
+                                     (a[0].extract(31, 0) + bv(k, 32)).simplify()).simplify();
+                s.mem.write(dp, outBytes[k], false);
+            }
+            auto nul = z3::concat(a[0].extract(127, 32),
+                                  (a[0].extract(31, 0) + bv(totalLen, 32)).simplify()).simplify();
+            s.mem.write(nul, bv(0, 8), false);
+        } else if (bufSize > 0) {
+            uint64_t toWrite = std::min<uint64_t>(totalLen, bufSize - 1);
+            check(s.mem.valid(a[0], toWrite + 1, 1, true), "snprintf destination bounds");
+            checkAssigns(a[0], bv(toWrite + 1, 64));
+            if (s.threads.workers.size() > 1)
+                access(a[0], toWrite + 1, false, true, false);
+            for (uint64_t k = 0; k < toWrite; ++k) {
+                auto dp = z3::concat(a[0].extract(127, 32),
+                                     (a[0].extract(31, 0) + bv(k, 32)).simplify()).simplify();
+                s.mem.write(dp, outBytes[k], false);
+            }
+            auto nul = z3::concat(a[0].extract(127, 32),
+                                  (a[0].extract(31, 0) + bv(toWrite, 32)).simplify()).simplify();
+            s.mem.write(nul, bv(0, 8), false);
+        }
+        ret(bv(totalLen, 32));
+        return true;
+    }
     if (name == "exit" || name == "_Exit") {
         s.exited = true;
         s.frames.clear();

@@ -66,6 +66,17 @@ struct AssignsScope {
     std::vector<std::pair<expr, expr>> allowed;
 };
 
+struct JumpTarget {
+    uint64_t invocation = 0;
+    size_t frameDepth = 0, dynamicLocalCount = 0;
+    const CallInst *callSite = nullptr;
+    const Instruction *resumePc = nullptr;
+    std::map<const Value *, expr> values;
+    std::map<const Value *, std::map<unsigned, expr>> aggPtrs;
+    std::set<const Value *> undefValues;
+    std::map<const Value *, std::vector<bool>> undefBits;
+};
+
 struct State {
     Threads<Frame> threads;
     bool reschedule = false, exited = false;
@@ -74,6 +85,7 @@ struct State {
     std::vector<Frame> frames;
     std::map<uint64_t, std::vector<std::pair<unsigned, unsigned>>> varargTypes;
     std::vector<AssignsScope> assignsScopes;
+    std::map<uint64_t, JumpTarget> jumpBufs;
     expr guard;
     std::vector<std::pair<expr,expr>> fixed;
     explicit State(z3::context &ctx) : guard(ctx.bool_val(true)) {}
@@ -582,20 +594,61 @@ class Machine {
         if (f->isVarArg() && call) {
             size_t fixedCount = f->arg_size();
             size_t extra = args.size() - fixedCount;
-            auto base = s.mem.allocate(bv(uint64_t(extra) * 8, 64), Storage::Stack, 8);
+            uint64_t totalBytes = 0;
+            std::vector<uint64_t> argBytes(extra, 8);
+            for (size_t k = 0; k < extra; ++k) {
+                unsigned ai = unsigned(fixedCount + k);
+                auto *argTy = call->getArgOperand(ai)->getType();
+                if (call->getAttributes().hasParamAttr(ai, Attribute::ByVal)) {
+                    auto *bt = call->getParamByValType(ai);
+                    need(bt && bt->isSized(), "vararg byval type");
+                    argBytes[k] = ((sizeOf(bt) + 7) / 8) * 8;
+                } else if (argTy->isAggregateType()) {
+                    argBytes[k] = ((sizeOf(argTy) + 7) / 8) * 8;
+                }
+                totalBytes += argBytes[k];
+            }
+            auto base = s.mem.allocate(bv(totalBytes, 64), Storage::Stack, 8);
             frame().locals.push_back(base);
             uint64_t regionId = concrete(base.extract(63, 32));
             auto &types = s.varargTypes[regionId];
             types.clear();
+            uint64_t curOff = 0;
             for (size_t k = 0; k < extra; ++k) {
-                auto *argTy = call->getArgOperand(unsigned(fixedCount + k))->getType();
-                need(argTy->isIntegerTy() || argTy->isFloatingPointTy() || argTy->isPointerTy(),
-                     "unsupported vararg type");
-                unsigned kind = argTy->isPointerTy() ? 2u : (argTy->isFloatingPointTy() ? 1u : 0u);
-                types.emplace_back(kind, bits(argTy));
-                auto slot = z3::concat(base.extract(127, 32), bv(uint64_t(k) * 8, 32)).simplify();
-                bool isPtr = argTy->isPointerTy();
-                s.mem.write(slot, isPtr ? args[fixedCount + k] : resize(args[fixedCount + k], 64), isPtr);
+                unsigned ai = unsigned(fixedCount + k);
+                auto *argTy = call->getArgOperand(ai)->getType();
+                auto slot = z3::concat(base.extract(127, 32), bv(curOff, 32)).simplify();
+                if (call->getAttributes().hasParamAttr(ai, Attribute::ByVal)) {
+                    auto sz = sizeOf(call->getParamByValType(ai));
+                    check(s.mem.valid(args[ai], sz, 1, false), "invalid vararg byval");
+                    s.mem.transfer(slot, args[ai], bv(sz, 64), false);
+                    for (uint64_t sOff = 0; sOff < argBytes[k]; sOff += 8)
+                        types.emplace_back(3u, unsigned(sz));
+                } else if (argTy->isAggregateType()) {
+                    unsigned w = bits(argTy);
+                    auto padded = resize(args[ai], unsigned(argBytes[k] * 8));
+                    for (uint64_t sOff = 0; sOff < argBytes[k]; sOff += 8) {
+                        auto chunkSlot = z3::concat(base.extract(127, 32), bv(curOff + sOff, 32)).simplify();
+                        bool wrotePtr = false;
+                        if (ai < argPtrs.size()) {
+                            if (auto pit = argPtrs[ai].find(unsigned(sOff * 8)); pit != argPtrs[ai].end()) {
+                                s.mem.write(chunkSlot, pit->second, true);
+                                wrotePtr = true;
+                            }
+                        }
+                        if (!wrotePtr)
+                            s.mem.write(chunkSlot, padded.extract(unsigned(sOff * 8 + 63), unsigned(sOff * 8)), false);
+                        types.emplace_back(3u, w);
+                    }
+                } else {
+                    need(argTy->isIntegerTy() || argTy->isFloatingPointTy() || argTy->isPointerTy(),
+                         "unsupported vararg type");
+                    unsigned kind = argTy->isPointerTy() ? 2u : (argTy->isFloatingPointTy() ? 1u : 0u);
+                    types.emplace_back(kind, bits(argTy));
+                    bool isPtr = argTy->isPointerTy();
+                    s.mem.write(slot, isPtr ? args[ai] : resize(args[ai], 64), isPtr);
+                }
+                curOff += argBytes[k];
             }
             frame().varargs = base;
         }
@@ -1255,6 +1308,49 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 2 && call.getArgOperand(0)->getType()->isPointerTy() &&
              call.getArgOperand(1)->getType()->isPointerTy(), "same object signature");
         ret(resize(bit(a[0].extract(63, 32) == a[1].extract(63, 32)), bits(call.getType())));
+    } else if (name == "setjmp" || name == "_setjmp" || name == "sigsetjmp") {
+        need(!a.empty() && width(a[0]) == 128, "setjmp signature");
+        check(s.mem.valid(a[0], 8, 1, true), "invalid jmp_buf");
+        if (s.threads.workers.size() > 1)
+            access(a[0], 8, false, true, false);
+        uint64_t key = concrete(resize(a[0], 64));
+        auto &fr = frame();
+        s.jumpBufs[key] = JumpTarget{
+            fr.invocation, s.frames.size(), fr.dynamicLocals.size(),
+            &call, call.getNextNode(),
+            fr.values, fr.aggPtrs, fr.undefValues, fr.undefBits
+        };
+        ret(bv(0, bits(call.getType())));
+    } else if (name == "longjmp" || name == "_longjmp" || name == "siglongjmp") {
+        need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) <= 64, "longjmp signature");
+        check(s.mem.valid(a[0], 8, 1, false), "invalid jmp_buf");
+        if (s.threads.workers.size() > 1)
+            access(a[0], 8, true, false, false);
+        uint64_t key = concrete(resize(a[0], 64));
+        check(ctx.bool_val(s.jumpBufs.count(key) > 0), "invalid longjmp target");
+        auto tgt = s.jumpBufs.at(key);
+        check(ctx.bool_val(tgt.frameDepth > 0 && tgt.frameDepth <= s.frames.size() &&
+                           s.frames[tgt.frameDepth - 1].invocation == tgt.invocation),
+              "longjmp to exited frame");
+        while (s.frames.size() > tgt.frameDepth) {
+            auto &top = s.frames.back();
+            for (auto &p : top.locals)
+                s.mem.release(p);
+            s.frames.pop_back();
+        }
+        auto &dst = s.frames.back();
+        while (dst.dynamicLocals.size() > tgt.dynamicLocalCount) {
+            s.mem.release(dst.locals.at(dst.dynamicLocals.back()));
+            dst.dynamicLocals.pop_back();
+        }
+        dst.pc = tgt.resumePc;
+        dst.values = tgt.values;
+        dst.aggPtrs = tgt.aggPtrs;
+        dst.undefValues = tgt.undefValues;
+        dst.undefBits = tgt.undefBits;
+        unsigned rw = bits(tgt.callSite->getType());
+        auto val = resize(a[1], rw);
+        dst.values.insert_or_assign(tgt.callSite, z3::ite(val == 0, bv(1, rw), val).simplify());
     } else if (name == "__CPROVER_LIVE_OBJECT" || name == "__CPROVER_live_object") {
         need(a.size() == 1 && call.getArgOperand(0)->getType()->isPointerTy(), "live object signature");
         ret(resize(bit(s.mem.objectLive(a[0])), bits(call.getType())));
