@@ -32,12 +32,12 @@ def key():
     hashes = digest(subprocess.check_output([fstar,"--version"]))
     for path in sorted([fstar]+[p for p in pulse.rglob("*") if p.is_file()],key=str):
         hashes += digest(os.fsencode(path))+digest(path.read_bytes())
-    return digest(hashes.encode())
+    return digest((digest(hashes.encode())+digest(Path(__file__).read_bytes())).encode())
 
 
-def fingerprint(directory):
+def fingerprint(directory,identity):
     files = sorted(directory.glob("*.checked"))
-    return digest("".join(digest(p.name.encode())+digest(p.read_bytes()) for p in files).encode())
+    return digest((identity+"".join(digest(p.name.encode())+digest(p.read_bytes()) for p in files)).encode())
 
 
 def prepare():
@@ -48,8 +48,8 @@ def prepare():
     marker = dest/"complete"
     names = ["Pulse.Lib.C.Palow."+name for layer in layers for name in layer.split()]
     expected = {name+".checked" for name in names}
-    if marker.is_file() and {p.name for p in dest.iterdir()}==expected|{"complete"}:
-        if marker.read_bytes()==fingerprint(dest).encode():
+    if marker.is_file() and not dest.is_symlink() and all(p.is_file() and not p.is_symlink() for p in dest.iterdir()) and {p.name for p in dest.iterdir()}==expected|{"complete"}:
+        if marker.read_bytes()==fingerprint(dest,identity).encode():
             print("PAL dependencies already verified")
             return
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
@@ -69,7 +69,7 @@ def prepare():
                 list(pool.map(verify,layer.split()))
         if key()!=identity or {p.name for p in cache.iterdir()}!=expected:
             raise RuntimeError("PAL dependency set changed")
-        (cache/"complete").write_text(fingerprint(cache))
+        (cache/"complete").write_text(fingerprint(cache,identity))
         # 通常はディレクトリごと公開する。破損時も検証済みのファイルだけを置き換える。
         try:
             cache.rename(dest)

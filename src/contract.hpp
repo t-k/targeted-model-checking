@@ -27,7 +27,14 @@ static ProofKeys proof_dependencies(const fs::path &bin,bool independent) {
     string backend = digest(engine.string()) + digest(read_file(engine));
     if (independent)
         backend += digest(read_file(fs::path(LLVM_ROOT)/"bin/clang"));
-    return {digest(hashes), digest(backend), bin/"pal-checked"/environment, {}};
+    auto recipe = bin/"tmc-prepare-pal";
+    fs::path prepared;
+    if (fs::is_regular_file(recipe)) {
+        auto recipeHash = digest(read_file(recipe));
+        prepared = bin/"pal-checked"/digest(environment + recipeHash);
+        hashes += recipeHash;
+    }
+    return {digest(hashes), digest(backend), prepared, {}};
 }
 
 namespace pal_contract {

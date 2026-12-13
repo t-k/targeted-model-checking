@@ -24,6 +24,7 @@ if [ "$1" = --version ]; then echo "$TEST_VERSION"; exit 0; fi
 prev=
 for arg do
   if [ "$prev" = --cache_dir ]; then cache=$arg; fi
+  if [ "$prev" = --include ]; then echo "$arg" >>"$LOG_DIR/includes"; fi
   prev=$arg
 done
 case "$prev" in
@@ -36,14 +37,18 @@ echo checked >>"$CALLS"
     stub.chmod(0o700)
     calls = work/"calls"
     env = dict(os.environ,PATH=f"{binary}:{os.environ['PATH']}",PAL_ROOT=str(pal),
-               CALLS=str(calls),TEST_VERSION="one",TMC_CLANG="external")
-    prep = [sys.executable,root/"tools/prepare_pal.py",binary]
+               LOG_DIR=str(work),CALLS=str(calls),TEST_VERSION="one",TMC_CLANG="external")
+    recipe = binary/"tmc-prepare-pal"
+    shutil.copy2(root/"tools/prepare_pal.py",recipe)
+    prep = [sys.executable,recipe,binary]
     command = [binary/"tmc","--engine","independent","--pal",root/"examples/scale.c",
                "--stats",root/"examples/caller.c","correct"]
 
     def active(expected):
         with TemporaryDirectory(dir=work) as tmp:
+            (work/"includes").write_text("")
             p = run(command,env=env,cwd=tmp,capture_output=True,text=True,timeout=20)
+            assert ("pal-checked/" in (work/"includes").read_text())==expected,p
             assert p.returncode==0 and ("pal dependencies=checked" in p.stderr)==expected,p
 
     active(False)
@@ -62,7 +67,17 @@ echo checked >>"$CALLS"
     extra.write_text("module Changed")
     active(False)
     extra.unlink()
-    target = next(binary.rglob("*.checked"))
+    old = next((binary/"pal-checked").iterdir())
+    recipe.write_text(recipe.read_text()+"\n# 事前準備の設定を変更\n")
+    active(False)
+    run(prep,env=env,cwd=work,check=True)
+    new, = set((binary/"pal-checked").iterdir())-{old}
+    active(True)
+    shutil.copytree(old,new,dirs_exist_ok=True)
+    active(False)
+    run(prep,env=env,cwd=work,check=True)
+    active(True)
+    target = next(new.glob("*.checked"))
     target.write_text("broken")
     active(False)
     run(prep,env=env,cwd=work,check=True)

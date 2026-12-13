@@ -94,8 +94,11 @@ core-check: all | build
 	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_calls check_disjoint check_receipt check_access check_interval check_prefix check_tail
 
 .PHONY: pal-cache
-pal-cache: | build
-	python3 tools/prepare_pal.py build
+build/tmc-prepare-pal: tools/prepare_pal.py | build
+	cp $< $@
+
+pal-cache: build/tmc-prepare-pal
+	python3 build/tmc-prepare-pal build
 
 proof: all core-check pal-cache | build
 	$(LEAN) proof/Simd.lean
