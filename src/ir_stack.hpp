@@ -5,12 +5,15 @@
 
 namespace ir {
 // 保存値はアドレスとして観測させず、同じ関数の復元命令にだけ渡す。
+inline bool isStackRestore(const llvm::User *use) {
+    auto *call=llvm::dyn_cast<llvm::IntrinsicInst>(use);
+    return call && call->getIntrinsicID()==llvm::Intrinsic::stackrestore;
+}
+
 inline bool restoreUses(const llvm::Value &value) {
-    for (auto *use : value.users()) {
-        auto *call=llvm::dyn_cast<llvm::IntrinsicInst>(use);
-        if (!call || call->getIntrinsicID()!=llvm::Intrinsic::stackrestore)
+    for (auto *use : value.users())
+        if (!isStackRestore(use))
             return false;
-    }
     return true;
 }
 
@@ -25,7 +28,9 @@ inline bool privateStackSlot(const llvm::Value *p) {
                 return false;
         } else if (auto *store=llvm::dyn_cast<llvm::StoreInst>(use)) {
             auto *save=llvm::dyn_cast<llvm::IntrinsicInst>(store->getValueOperand());
-            if (!save || save->getIntrinsicID()!=llvm::Intrinsic::stacksave)
+            if (!save)
+                return false;
+            if (save->getIntrinsicID()!=llvm::Intrinsic::stacksave)
                 return false;
             stored=true;
         } else {
@@ -36,11 +41,14 @@ inline bool privateStackSlot(const llvm::Value *p) {
 }
 
 inline bool privateStackSave(const llvm::CallInst &save) {
-    if (restoreUses(save))
-        return true;
     for (auto *use : save.users()) {
+        if (isStackRestore(use))
+            continue;
         auto *store=llvm::dyn_cast<llvm::StoreInst>(use);
-        if (!store || store->getValueOperand()!=&save || !privateStackSlot(store->getPointerOperand()))
+        if (!store)
+            return false;
+        // 宛先が専用のallocaなら、この命令で使われたsaveは書き込む値に限られる。
+        if (!privateStackSlot(store->getPointerOperand()))
             return false;
     }
     return true;

@@ -17,11 +17,14 @@ for name in ir_cache ir_float ir_math quotient linear stack atomic race cond tri
         pict-check tests/witness.pict tests/witness.seed.tsv build/witness.tsv
         test_cmd='cd build && "./${name}_mut" witness.tsv'
     fi
+    # ヌル検査を取り除く変異では、未定義動作に入った時点で試験を失敗させる。
+    export null_flags=""
+    if [ "$name" = stack ]; then null_flags="-fsanitize=null -fsanitize-trap=null"; fi
     profile=targeted
     # 逆元の更新演算とPALの固定幅型の選択も変異させる。
-    if [ "$name" = ir_loop ] || [ "$name" = pal_parser ] || [ "$name" = pulse_cache ] || [ "$name" = quotient ]; then profile=full; fi
+    if [ "$name" = stack ] || [ "$name" = ir_loop ] || [ "$name" = pal_parser ] || [ "$name" = pulse_cache ] || [ "$name" = quotient ]; then profile=full; fi
     tmtc analyze --mutators "$profile" --format text -j 3 \
-        --build-cmd 'mkdir -p build && "$CXX" -std=c++17 -O1 -Isrc -isystem "$PREFIX/include" -isystem "$LLVM_ROOT/include" -L"$PREFIX/lib" -L"$LLVM_ROOT/lib" -Wl,-rpath,"$LLVM_ROOT/lib" "tests/$name.cpp" -lz3 -lcrypto -lLLVM-22 -o "build/${name}_mut"' \
+        --build-cmd 'mkdir -p build && "$CXX" -std=c++17 -O1 $null_flags -Isrc -isystem "$PREFIX/include" -isystem "$LLVM_ROOT/include" -L"$PREFIX/lib" -L"$LLVM_ROOT/lib" -Wl,-rpath,"$LLVM_ROOT/lib" "tests/$name.cpp" -lz3 -lcrypto -lLLVM-22 -o "build/${name}_mut"' \
         --test-cmd "$test_cmd" \
         --parse-arg -xc++ --parse-arg -std=c++17 \
         --parse-arg "-I$LLVM_ROOT/include" --parse-arg "-I$PREFIX/include" \
