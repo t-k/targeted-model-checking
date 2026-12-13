@@ -82,6 +82,7 @@ inline int run(const std::vector<string> &args, const fs::path &output) {
     std::vector<char *> argv;
     for (auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
     argv.push_back(nullptr);
+    std::cout.flush();
     auto pid = fork();
     if (pid < 0) throw runtime_error("fork");
     if (!pid) {
