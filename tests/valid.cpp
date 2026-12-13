@@ -134,5 +134,19 @@ int main(int argc,char **argv) {
         regions[1].live!=(!(!choice && (ok || drop))) ||
         (ok && inside && (!same(&ir::Object::bytes) || !same(&ir::Object::tags))));
     assert(preservation.check()==z3::unsat);
+    auto extent = c.bv_const("extent",32);
+    auto start = c.bv_const("start",32);
+    auto parent = z3::concat(z3::concat(extent,word(0)),z3::concat(word(1),start));
+    for (unsigned stride : {1,2,3,4,12}) {
+        auto tail = ir::Memory::tail(parent,stride);
+        z3::solver bounds(c);
+        bounds.add(z3::ule(start,extent));
+        bounds.add(tail.extract(95,64)!=start || tail.extract(63,0)!=parent.extract(63,0) ||
+                   z3::ugt(tail.extract(127,96),extent) || z3::ult(tail.extract(127,96),start) ||
+                   z3::uge(extent-tail.extract(127,96),word(stride)));
+        assert(bounds.check()==z3::unsat);
+        auto fixed = ir::Memory::tail(address(1,1,17,4),stride);
+        assert(fixed.extract(127,96).simplify().get_numeral_uint64()==4+13/stride*stride);
+    }
     std::cout<<"Concrete and symbolic access checks passed "<<rows<<" rows\n";
 }

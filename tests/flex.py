@@ -1,6 +1,7 @@
 """構造体末尾の配列を、親の範囲と要素単位の境界で検査する。"""
 import os
 from pathlib import Path
+import resource
 import subprocess
 import tempfile
 
@@ -8,7 +9,11 @@ root = Path(__file__).resolve().parents[1]
 tmc = Path(os.environ.get("TMC_IR_TEST",root/"build/tmc")).resolve()
 
 
-def check(source, expected=0, reference=True):
+def no_core():
+    resource.setrlimit(resource.RLIMIT_CORE, (0,0))
+
+
+def check(source, expected=0, reference=True, matrix=False, negative=False):
     with tempfile.TemporaryDirectory() as work:
         path = Path(work)/"tail.c"
         path.write_text("#include <stdlib.h>\n"+source)
@@ -20,7 +25,15 @@ def check(source, expected=0, reference=True):
         if reference:
             ref = subprocess.run(["cbmc",path,"--function","check","--unwind","8",
                                   "--unwinding-assertions","--slice-formula"],cwd=work,
-                                 capture_output=True,text=True,timeout=20)
+                                 capture_output=True,text=True,timeout=20,preexec_fn=no_core)
+            if matrix and ref.returncode == -6 and "simplify_expr.cpp:3374" in ref.stderr and "simplify_rec" in ref.stderr:
+                print("CBMC matrix reference stopped in simplify_rec",flush=True)
+                return
+            if negative and ref.returncode == 10:
+                assert ref.stdout.count(": FAILURE") == 1 and "negative: SUCCESS" in ref.stdout, ref.stdout
+                assert "arithmetic overflow on signed - in p->a - q: FAILURE" in ref.stdout, ref.stdout
+                print("CBMC accepted distance -2 but reported signed pointer subtraction overflow")
+                return
             assert ref.returncode == expected, (source,ref.stdout[-600:],ref.stderr[-300:])
 
 
@@ -38,7 +51,12 @@ for row in rows:
               "struct F *p=malloc(sizeof *p+len*sizeof(E));__CPROVER_assume(p!=0);"
               "p->len=len;E *saved=p->a;"
               f'{expr}=42;__CPROVER_assert({expr}==42 && p->len==len,"same");free(p);}}')
-    check(source,10 if length=="empty" or position=="past" else 0)
+    expected = 10 if length=="empty" or position=="past" else 0
+    check(source,expected,matrix=kind=="row")
+    if kind=="row":
+        # CBMC 6.11.0が二次元の柔軟配列で停止しても、同じ配置の構造体で照合する。
+        wrapped = source.replace("typedef unsigned Row[3];","typedef struct {unsigned cell[3];} Row;")
+        check(wrapped.replace("][1]", "].cell[1]"),expected)
 print("Flexible member differential cases passed",len(rows),flush=True)
 
 header = "struct F{unsigned len;unsigned a[];};"
@@ -59,3 +77,12 @@ check('struct E{unsigned x,y;};struct F{unsigned len;struct E a[];};'
 check('struct F{unsigned len;unsigned a[0];unsigned end;};'
       'void check(void){struct F v;v.a[0]=0;}',124,False)
 print("Flexible member subobject, lifetime, regrowth and partial element checks passed")
+
+check(prefix+'unsigned *q=p->a+2;__CPROVER_assert(p->a-q==-2,"negative");free(p);}',negative=True)
+check('void check(unsigned n){unsigned a[4];unsigned *p=a+(n&3);'
+      '__CPROVER_assert(p-a==(n&3),"distance");}')
+check('void check(void){unsigned a[4],b[4];__CPROVER_assert(a-b==0,"other");}',10,False)
+check('void check(void){unsigned char a[12];unsigned *p=(unsigned *)a,*q=(unsigned *)(a+1);'
+      '__CPROVER_assert(q-p==0,"inexact");}',10,False)
+check('void check(void){unsigned a[4];__CPROVER_assert((unsigned long)a!=0,"address");}',124,False)
+print("Pointer distances and unsupported address casts passed")

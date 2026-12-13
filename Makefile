@@ -85,7 +85,8 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_access
 	cbmc -Isrc tests/core.c --function check_interval
 	cbmc -Isrc tests/core.c --function check_prefix
-	build/tmc --engine independent -Isrc tests/core.c main check_receipt check_access check_interval check_prefix
+	cbmc -Isrc tests/core.c --function check_tail --z3
+	build/tmc --engine independent -Isrc tests/core.c main check_receipt check_access check_interval check_prefix check_tail
 
 proof: all core-check | build
 	$(LEAN) proof/Simd.lean
@@ -210,7 +211,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -221,6 +222,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/clang.py
 	python3 tests/ir_loop.py
 	python3 tests/returns.py
+	python3 tests/flex.py
 	python3 tests/resize.py
 	python3 tests/ir.py
 	python3 tests/impact.py
@@ -263,6 +265,8 @@ sanitize-ir: build/tmc
 	pict-check tests/witness.pict tests/witness.seed.tsv build/witness.tsv
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) tests/witness.cpp $(IR_LIBS) -o build/san-ir/witness
 	build/san-ir/witness build/witness.tsv
+	pict tests/flex.pict /e:tests/flex.seed.tsv >build/flex.tsv
+	pict-check tests/flex.pict tests/flex.seed.tsv build/flex.tsv
 	pict tests/resize.pict /e:tests/resize.seed.tsv >build/resize.tsv
 	pict-check tests/resize.pict tests/resize.seed.tsv build/resize.tsv
 	pict tests/valid.pict /e:tests/valid.seed.tsv >build/valid.tsv
@@ -276,6 +280,7 @@ sanitize-ir: build/tmc
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/clang.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir_loop.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/returns.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/impact.py

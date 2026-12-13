@@ -73,6 +73,11 @@ static inline bool TmcCore_prefix(uint64_t old_size, uint64_t new_size)
   return new_size <= old_size;
 }
 
+static inline uint32_t TmcCore_tail(uint32_t available, uint32_t stride)
+{
+  return stride == 0U ? 0U : available - available % stride;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

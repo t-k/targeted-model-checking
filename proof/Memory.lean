@@ -49,4 +49,19 @@ theorem selectOnPath {α : Type} (guard test polarity : Bool) (yes no : α)
     (if test then yes else no) = (if polarity then yes else no) := by
   rw [fact active]
 
+-- 親の末尾を越えず、残りを要素幅の倍数まで切り下げる。
+theorem tailExtent (start limit stride : Nat) (inside : start ≤ limit) (positive : 0 < stride) :
+    let available := limit - start
+    let finish := limit - available % stride
+    start ≤ finish ∧ finish ≤ limit ∧ finish - start = stride * (available / stride) ∧
+      limit - finish < stride := by
+  have div := Nat.mod_add_div (limit - start) stride
+  have small := Nat.mod_lt (limit - start) positive
+  dsimp
+  omega
+
+theorem pointerDistance (a b : Nat) (ha : a < 2^32) (hb : b < 2^32) :
+    -(2^63 : Int) ≤ (a : Int) - b ∧ (a : Int) - b < 2^63 := by
+  omega
+
 end Tmc.Memory

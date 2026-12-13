@@ -235,6 +235,19 @@ class Memory {
         });
         return z3::ite(success,next,c.bv_val(0,128));
     }
+    // 呼び出し側でメンバーの先頭が親の範囲内であることを確認してから境界を狭める。
+    static z3::expr tail(const z3::expr &p, unsigned stride) {
+        need(stride > 0, "zero size array element");
+        auto start = offset(p);
+        auto end = p.extract(127,96);
+        auto available = (end-start).simplify();
+        uint64_t n;
+        if (available.is_numeral_u64(n))
+            end = start + p.ctx().bv_val(TmcCore_tail(uint32_t(n),stride),32);
+        else if (stride != 1)
+            end = end - z3::urem(available,p.ctx().bv_val(stride,32));
+        return z3::concat(end,z3::concat(start,p.extract(63,0))).simplify();
+    }
     // 大きな添字が下位ビットへの切り詰めで有効になるのを防ぐ。
     template <class Check>
     z3::expr advance(const z3::expr &p, const z3::expr &delta, Check check) const {

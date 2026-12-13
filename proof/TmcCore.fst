@@ -66,3 +66,11 @@ let interval (a b c d:U.t) (strict:bool)
 let prefix (old_size new_size:U.t)
   : Tot (r:bool{r <==> (forall (i:nat). i < U.v new_size ==> i < U.v old_size)}) =
   U.lte new_size old_size
+
+// 柔軟配列の末尾で要素1個に満たないバイトを除く。
+let tail (available stride:W.t)
+  : Tot (r:W.t{W.v r <= W.v available /\
+      (if W.v stride = 0 then W.v r = 0
+       else W.v r = W.v available - W.v available % W.v stride)}) =
+  if W.eq stride 0ul then 0ul
+  else W.sub available (W.rem available stride)

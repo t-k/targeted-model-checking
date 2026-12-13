@@ -163,6 +163,7 @@ class Machine {
     expr address(const GEPOperator &gep) {
         auto p = eval(gep.getPointerOperand());
         auto *ty = gep.getSourceElementType();
+        bool flexible = false;
         // extern配列の添字計算にはリンク後も長さ0の宣言型が残る。
         if (auto *decl = dyn_cast<ArrayType>(ty); decl && !decl->getNumElements()) {
             auto *global = dyn_cast<GlobalVariable>(gep.getPointerOperand());
@@ -171,6 +172,10 @@ class Machine {
             if (array && !global->isDeclaration() && array->getNumElements() &&
                 array->getElementType()==decl->getElementType() && index && index->isZero())
                 ty = array;
+            // Clangがメンバー選択と添字を別のGEPにした場合、先行するGEPで既に限界を設定した。
+            else if (auto *member = dyn_cast<GEPOperator>(gep.getPointerOperand()))
+                flexible = member->getResultElementType() == decl && member->getNumIndices() >= 2 &&
+                           index && index->isZero();
         }
         auto move = [&](const expr &amount) {
             p = s.mem.advance(p, amount, [&](auto pred, auto why) { check(pred, why); });
@@ -192,13 +197,24 @@ class Machine {
                     need(field < st->getNumElements(), "struct index");
                     move(bv(layout.getStructLayout(st)->getElementOffset(field), 128));
                     ty = st->getElementType(field);
-                    need(sizeOf(ty) > 0, "flexible array member");
-                    narrow(sizeOf(ty));
+                    auto *array = dyn_cast<ArrayType>(ty);
+                    flexible = array && !array->getNumElements();
+                    if (flexible) {
+                        need(field > 0 && field+1 == st->getNumElements(), "non-final zero length array");
+                        auto stride = sizeOf(array->getElementType());
+                        need(stride <= UINT32_MAX, "large flexible array element");
+                        p = Memory::tail(p,stride);
+                    } else {
+                        need(sizeOf(ty) > 0, "empty member");
+                        narrow(sizeOf(ty));
+                    }
                     continue;
                 }
                 auto *array = dyn_cast<ArrayType>(ty);
-                need(array && array->getNumElements(), "non-array subscript");
-                narrow(sizeOf(ty));
+                need(array && (array->getNumElements() || flexible), "non-array subscript");
+                if (!flexible)
+                    narrow(sizeOf(ty));
+                flexible = false;
                 ty = array->getElementType();
             }
             first = false;
@@ -206,6 +222,11 @@ class Machine {
             move(resize(i, 128, true) * bv(sizeOf(ty), 128));
         }
         return p;
+    }
+    static bool pointerDifference(const Value *v) {
+        auto *sub = dyn_cast<BinaryOperator>(v);
+        return sub && sub->getOpcode() == Instruction::Sub && sub->getType()->isIntegerTy(64) &&
+               isa<PtrToIntOperator>(sub->getOperand(0)) && isa<PtrToIntOperator>(sub->getOperand(1));
     }
     expr eval(const Value *v) {
         if (auto *i = dyn_cast<ConstantInt>(v)) {
@@ -1017,8 +1038,18 @@ bool Machine::execute() {
             return true;
         }
         auto *wrap = dyn_cast<OverflowingBinaryOperator>(inst);
-        if (auto *exact = dyn_cast<PossiblyExactOperator>(inst))
-            need(!exact->isExact(), "exact division or shift");
+        if (pointerDifference(inst)) {
+            auto left = eval(cast<PtrToIntOperator>(inst->getOperand(0))->getPointerOperand());
+            auto right = eval(cast<PtrToIntOperator>(inst->getOperand(1))->getPointerOperand());
+            check(left.extract(127,32) == right.extract(127,32) &&
+                  s.mem.valid(left,0,1,false) && s.mem.valid(right,0,1,false),
+                  "difference outside same array");
+        }
+        if (auto *exact = dyn_cast<PossiblyExactOperator>(inst); exact && exact->isExact()) {
+            need(inst->getOpcode() == Instruction::SDiv && pointerDifference(inst->getOperand(0)) &&
+                 isa<ConstantInt>(inst->getOperand(1)), "exact division or shift");
+            check(z3::srem(a,b) == 0, "inexact pointer distance");
+        }
         if (auto *disjoint = dyn_cast<PossiblyDisjointInst>(inst))
             if (disjoint->isDisjoint())
                 check((a & b) == 0, "disjoint operands");
@@ -1026,6 +1057,12 @@ bool Machine::execute() {
                       wrap && wrap->hasNoUnsignedWrap(), verify));
     } else if (auto *inst = dyn_cast<CastInst>(current)) {
         auto op = inst->getOpcode();
+        if (op == Instruction::PtrToInt) {
+            // アドレスの数値は公開せず、同一配列の差の計算だけに位置を渡す。
+            need(inst->hasOneUse() && pointerDifference(*inst->user_begin()), "unsupported address cast");
+            output(resize(arg(0).extract(31,0),64));
+            return true;
+        }
         if (op == Instruction::BitCast && !inst->getType()->isPointerTy() &&
             !inst->getSrcTy()->isPointerTy() && bits(inst->getType()) == bits(inst->getSrcTy())) {
             output(arg(0));
