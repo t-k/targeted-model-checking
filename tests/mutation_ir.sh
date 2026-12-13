@@ -5,15 +5,14 @@ set -eu
 sdk=$(xcrun --show-sdk-path)
 resource=$(/usr/bin/clang++ -print-resource-dir)
 export LLVM_ROOT PREFIX
-for name in ir_cache ir_float ir_math atomic race cond forward trip array grid returns range batch ir_loop; do
+for name in ir_cache ir_float ir_math atomic race cond trip array grid range batch ir_loop; do
     export name
     case "$name" in
-        atomic|race|cond|forward|range|batch) header=ir_$name ;;
-        returns) header=ir_return ;;
+        atomic|race|cond|range|batch) header=ir_$name ;;
         *) header=$name ;;
     esac
     profile=targeted
-    # 加算と拡張を含む区間の境界比較も変異させる。
+    # 逆元の更新演算も変異させる。
     if [ "$name" = ir_loop ]; then profile=full; fi
     tmtc analyze --mutators "$profile" --format text -j 3 \
         --build-cmd 'mkdir -p build && "$CXX" -std=c++17 -O1 -Isrc -isystem "$PREFIX/include" -isystem "$LLVM_ROOT/include" -L"$PREFIX/lib" -L"$LLVM_ROOT/lib" -Wl,-rpath,"$LLVM_ROOT/lib" "tests/$name.cpp" -lz3 -lcrypto -lLLVM-22 -o "build/${name}_mut"' \
@@ -25,3 +24,9 @@ for name in ir_cache ir_float ir_math atomic race cond forward trip array grid r
         --parse-arg -isystem --parse-arg "$resource/include" \
         --parse-arg -isystem --parse-arg "$sdk/usr/include" "src/$header.hpp"
 done
+
+# F*抽出後の判定そのものを変異させ、旧仕様との全入力比較で検出する。
+tmtc analyze --mutators full --format text -j 3 \
+    --build-cmd '"$CC" -std=c11 -Isrc -fsyntax-only tests/core.c' \
+    --test-cmd 'cbmc -Isrc tests/core.c --function main' \
+    --parse-arg -xc --parse-arg -std=c11 --parse-arg -isysroot --parse-arg "$sdk" src/generated/TmcCore.h

@@ -1,0 +1,40 @@
+/* proof/TmcCore.fstからKaRaMeLで生成。 */
+
+
+#ifndef TmcCore_H
+#define TmcCore_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+static inline bool
+TmcCore_combine(
+  uint64_t call,
+  uint64_t other,
+  uint64_t workers,
+  uint64_t before,
+  uint64_t after
+)
+{
+  return !(call == 0ULL) && call == other && workers == 1ULL && before == after;
+}
+
+static inline bool TmcCore_later(uint32_t previous, uint32_t current, uint64_t parked)
+{
+  return parked == 0ULL && previous < current;
+}
+
+static inline bool
+TmcCore_forward(bool same, uint32_t written, uint32_t requested, bool stored, bool loaded)
+{
+  return same && written == requested && stored == loaded;
+}
+
+static inline bool TmcCore_separate(uint64_t a, uint64_t n, uint64_t b, uint64_t m)
+{
+  return a < b ? n <= b - a : b < a ? m <= a - b : n == 0ULL || m == 0ULL;
+}
+
+
+#define TmcCore_H_DEFINED
+#endif /* TmcCore_H */

@@ -241,3 +241,24 @@ with tempfile.TemporaryDirectory() as tmp:
                 times.append((elapsed, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
         print(f"counter induction={induction} wall,cpu ms",
               *(round(1000*statistics.median(xs),2) for xs in zip(*times)),p.stderr.splitlines()[-1])
+
+# 反復数は各ループで独立に0〜3。最大値に到達する入力だけが後半の反例になる。
+with tempfile.TemporaryDirectory() as tmp:
+    src = Path(tmp)/"sequence.c"
+    prefix = 'void check(unsigned n){unsigned sum=0;'+''.join(
+        f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10))
+    for limit,expected in [(30,0),(29,10)]:
+        src.write_text(prefix+f'__CPROVER_assert(sum<={limit},"many");}}')
+        samples = []
+        for _ in range(3):
+            with tempfile.TemporaryDirectory() as cwd:
+                start = time.perf_counter()
+                result = subprocess.run([tmc,"--engine","independent","--stats","--timeout-ms","30000",src,"check"],
+                                        cwd=cwd,text=True,capture_output=True,timeout=35)
+                samples.append(time.perf_counter()-start)
+                assert result.returncode==expected,result
+                if expected:
+                    assert "n.0 = #x000fffff" in result.stdout,result
+                if len(sys.argv)==1:
+                    assert "exits=30 " in result.stderr and "paths=1 " in result.stderr,result
+        print(f"sequence limit={limit} wall={statistics.median(samples):.5f}s",result.stderr.splitlines()[-1])

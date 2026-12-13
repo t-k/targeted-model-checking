@@ -70,7 +70,16 @@ test: all kernel build/simd test-ir build/group build/trip build/array build/gri
 	python3 tests/check.py
 
 LEAN ?= $(HOME)/.elan/bin/lean +leanprover/lean4:v4.36.0
-proof: all | build
+.PHONY: core-generate core-check
+core-generate: | build
+	sh proof/extract.sh generate
+
+core-check: all | build
+	sh proof/extract.sh check
+	cbmc -Isrc tests/core.c --function main
+	build/tmc --engine independent -Isrc tests/core.c main
+
+proof: all core-check | build
 	$(LEAN) proof/Simd.lean
 	$(LEAN) proof/Induction.lean
 	$(LEAN) proof/IrLoop.lean
@@ -108,6 +117,7 @@ TMFSTAR ?= tmfstar
 mutation: | build
 	tmtc analyze --build-cmd 'mkdir -p build && "$$CC" -O1 tests/kernel.c src/reuse.c -o build/kernel-mut' --test-cmd 'build/kernel-mut' --format text -j 3 src/reuse.c
 	$(TMFSTAR) analyze --proof-only -j 2 --format text proof/Reuse.fst
+	$(TMFSTAR) analyze --proof-only -j 2 --format text proof/TmcCore.fst
 
 sanitize: | build
 	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all tests/kernel.c src/reuse.c -o build/kernel-san
@@ -127,6 +137,8 @@ sanitize-simd: | build
 LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
+
+build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
 
 build/ir.o: src/ir.cpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
