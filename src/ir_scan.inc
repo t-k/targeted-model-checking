@@ -22,27 +22,6 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
     }
     auto target = search ? resize(a[1], 8).simplify() : bv(0, 8);
     auto result = length ? n : bv(0, search ? 128 : 32);
-    // 任意の位置に停止条件またはポインタ表現があり得るかを一度で調べる。
-    // 全長が有効と確定しない場合は、途中停止も許す逐次検査に戻す。
-    uint64_t count;
-    if (bounded && n.is_numeral_u64(count) && count >= 64 && count <= UINT32_MAX &&
-        s.mem.valid(a[0], count, 1, false).simplify().is_true() &&
-        (!pair || s.mem.valid(a[1], count, 1, false).simplify().is_true())) {
-        auto i = expr(ctx, Z3_mk_fresh_const(ctx, "position", ctx.bv_sort(32)));
-        auto p = a[0] + resize(i, 128);
-        auto q = pair ? a[1] + resize(i, 128) : p;
-        auto x = s.mem.read(p, 1), y = pair ? s.mem.read(q, 1) : target;
-        auto stop = (pair ? x != y : x == y) || (ctx.bool_val(text) && x == 0);
-        auto tagged = s.mem.tag(p) != 0;
-        if (pair)
-            tagged = tagged || s.mem.tag(q) != 0;
-        auto witness = s.guard && z3::ult(i, bv(count, 32)) && (tagged || stop);
-        z3::expr_vector assumptions(ctx);
-        assumptions.push_back(witness);
-        ++queries;
-        if (solver.check(assumptions) == z3::unsat)
-            return result;
-    }
     auto live = ctx.bool_val(true);
     std::vector<std::pair<expr,expr>> choices;
     // Cの比較結果は符号だけが決まる。正負それぞれの全値を残す。
@@ -50,15 +29,125 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
     auto low = raw | bv(0x80000000, 32);
     auto magnitude = raw & bv(0x7fffffff, 32);
     auto high = z3::ite(magnitude == 0, bv(1, 32), magnitude);
+    auto stopped = [&](const expr &x, const expr &y) {
+        uint64_t l, r;
+        if (x.is_numeral_u64(l) && y.is_numeral_u64(r))
+            return ctx.bool_val(TmcCore_stopByte(pair, text, l, r));
+        return ((pair ? x != y : x == y) || (ctx.bool_val(text) && x == 0)).simplify();
+    };
+    auto answer = [&](const expr &i, const expr &p, const expr &x, const expr &y) {
+        if (length)
+            return i;
+        if (pair)
+            return z3::ite(x == y, bv(0, 32), z3::ite(z3::ult(x, y), low, high));
+        return text ? z3::ite(x == y, p, bv(0, 128)) : p;
+    };
+    // 書込み位置は候補の生成だけに使い、最小性は現在のメモリを使って検査する。
+    auto summarize = [&]() -> std::optional<expr> {
+        auto span = bv(UINT64_MAX);
+        for (unsigned j = 0; j < (pair ? 2u : 1u); ++j) {
+            auto left = resize(a[j].extract(127, 96), 64) - resize(a[j].extract(31, 0), 64);
+            span = z3::ite(z3::ult(left, span), left, span).simplify();
+        }
+        uint64_t size;
+        if ((span.is_numeral_u64(size) && size < 64) || (n.is_numeral_u64(size) && size < 64))
+            return {};
+        auto valid = s.mem.valid(a[0], span, 1, false);
+        if (pair)
+            valid = valid && s.mem.valid(a[1], span, 1, false);
+        if (!valid.simplify().is_true())
+            return {};
+
+        span = z3::ite(z3::ult(n, span), n, span).simplify();
+        auto at = [&](unsigned j, const expr &index) {
+            auto pos = a[j].extract(31, 0) + resize(index, 32);
+            return z3::concat(a[j].extract(127, 32), pos).simplify();
+        };
+        auto first = span;
+        auto value = result;
+        auto consider = [&](const expr &index) {
+            auto earlier = z3::ult(index, first).simplify();
+            if (earlier.is_false())
+                return;
+            auto p = at(0, index);
+            auto x = s.mem.read(p, 1), y = pair ? s.mem.read(at(1, index), 1) : target;
+            auto take = (earlier && stopped(x, y)).simplify();
+            if (!take.is_false()) {
+                first = z3::ite(take, index, first).simplify();
+                value = z3::ite(take, answer(index, p, x, y), value).simplify();
+            }
+        };
+        auto i = expr(ctx, Z3_mk_fresh_const(ctx, "position", ctx.bv_sort(32)));
+        auto p = at(0, i), q = pair ? at(1, i) : p;
+        auto stop = stopped(s.mem.read(p, 1), pair ? s.mem.read(q, 1) : target);
+        auto tagged = s.mem.tag(p) != 0;
+        if (pair)
+            tagged = tagged || s.mem.tag(q) != 0;
+        auto pos = resize(i, 64);
+        for (unsigned attempt = 0; attempt < 5; ++attempt) {
+            // 停止位置そのもののタグも調べる。終端の一つ先は読み出さない。
+            auto witness = z3::ult(pos, span) &&
+                ((z3::ult(pos, first) && stop) || (z3::ule(pos, first) && tagged));
+            z3::expr_vector assumptions(ctx);
+            assumptions.push_back(s.guard && witness);
+            ++queries;
+            auto status = solver.check(assumptions);
+            if (status == z3::unsat) {
+                check(first != span || span == n, "byte scan bounds");
+                ++scanSummaries;
+                return value;
+            }
+            if (status == z3::unknown)
+                return {};
+            auto index = solver.get_model().eval(pos, true);
+            // 区間内のどこかに証人があることは、上端について単調になる。
+            // 直近の書込みだけで決まらなければ、証人を含む最短の接頭辞を探す。
+            if (attempt && concrete(index) >= 64) {
+                uint32_t lo = 0, hi = concrete(index);
+                while (lo < hi) {
+                    auto mid = TmcCore_midpoint(lo, hi);
+                    assumptions.push_back(z3::ule(i, bv(mid, 32)));
+                    ++queries;
+                    auto half = solver.check(assumptions);
+                    assumptions.pop_back();
+                    if (half == z3::unknown)
+                        return {};
+                    if (half == z3::sat)
+                        hi = mid;
+                    else
+                        lo = mid + 1;
+                }
+                index = bv(lo);
+            }
+            auto previous = first;
+            if (!attempt) {
+                consider(bv(0));
+                for (unsigned j = 0; j < (pair ? 2u : 1u); ++j) {
+                    uint64_t id;
+                    if (!a[j].extract(63, 32).simplify().is_numeral_u64(id) ||
+                        !id || id > s.mem.regions().size())
+                        continue;
+                    auto data = s.mem.regions()[id - 1].bytes;
+                    for (unsigned k = 0; k < 8 && data.is_app() && data.decl().decl_kind() == Z3_OP_STORE; ++k) {
+                        consider(resize(data.arg(1) - a[j].extract(31, 0), 64).simplify());
+                        data = data.arg(0);
+                    }
+                }
+            }
+            // memsetやコピーで生じた停止位置も反証のモデルから補う。
+            consider(index);
+            if (z3::eq(previous, first))
+                return {};
+        }
+        return {};
+    };
+    if (auto summary = summarize())
+        return *summary;
     for (unsigned i = 0; ; ++i) {
         auto within = z3::ult(bv(i), n).simplify();
         if (within.is_false() || live.is_false())
             break;
         auto active = within.is_true() ? live : live && within;
-        if (i == 4096) {
-            limit(!active, "byte scan budget");
-            break;
-        }
         // 記号的な長さや終端を持つ場合だけ、倍々の位置で残りの到達性を確かめる。
         if (i >= 16 && (i & (i - 1)) == 0 && !active.is_true() && !possible(s.guard && active))
             break;
@@ -73,6 +162,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             if (valid.is_false())
                 break;
         }
+        consumeStep();
         ++scanBytes;
         auto read = [&](const expr &ptr) {
             return s.mem.load(ptr, 1, false, [&](auto pred, auto why) {
@@ -81,18 +171,10 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             }, &forwarded);
         };
         auto x = read(p), y = pair ? read(q) : target;
-        uint64_t l, r;
-        auto stop = x.is_numeral_u64(l) && y.is_numeral_u64(r)
-            ? ctx.bool_val(TmcCore_stopByte(pair, text, l, r))
-            : ((pair ? x != y : x == y) || (ctx.bool_val(text) && x == 0)).simplify();
+        auto stop = stopped(x, y);
         if (stop.is_false())
             continue;
-        auto value = length ? bv(i) : p;
-        if (search && text)
-            value = z3::ite(x == y, p, bv(0, 128));
-        if (pair)
-            value = z3::ite(x == y, bv(0, 32), z3::ite(z3::ult(x, y), low, high));
-        choices.emplace_back(within && stop, value);
+        choices.emplace_back(within && stop, answer(bv(i), p, x, y));
         if (stop.is_true())
             break;
         live = live && !stop;

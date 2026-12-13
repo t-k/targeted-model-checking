@@ -58,7 +58,7 @@ check('char a[8192]; size_t n=nondet_size(); __CPROVER_assume(n<=8192); A(!memcm
 check('char a[]={nondet_byte()}; __CPROVER_assume(a[0]==0); A(!strlen(a));')
 check('char a[]={nondet_byte(),3,0}; A(strchr(a,3)==(a[0]?a+1:0));',10)
 stats = check('char a[4096]; memset(a,1,sizeof a); size_t n=nondet_size(); __CPROVER_assume(n<4); A(strnlen(a,n)==n);')
-assert " scanBytes=16 " in stats, stats
+assert " scanSummaries=1 scanBytes=0 " in stats, stats
 check('char a[18]; memset(a,1,18); a[16]=0; size_t n=nondet_size(); __CPROVER_assume(n<=18); A(strnlen(a,n)==(n<16?n:16));')
 check('char a[18]; memset(a,1,18); a[17]=0; size_t n=nondet_size(); __CPROVER_assume(n<=18); A(strnlen(a,n)==n);',10)
 stats = check('char a[8192],b[8192]; memset(a,1,sizeof a); memset(b,1,sizeof b); A(strnlen(a,8192)==8192); A(!memchr(a,0,8192)); A(!memcmp(a,b,8192));')
@@ -101,3 +101,6 @@ check('char a[8192]; memset(a,1,sizeof a); a[5000]=0; A(strchr(a,0)==a+5000); A(
 check('char a[8192]; memset(a,1,sizeof a); memset(a+5000,0,1); a[7000]=0; A(strlen(a)==5000);')
 check('char a[8192],b[8192]; memset(a,1,sizeof a); memset(b,1,sizeof b); b[6000]=2; a[7000]=2; A(memcmp(a,b,8192)>0);',10)
 check('void *a[1024]; memset(a,1,sizeof a); a[600]=a; a[700]=0; A(!memchr(a,255,sizeof a));',124)
+stats = check('char a[1048576]; memset(a,1,sizeof a); memset(a+124519,0,800000); A(strlen(a)==124519);')
+assert " scanSummaries=1 scanBytes=0 " in stats, stats
+check('char a[1048576]; memset(a,1,sizeof a); memset(a+124519,0,800000); A(strlen(a)==124520);',10)

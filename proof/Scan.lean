@@ -18,4 +18,25 @@ theorem skip (stop tagged : Nat → Bool) (n i : Nat)
     rw [first, ite_eq_right noStop, ih (i + 1) tail]
     omega
 
+-- 候補の作り方には依存しない。手前に停止がなく、候補で停止するか区間の終端ならよい。
+theorem certified (stop : Nat → Bool) (n i k : Nat)
+    (inside : i ≤ k ∧ k ≤ i + n)
+    (hit : k = i + n ∨ stop k)
+    (prior : ∀ j, i ≤ j → j < k → ¬ stop j) :
+    first stop i n = k := by
+  induction n generalizing i with
+  | zero => simp [first]; omega
+  | succ n ih =>
+    by_cases here : i = k
+    · have h : stop i := by
+        rcases hit with last | matched
+        · omega
+        · exact here.symm ▸ matched
+      simp [first, h, ← here]
+    · have cont := prior i (by omega) (by omega)
+      rw [first, ite_eq_right cont]
+      apply ih (i + 1) (by omega)
+      · exact hit.imp_left (by omega)
+      · exact fun j lo hi => prior j (by omega) hi
+
 end Tmc.Scan

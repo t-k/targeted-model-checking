@@ -89,7 +89,7 @@ class Machine {
     bool pointerHandles = false, combineReturns = true;
     Seen seen;
     unsigned alternatives = 0, revisits = 0;
-    uint64_t scanBytes = 0;
+    uint64_t scanBytes = 0, scanSummaries = 0;
     unsigned forwarded = 0, fixedCount = 0, roundTrips = 0;
     struct ExactConversion {
         expr encoded, original;
@@ -781,6 +781,7 @@ class Machine {
         check(ctx.bool_val(safe),"data race");
     }
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
+    void consumeStep() { need(++steps <= 250000, "instruction budget"); }
     expr scan(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
     bool execute(bool inArm = false);
@@ -847,7 +848,7 @@ class Machine {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                       << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
-                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
+                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
     }
 };
 
@@ -1013,7 +1014,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
 }
 
 bool Machine::execute(bool inArm) {
-    need(++steps <= 250000, "instruction budget");
+    consumeStep();
     current = frame().pc;
     need(current, "missing terminator");
     frame().pc = current->getNextNode();

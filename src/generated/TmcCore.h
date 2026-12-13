@@ -95,6 +95,11 @@ static inline bool TmcCore_stopByte(bool pair, bool nul, uint32_t x, uint32_t y)
   return pair ? terminator || !(x == y) : terminator || x == y;
 }
 
+static inline uint32_t TmcCore_midpoint(uint32_t lo, uint32_t hi)
+{
+  return lo + (hi - lo) / 2U;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

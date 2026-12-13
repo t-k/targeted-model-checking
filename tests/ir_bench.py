@@ -264,7 +264,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(f"sequence limit={limit} wall={statistics.median(samples):.5f}s",result.stderr.splitlines()[-1])
 
 # 同一の4096バイト領域で、全長と短い記号長の初回検査を比較する。
-for label, count, visited in [("full", "4096", 0), ("short", "n", 16)]:
+for label, count, visited in [("full", "4096", 0), ("short", "n", 0)]:
     with tempfile.TemporaryDirectory() as work:
         src = Path(work)/"scan.c"
         assumption = "__CPROVER_assume(n<4);" if count == "n" else ""

@@ -8,6 +8,11 @@ int main(void) {
     uint64_t a,b,w,p,q;
     uint32_t n,m;
     bool same,store,load;
+    if (n<m) {
+        uint32_t mid=TmcCore_midpoint(n,m);
+        assert(n<=mid && mid<m);
+        assert(mid==((uint64_t)n+m)/2);
+    }
     bool pair,nul;
     assert(TmcCore_stopByte(pair,nul,n,m)==((pair ? n!=m : n==m) || (nul && n==0)));
     bool upper;

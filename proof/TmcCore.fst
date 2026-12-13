@@ -99,3 +99,9 @@ let stopByte (pair nul:bool) (x y:W.t)
   : Tot (r:bool{r <==> (if pair then W.v x <> W.v y else W.v x = W.v y) \/ (nul /\ W.v x = 0)}) =
   let terminator = nul && W.eq x 0ul in
   if pair then terminator || not (W.eq x y) else terminator || W.eq x y
+
+// 証人を含む閉区間を左右どちらへ狭めても長さが減る。
+let midpoint (lo:W.t) (hi:W.t{W.v lo < W.v hi})
+  : Tot (r:W.t{W.v lo <= W.v r /\ W.v r < W.v hi /\
+               W.v r = W.v lo + (W.v hi - W.v lo) / 2}) =
+  W.add lo (W.div (W.sub hi lo) 2ul)
