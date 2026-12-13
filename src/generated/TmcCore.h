@@ -140,6 +140,12 @@ static inline uint32_t TmcCore_palPublish(bool reused, bool verified, bool equiv
     return 0U;
 }
 
+static inline bool
+TmcCore_armCall(bool declared, bool bundles, bool assertion, bool assumption, uint64_t arity)
+{
+  return declared && !bundles && (assertion && arity == 2ULL || assumption && arity == 1ULL);
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

@@ -628,13 +628,28 @@ class Machine {
         auto *br = dyn_cast<BranchInst>(block->getTerminator());
         return br && br->isConditional() && continuation(block);
     }
+    static bool contractCall(const Instruction &i) {
+        auto *call = dyn_cast<CallInst>(&i);
+        auto *callee = call ? call->getCalledFunction() : nullptr;
+        if (!callee)
+            return false;
+        auto name = callee->getName();
+        name.consume_front("\01_");
+        return TmcCore_armCall(callee->isDeclaration(),call->hasOperandBundles(),
+                               name=="__CPROVER_assert",name=="__CPROVER_assume",call->arg_size());
+    }
+    static bool checkedArm(const BasicBlock *block) {
+        return guarded(block) || llvm::any_of(*block,contractCall);
+    }
     // 最初の腕に沿って合流候補を並べ、他の腕が最初に交わる位置の最大値を取る。
     const BasicBlock *commonEnd(const BasicBlock *from,const Edges &edges) {
         auto &info = *loops.at(frame().function);
         auto *loop = info.getLoopFor(from);
         auto action = [&](const BasicBlock *block,bool end,const BasicBlock *next) {
             bool hazard = !end && llvm::any_of(*block, [](const Instruction &i) {
-                return isa<CallBase,AllocaInst,FenceInst>(i) || i.isAtomic() || i.isVolatile();
+                if (isa<CallBase>(i))
+                    return !contractCall(i);
+                return isa<AllocaInst,FenceInst>(i) || i.isAtomic() || i.isVolatile();
             });
             return TmcCore_arm(info.getLoopFor(block)==loop,info.isLoopHeader(block),
                                block==from,end,next!=nullptr,hazard);
@@ -678,20 +693,29 @@ class Machine {
         if (frame().caller && isa<ReturnInst>(end->getTerminator()) &&
             llvm::all_of(*end, [](const Instruction &i) { return isa<PHINode,LoadInst,ReturnInst>(i); }))
             return false;
-        // 値が一致する腕は一つ。検査時には元の経路条件を加え、合流後にだけ外す。
+        // 仮定を含む腕では、合流点まで到達した入力の和集合に後続の検査を限定する。
         auto before = s;
         std::optional<State> merged;
+        bool filtered = false;
         for (auto &[when,start] : edges) {
-            if (merged)
+            if (merged || filtered)
                 s = before;
-            s.guard = (before.guard && when).simplify();
+            auto incoming = (before.guard && when).simplify();
+            s.guard = incoming;
             enter(start,from);
-            while (frame().pc->getParent()!=end)
-                need(execute(true),"unexpected return during arm");
+            try {
+                while (frame().pc->getParent()!=end)
+                    need(execute(true),"unexpected return during arm");
+            } catch (const Infeasible &) {
+                filtered = true;
+                continue;
+            }
+            filtered |= !z3::eq(incoming,s.guard);
             if (!merged) {
                 merged.emplace(std::move(s));
                 continue;
             }
+            merged->guard = merged->guard || s.guard;
             merged->mem.merge(when,s.mem);
             for (auto &phi : end->phis()) {
                 auto &prior = merged->frames.back().values.at(&phi);
@@ -699,8 +723,12 @@ class Machine {
             }
             ++joins;
         }
+        if (!merged)
+            throw Infeasible{};
         s = std::move(*merged);
-        s.guard = before.guard;
+        s.guard = filtered ? s.guard.simplify() : before.guard;
+        // 浮動小数点の等号から得た置換は、その腕の中だけで有効。
+        s.fixed = std::move(before.fixed);
         return true;
     }
     // 分岐と間接呼び出しで共通の探索順・経路上限を使う。
@@ -1366,7 +1394,7 @@ bool Machine::execute(bool inArm) {
             else if (!join(*inst, cond)) {
                 auto *yes = inst->getSuccessor(0), *no = inst->getSuccessor(1);
                 Edges edges{{cond,yes},{!cond,no}};
-                if ((!guarded(yes) && !guarded(no)) || !joinArms(inst->getParent(),edges))
+                if ((!checkedArm(yes) && !checkedArm(no)) || !joinArms(inst->getParent(),edges))
                     choose(edges);
             }
         }

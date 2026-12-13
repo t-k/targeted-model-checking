@@ -142,3 +142,10 @@ let palPublish (reused verified equivalent:bool)
     (W.v r <> 0 <==> equivalent /\ (reused <> verified)) /\
     (W.v r = 2 <==> equivalent /\ verified /\ ~reused)}) =
   if equivalent then receipt verified reused true true else 0ul
+
+// 外部宣言の検査と仮定だけを合流区間内で実行する。
+let armCall (declared bundles assertion assumption:bool) (arity:U.t)
+  : Tot (r:bool{r <==> declared /\ ~bundles /\
+      ((assertion /\ U.v arity = 2) \/ (assumption /\ U.v arity = 1))}) =
+  declared && not bundles &&
+  ((assertion && U.eq arity 2UL) || (assumption && U.eq arity 1UL))
