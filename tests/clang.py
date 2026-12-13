@@ -46,7 +46,15 @@ with tempfile.TemporaryDirectory() as temp:
         for src,bc in zip(files,paths):
             cmd.extend([src,bc])
         cmd.extend(["ok",work/"ok.out","check",work/"check.out"])
-        run(cmd,cwd=work,check=True,capture_output=True)
+        serial = run(cmd,cwd=work,check=True,capture_output=True,env=dict(os.environ,TMC_CLANG="serial"))
+        baseline = [(work/(name+".out")).read_bytes() for name in ("ok","check")]
+        for bc,data in zip(paths,expected):
+            assert bc.read_bytes()==data,(row,bc)
+            bc.unlink()
+        result = run(cmd,cwd=work,check=True,capture_output=True,env=dict(os.environ,TMC_CLANG="batch"))
+        assert b"clang workers=1" in serial.stderr,serial
+        assert f"clang workers={min(count,4)}".encode() in result.stderr,result
+        assert baseline==[(work/(name+".out")).read_bytes() for name in ("ok","check")]
         for bc,data in zip(paths,expected):
             assert bc.read_bytes()==data,(row,bc)
         for name in ["ok","check"]:
@@ -132,3 +140,31 @@ Path(sys.argv[-1]).write_bytes(Path('response').read_bytes())
               env=dict(os.environ,TMC_CLANG="batch"),capture_output=True)
         assert p.returncode==expected and not list((work/".tmc").iterdir()),p
 print("Conflicting duplicate and truncated replies rejected")
+
+with tempfile.TemporaryDirectory() as temp:
+    work=Path(temp)
+    src=work/"main.c"
+    src.write_text("void check(void){}")
+    others=[work/f"part {i}.c" for i in range(9)]
+    args=[bin_dir/"tmc","--engine","llvm","--stats"]
+    for i,path in enumerate(others):
+        args.extend(["--unit",path])
+        path.write_text(f"unsigned f{i}(void){{return {i};}}")
+    args.extend([src,"check"])
+    for bad in (0,4,8):
+        original=others[bad].read_text()
+        others[bad].write_text("invalid C")
+        p=run(args,cwd=work,capture_output=True,timeout=15)
+        assert p.returncode==2 and not list((work/".tmc").iterdir()),p
+        others[bad].write_text(original)
+    if sdk:
+        p=run(args,cwd=work,capture_output=True,timeout=15,
+              env=dict(os.environ,DEVELOPER_DIR=str(work/"missing"),TMC_CLANG="batch"))
+        assert p.returncode==2 and not list((work/".tmc").iterdir()),p
+    p=run(args,cwd=work,capture_output=True,timeout=15,env=dict(os.environ,TMC_CLANG="batch"))
+    assert p.returncode==0 and b"clang workers=4" in p.stderr,p
+    if sdk:
+        assert b"parallel sdk" in p.stderr,p
+    q=run(args,cwd=work,capture_output=True,timeout=15,env=dict(os.environ,TMC_CLANG="serial"))
+    assert q.stdout==b"HIT check\n" and b"clang workers=1" in q.stderr,q
+print("Parallel compilation, SDK failures and ordered cache reuse passed")

@@ -3,6 +3,15 @@
 
 int main() {
     using ir::batchCode;
+    for (unsigned i=1; i<32; ++i) {
+        assert(ir::workers(i,true)==1);
+        assert(ir::workers(i,false)==(i>4?4:i));
+    }
+    assert(ir::sdkPath("/SDK path/Mac.sdk\r\n")=="/SDK path/Mac.sdk");
+    assert(ir::sdkPath("/SDK\n")=="/SDK");
+    for (auto value : {"", "\n","relative","/one\n/two","/one\r/two"})
+        assert(ir::sdkPath(value).empty());
+    assert(ir::sdkPath(std::string("/one\0/two",9)).empty());
     assert(batchCode("0\nPASS x\n","x")==0);
     assert(batchCode("0\nHIT x\n","x")==0);
     assert(batchCode("10\nFAIL x\nTrace for x\nreason\n","x")==10);
