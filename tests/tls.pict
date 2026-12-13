@@ -1,0 +1,4 @@
+Decl: c11,gnu,block
+Value: zero,scalar,array,pointer
+Exit: normal,explicit
+Access: direct,helper

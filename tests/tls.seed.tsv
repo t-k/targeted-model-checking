@@ -1,0 +1,5 @@
+Decl	Value	Exit	Access
+c11	zero	normal	direct
+c11	scalar	explicit	helper
+gnu	array	normal	direct
+block	pointer	explicit	helper

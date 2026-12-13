@@ -251,7 +251,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch scan firstbyte threadscan publication timedwait; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch scan firstbyte threadscan publication timedwait tls; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -271,6 +271,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	python3 tests/impact.py
 	python3 tests/float.py
 	python3 tests/timedwait.py
+	python3 tests/tls.py
 	python3 tests/publication.py
 	python3 tests/threadscan.py
 	python3 tests/threads.py
@@ -294,7 +295,9 @@ sanitize-ir: build/tmc
 	pict tests/forward.pict /e:tests/forward.seed.tsv >build/forward.tsv
 	pict-check tests/forward.pict tests/forward.seed.tsv build/forward.tsv
 	pict tests/timedwait.pict /e:tests/timedwait.seed.tsv >build/timedwait.tsv
+	pict tests/tls.pict /e:tests/tls.seed.tsv >build/tls.tsv
 	pict-check tests/timedwait.pict tests/timedwait.seed.tsv build/timedwait.tsv
+	pict-check tests/tls.pict tests/tls.seed.tsv build/tls.tsv
 	pict tests/publication.pict /e:tests/publication.seed.tsv >build/publication.tsv
 	pict-check tests/publication.pict tests/publication.seed.tsv build/publication.tsv
 	pict tests/threadscan.pict /e:tests/threadscan.seed.tsv >build/threadscan.tsv
@@ -346,6 +349,7 @@ sanitize-ir: build/tmc
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/impact.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/float.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/timedwait.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/tls.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/publication.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/threadscan.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/threads.py
