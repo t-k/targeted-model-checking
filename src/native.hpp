@@ -1,4 +1,5 @@
 #pragma once
+#include "quotient.hpp"
 #include "common.hpp"
 #include "generated/TmcCore.h"
 #include "ir_witness.hpp"
@@ -291,13 +292,13 @@ class Executor : public Cursor {
             return op == "==" ? cmp(x == y, eq, ne) : cmp(x != y, ne, eq);
         }
         if (op == "<")
-            return cmp(z3::ult(x, y), l.hi < r.lo, l.lo >= r.hi);
+            return cmp(ir::ordered(x,y,true), l.hi < r.lo, l.lo >= r.hi);
         if (op == ">")
-            return cmp(z3::ugt(x, y), l.lo > r.hi, l.hi <= r.lo);
+            return cmp(ir::ordered(y,x,true), l.lo > r.hi, l.hi <= r.lo);
         if (op == "<=")
-            return cmp(z3::ule(x, y), l.hi <= r.lo, l.lo > r.hi);
+            return cmp(ir::ordered(x,y,false), l.hi <= r.lo, l.lo > r.hi);
         if (op == ">=")
-            return cmp(z3::uge(x, y), l.lo >= r.hi, l.hi < r.lo);
+            return cmp(ir::ordered(y,x,false), l.lo >= r.hi, l.hi < r.lo);
         require(a.uns || b.uns);
         auto bounds = arithmetic(op, l, r);
         if (op == "+")

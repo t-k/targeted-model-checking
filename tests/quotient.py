@@ -67,6 +67,7 @@ for row in rows:
         run(source(op,side,kind,True),engine,10)
 for engine in ("native","llvm"):
     run('void check(unsigned x,unsigned y){__CPROVER_assert(y==0u||x/y<=x,"guard");}',engine,0)
+    run('void check(unsigned x,unsigned d){__CPROVER_assume(d>1u);__CPROVER_assert((x<=0u/d)==(x*d<=0u),"variable wrap");}',engine,10)
     run('void check(unsigned x){__CPROVER_assert((x<=0u/2u)==(x*2u<=0u),"wrap");}',engine,10)
 run('void check(int x,int y){__CPROVER_assume(y>0);__CPROVER_assert(x/y<=x,"signed");}',"llvm",10)
 print("Quotient order checks passed",len(rows))

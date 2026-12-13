@@ -95,8 +95,7 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_prefix
 	cbmc -Isrc tests/core.c --function check_tail --z3
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
-	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_prefix check_tail
-	python3 proof/product.py
+	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail
 
 .PHONY: pal-cache
 build/tmc-prepare-pal: tools/prepare_pal.py | build

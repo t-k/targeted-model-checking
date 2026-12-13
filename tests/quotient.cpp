@@ -29,6 +29,11 @@ int main() {
                             assert(same.substitute(from,to).simplify().is_true());
                         }
             }
+        assert(!ir::unsignedQuotient(z3::expr(ctx,Z3_mk_bound(ctx,0,x.get_sort()))));
+        auto variable=z3::udiv(ctx.bv_val(1,w),d);
+        assert(ir::ordered(x,variable,true).to_string().find("bvudiv")==std::string::npos);
+        if (w==32)
+            assert(ir::unsignedQuotient(q.simplify()));
         // 既に定数除算や商どうしの比較なら同じ式を残す。
         auto c=z3::udiv(n,ctx.bv_val(1,w));
         assert(z3::eq(ir::ordered(x,c,true),z3::ult(x,c)));

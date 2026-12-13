@@ -166,3 +166,12 @@ let productFits (a b limit:U.t)
   else (
     FStar.Math.Lemmas.lemma_div_mod (U.v limit) (U.v b);
     U.lte a (U.div limit b))
+
+// 商を右辺に置いた下限検査へ変換する。左辺にあった場合は結果を反転する。
+let quotientStep (left strict:bool)
+  : Tot (step:bool{forall (x q:nat).
+      (if left then (if strict then q < x else q <= x)
+       else (if strict then x < q else x <= q)) <==>
+      (let lower = if step then x + 1 else x in
+       if left then lower > q else lower <= q)}) =
+  not (left = strict)

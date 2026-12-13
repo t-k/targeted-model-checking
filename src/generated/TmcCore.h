@@ -166,6 +166,11 @@ static inline bool TmcCore_productFits(uint64_t a, uint64_t b, uint64_t limit)
   return b == 0ULL || a <= limit / b;
 }
 
+static inline bool TmcCore_quotientStep(bool left, bool strict)
+{
+  return !(left == strict);
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */
