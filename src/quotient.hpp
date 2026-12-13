@@ -63,12 +63,13 @@ inline z3::expr reduceQuotient(z3::expr goal, unsigned budget=512) {
     }
     if (!product || !comparison)
         return goal;
-    auto kind=comparison->decl().decl_kind();
-    auto a=comparison->arg(0), b=comparison->arg(1);
+    auto &cmp=comparison.value();
+    auto kind=cmp.decl().decl_kind();
+    auto a=cmp.arg(0), b=cmp.arg(1);
     if (kind==Z3_OP_UGEQ || kind==Z3_OP_UGT)
         std::swap(a,b);
     z3::expr_vector from(goal.ctx()), to(goal.ctx());
-    from.push_back(*comparison);
+    from.push_back(cmp);
     to.push_back(ordered(a,b,kind==Z3_OP_ULT || kind==Z3_OP_UGT));
     return goal.substitute(from,to);
 }
