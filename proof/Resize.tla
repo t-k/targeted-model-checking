@@ -14,9 +14,9 @@ Success(n) ==
 Release == /\ live' = live \ {current} /\ size' = 0 /\ kept' = {}
            /\ UNCHANGED <<current,bytes>>
 Next == \/ /\ current \in live
-           /\ \E n \in 0..3 :
+           /\ \E n \in 0..3, freeOnFailure \in BOOLEAN :
                 \/ Success(n)
-                \/ /\ n = 0 /\ Release
+                \/ /\ (n = 0 \/ freeOnFailure) /\ Release
         \/ UNCHANGED <<size,current,live,bytes,kept>>
 Safe == /\ live \subseteq {current}
         /\ (live = {} => size = 0)

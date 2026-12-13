@@ -192,12 +192,12 @@ class Memory {
     // 新しい領域番号を割り当て、成功した場合だけ先頭部分を観測可能にする。
     // 配列の式は不変なので、失敗時の旧領域への書き込みとは独立している。
     z3::expr reallocate(const z3::expr &p, const z3::expr &size, const z3::expr &success,
-                        const z3::expr &releaseZero) {
+                        const z3::expr &releaseOnFailure) {
         auto &c = p.ctx();
         auto next = allocate(size, Storage::Heap, 16);
         auto &dest = objects.back();
         dest.live = success;
-        auto retire = (success || (size == 0 && releaseZero)).simplify();
+        auto retire = (success || releaseOnFailure).simplify();
         each(p, [&](unsigned i, const z3::expr &match) {
             auto &old = objects[i];
             if (&old == &dest || old.storage != Storage::Heap || old.live.is_false())

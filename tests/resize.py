@@ -67,3 +67,21 @@ check(base+'unsigned *q=malloc(16);__CPROVER_assume(q!=0);q[3]=5;'
       'unsigned *r=realloc(n?p:q,24);if(r){__CPROVER_assert(r[3]==(n?n:5),"selected");'
       '__CPROVER_assert((n?q:p)[3]==(n?5:n),"other");free(n?q:p);free(r);}',reference=False)
 print("Resize lifetime, zero length, symbolic aliases and regrowth passed")
+
+# 失敗時に解放する系統と、積の桁あふれで元の領域を残す系統を区別する。
+def variant(body, code=0, reason=None):
+    check('extern void *reallocarray(void *,size_t,size_t);'
+          'extern void *reallocf(void *,size_t);'+base+body, code, False, reason)
+
+
+variant('unsigned *q=reallocf(p,24);if(q){__CPROVER_assert(q[3]==n,"copy");free(q);}')
+variant('unsigned *q=reallocf(p,24);if(!q)free(p);',10,"invalid free")
+variant('unsigned *q=reallocarray(p,6,4);if(q){q[5]=1;__CPROVER_assert(q[3]==n,"copy");free(q);}'
+        'else{__CPROVER_assert(p[3]==n,"old");free(p);}')
+variant('unsigned *q=reallocarray(p,(size_t)1<<63,2);'
+        '__CPROVER_assert(q==0 && p[3]==n,"overflow");free(p);')
+variant('size_t count=n?4:((size_t)1<<63);unsigned *q=reallocarray(p,count,4);'
+        'if(!n)__CPROVER_assert(!q && p[3]==0,"overflow");'
+        'if(q){__CPROVER_assert(n && q[3]==n,"copied");free(q);}else free(p);')
+variant('unsigned *q=reallocarray(p,2,4);if(q)q[2]=n;',10)
+print("Resize variants passed")

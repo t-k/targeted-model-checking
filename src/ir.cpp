@@ -798,21 +798,35 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         auto ok = fresh("allocation", 1) != 0;
         s.mem.object(p).live = ok;
         ret(z3::ite(ok, p, bv(0, 128)));
-    } else if (name == "realloc") {
-        need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) == 64 &&
-             call.getType()->isPointerTy(), "realloc signature");
+    } else if (name == "realloc" || name == "reallocf" || name == "reallocarray") {
+        bool array = name == "reallocarray";
+        need(a.size() == (array ? 3 : 2) && width(a[0]) == 128 && width(a[1]) == 64 &&
+             (!array || width(a[2]) == 64) && call.getType()->isPointerTy(), "realloc signature");
         auto size = a[1].simplify();
-        check(s.mem.freeable(a[0]), "invalid realloc");
-        limit(z3::ule(size, bv(UINT32_MAX)), "allocation exceeds object model");
+        auto overflowed = ctx.bool_val(false);
+        if (array) {
+            // 積がsize_tに収まらないときはサイズ0の再割り当てと区別して必ず失敗する。
+            auto product = resize(size,128) * resize(a[2],128);
+            overflowed = z3::ugt(product,bv(UINT64_MAX,128)).simplify();
+            if (overflowed.is_true()) {
+                ret(bv(0,128));
+                return;
+            }
+            size = resize(product,64).simplify();
+        }
+        check(overflowed || s.mem.freeable(a[0]), "invalid realloc");
+        limit(overflowed || z3::ule(size,bv(UINT32_MAX)), "allocation exceeds object model");
         if (s.threads.workers.size() > 1 && !z3::eq(a[0],bv(0,128))) {
             auto &old = s.mem.object(a[0]);
             access(a[0],concrete(old.size),true,true,false);
         }
-        auto success = fresh("allocation",1) != 0;
+        auto success = (!overflowed && fresh("allocation",1) != 0).simplify();
         // サイズ0でNULLを返す場合、解放と旧領域の維持の両方を調べる。
-        auto releaseZero = (size == 0).simplify().is_false() ? ctx.bool_val(false)
-                                                             : fresh("release_zero",1) != 0;
-        ret(s.mem.reallocate(a[0],size,success,releaseZero));
+        auto release = ctx.bool_val(name == "reallocf");
+        auto zero = (!overflowed && size == 0).simplify();
+        if (!release.is_true() && !zero.is_false())
+            release = zero && fresh("release_zero",1) != 0;
+        ret(s.mem.reallocate(a[0],size,success,release));
     } else if (name == "free") {
         need(a.size() == 1 && width(a.front()) == 128, "free signature");
         check(s.mem.freeable(a[0]), "invalid free");
