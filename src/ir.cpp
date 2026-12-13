@@ -780,6 +780,7 @@ class Machine {
         check(ctx.bool_val(safe),"data race");
     }
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
+    expr scan(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
     bool execute(bool inArm = false);
 
@@ -849,6 +850,7 @@ class Machine {
     }
 };
 
+#include "ir_scan.inc"
 #include "ir_pthread.inc"
 #include "ir_loop.inc"
 
@@ -964,6 +966,9 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 1 && width(a.front()) == 128, "free signature");
         check(s.mem.freeable(a[0]), "invalid free");
         s.mem.release(a[0]);
+    } else if (name == "strlen" || name == "strnlen" || name == "strchr" || name == "memchr" ||
+               name == "memcmp" || name == "strcmp" || name == "strncmp") {
+        ret(scan(call, name, a));
     } else if (name == "memcpy" || name == "memmove" || name == "memset" || isa<MemIntrinsic>(&call) ||
                name == "__memcpy_chk" || name == "__memmove_chk" || name == "__memset_chk") {
         bool fortified = name.ends_with("_chk");

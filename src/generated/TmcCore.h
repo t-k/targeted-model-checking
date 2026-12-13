@@ -89,6 +89,12 @@ static inline bool TmcCore_widens(bool upper, uint64_t prior, uint64_t incoming)
   return upper ? prior < incoming : incoming < prior;
 }
 
+static inline bool TmcCore_stopByte(bool pair, bool nul, uint32_t x, uint32_t y)
+{
+  bool terminator = nul && x == 0U;
+  return pair ? terminator || !(x == y) : terminator || x == y;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

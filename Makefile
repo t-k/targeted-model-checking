@@ -99,6 +99,7 @@ proof: all core-check | build
 	$(LEAN) proof/Grid.lean
 	$(LEAN) proof/Returns.lean
 	tla2tools -metadir build/returns-states proof/Returns.tla
+	tla2tools -metadir build/scan-states proof/Scan.tla
 	tla2tools -metadir build/switch-states proof/Switch.tla
 	tla2tools -metadir build/direct-switch-states proof/DirectSwitch.tla
 	tla2tools -metadir build/batch-states proof/Batch.tla
@@ -157,7 +158,7 @@ IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -l
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_scan.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp build/ir.o
@@ -245,7 +246,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch scan; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -257,6 +258,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/clang.py
 	python3 tests/ir_loop.py
 	python3 tests/returns.py
+	python3 tests/scan.py
 	python3 tests/switch.py
 	python3 tests/flex.py
 	python3 tests/resize.py
@@ -283,6 +285,8 @@ sanitize-ir: build/tmc
 	pict-check tests/cond.pict tests/cond.seed.tsv build/cond.tsv
 	pict tests/forward.pict /e:tests/forward.seed.tsv >build/forward.tsv
 	pict-check tests/forward.pict tests/forward.seed.tsv build/forward.tsv
+	pict tests/scan.pict /e:tests/scan.seed.tsv >build/scan.tsv
+	pict-check tests/scan.pict tests/scan.seed.tsv build/scan.tsv
 	pict tests/switch.pict /e:tests/switch.seed.tsv >build/switch.tsv
 	pict-check tests/switch.pict tests/switch.seed.tsv build/switch.tsv
 	pict tests/returns.pict /e:tests/returns.seed.tsv >build/returns.tsv
@@ -318,6 +322,7 @@ sanitize-ir: build/tmc
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/clang.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir_loop.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/returns.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/scan.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/switch.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py

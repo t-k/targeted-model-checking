@@ -52,3 +52,8 @@ check('char a[]={nondet_byte()}; A(!strlen(a));',10)
 code = 'char a[]={' + 'nondet_byte(),'*64 + '0};'
 stats = check(code + 'A(strlen(a)<=64); A(strchr(a,0)==a+strlen(a));')
 assert ' paths=1 ' in stats, stats
+check('char a[4097]; memset(a,1,sizeof a); A(strnlen(a,sizeof a)==sizeof a);',124)
+check('char a[4097]; memset(a,1,sizeof a); A(strnlen(a,4096)==4096);')
+check('char a[8192]; size_t n=nondet_size(); __CPROVER_assume(n<=8192); A(!memcmp(a,a,n));')
+check('char a[]={nondet_byte()}; __CPROVER_assume(a[0]==0); A(!strlen(a));')
+check('char a[]={nondet_byte(),3,0}; A(strchr(a,3)==(a[0]?a+1:0));',10)

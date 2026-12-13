@@ -93,3 +93,9 @@ let widens (upper:bool) (prior incoming:U.t)
        if upper then U.v prior <= result /\ U.v incoming <= result
        else result <= U.v prior /\ result <= U.v incoming)}) =
   if upper then U.lt prior incoming else U.lt incoming prior
+
+// 比較では不一致、検索では一致で停止する。文字列は終端でも止まる。
+let stopByte (pair nul:bool) (x y:W.t)
+  : Tot (r:bool{r <==> (if pair then W.v x <> W.v y else W.v x = W.v y) \/ (nul /\ W.v x = 0)}) =
+  let terminator = nul && W.eq x 0ul in
+  if pair then terminator || not (W.eq x y) else terminator || W.eq x y
