@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -43,7 +43,8 @@ build/trip: tests/trip.cpp src/trip.hpp | build
 build/budget: tests/budget.cpp src/budget.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-test: all kernel build/budget build/simd test-ir build/group build/trip build/array build/grid
+test: all kernel build/pal_parser build/budget build/simd test-ir build/group build/trip build/array build/grid
+	build/pal_parser
 	build/trip
 	build/array
 	build/grid
@@ -207,6 +208,9 @@ endif
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
+build/pal_parser: tests/pal_parser.cpp src/pal_parser.hpp src/common.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -o $@
 
 build/cond: tests/cond.cpp src/ir_cond.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@

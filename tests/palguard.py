@@ -99,3 +99,35 @@ void test(uint32_t a){__CPROVER_assert(quotient(tmc_scale(a),1)==30u*a,"scale");
     other.write_text(original)
     assert "duplicate PAL" in multi(2)
 print("PAL concurrent proofs, isolated macros and cache reuse passed")
+
+with tempfile.TemporaryDirectory() as directory:
+    work = Path(directory)
+    caller = work/"caller.c"
+    caller.write_text(header+"void test(void){quotient(5,1);}")
+    # 5件目だけを変更し、4件の成功記録と失敗の後始末を確認する。
+    command = [tmc,"--engine","independent","--stats"]
+    for i in range(5):
+        mod = work/f"part{i}.c"
+        name = "quotient" if i==4 else f"divide{i}"
+        mod.write_text(original.replace("quotient",name))
+        command.extend(["--pal",mod])
+    compound = original.replace("d != 0u)\n    _requires(d <= 16u","d != 0u && d <= 16u")
+    mod.write_text(compound.replace("return == (x / d)","return == (0u)"))
+    command.extend([caller,"test"])
+    p = subprocess.run(command,cwd=work,capture_output=True,text=True,timeout=120)
+    assert p.returncode==2 and "proof failed" in p.stderr and "pal workers=4" in p.stderr,p
+    assert len(list((work/".tmc").glob("*.pal")))==4,p
+    mod.write_text(compound)
+    p = subprocess.run(command,cwd=work,capture_output=True,text=True,timeout=90)
+    assert p.returncode==0 and p.stdout.count("PAL HIT ")==4 and "PROVED quotient" in p.stdout,p
+    # 検証済みの式を維持したまま事前条件だけを無効にしたヘッダを拒否する。
+    pal = Path(os.environ.get("PAL_ROOT",Path.home()/".local/share/toolchains/pal"))
+    fake = work/"fake"
+    (fake/"test/include").mkdir(parents=True)
+    (fake/"pulse").symlink_to(pal/"pulse")
+    (fake/"test/include/pal.h").write_text((pal/"test/include/pal.h").read_text()+
+                                           "\n#undef _requires\n#define _requires(p)\n")
+    p = subprocess.run([tmc,"--engine","independent","--pal",mod,caller,"test"],env=dict(os.environ,PAL_ROOT=str(fake)),
+                       cwd=work,capture_output=True,text=True,timeout=90)
+    assert p.returncode==2 and "proof failed" in p.stderr,p
+print("PAL bounded workers, partial failure and missing requirements passed")
