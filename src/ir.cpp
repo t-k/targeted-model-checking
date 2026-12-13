@@ -919,7 +919,8 @@ class Machine {
 #include "ir_loop.inc"
 
 void Machine::external(const CallInst &call, const Function &f, const std::vector<expr> &a) {
-    auto name = f.getName();
+    auto rawName = f.getName();
+    auto name = rawName;
     name.consume_front("\01_");
     if (name.starts_with("pthread_")) {
         ++s.syncEpoch;
@@ -1011,6 +1012,20 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         ret(fpBits(z3::sqrt(fp(a.at(0)), ctx.fpa_rounding_mode())));
     } else if (f.getIntrinsicID() == Intrinsic::expect) {
         ret(a.at(0));
+    } else if (rawName == "\01__tmc.row" || rawName == "__tmc.row") {
+        need(!f.isVarArg() && !call.hasOperandBundles() &&
+             call.getCallingConv() == llvm::CallingConv::C &&
+             f.getCallingConv() == llvm::CallingConv::C &&
+             a.size() == 2 && call.getType()->isPointerTy() &&
+             call.getArgOperand(0)->getType()->isPointerTy() &&
+             call.getArgOperand(1)->getType()->isIntegerTy(64),
+             "row bounds signature");
+        auto len = a[1];
+        check(z3::ule(len, bv(UINT32_MAX, 64)), "subobject size");
+        check(s.mem.valid(a[0], len, 1, false), "subobject outside parent");
+        auto begin = a[0].extract(31, 0);
+        auto end = (begin + resize(len, 32)).simplify();
+        ret(z3::concat(end, z3::concat(begin, a[0].extract(63, 0))).simplify());
     } else if (name == "malloc" || name == "calloc") {
         need(a.size() == (name == "malloc" ? 1 : 2), "allocation signature");
         auto n = resize(a[0], 128);
@@ -1439,7 +1454,8 @@ int Program::driver(const string &name, std::ostream &out) {
             }
             // 要約内の表明や仮定が通常の関数定義に置換される前に拒否する。
             for (auto name : {"__CPROVER_assert","__CPROVER_assume",
-                              "__CPROVER_atomic_begin","__CPROVER_atomic_end"}) {
+                              "__CPROVER_atomic_begin","__CPROVER_atomic_end",
+                              "__tmc.row","\01__tmc.row"}) {
                 auto *symbol = input->getNamedValue(name);
                 if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {
                     std::cerr << "reserved verification function: " << name << "\n";

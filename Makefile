@@ -208,7 +208,7 @@ endif
 endif
 CLANG_LINK ?= shared
 
-build/clang.o: src/clang.cpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp | build
+build/clang.o: src/clang.cpp src/clang_row.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 # 同一秒内にリンク方法を切り替えた場合も、更新時刻だけで既存の出力を採用しない。

@@ -1,3 +1,4 @@
+#include "clang_row.hpp"
 #include "ir_entry.hpp"
 #include "ir_identity.hpp"
 #include <clang/Driver/Compilation.h>
@@ -54,7 +55,7 @@ static bool compile(std::vector<const char *> args, bool summary) {
     // コマンドラインのグローバル設定を再解析せず、各入力に別のLLVMContextを使う。
     if (inv->getFrontendOpts().ProgramAction!=clang::frontend::EmitBC)
         return false;
-    clang::EmitBCAction emit;
+    tmc::RowEmitBCAction emit;
     return instance.ExecuteAction(emit) && !instance.getDiagnostics().hasErrorOccurred();
 }
 

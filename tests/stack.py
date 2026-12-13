@@ -130,4 +130,71 @@ check("void check(unsigned n){__CPROVER_assume(n==3);unsigned a[n*n];unsigned *p
 check("void check(unsigned n){__CPROVER_assume(n==2);int a[3][n++];unsigned i=1;int *p=a[i++];p[1]=42;A(n==3&&i==2&&a[1][1]==42);}",reference=False)
 check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][n][n];int *p=a[0][0];A(p[n]==0);}",10,"invalid read",False)
 check("#define ROW(a,i) ((a)[i])\nvoid check(unsigned n){__CPROVER_assume(n==2);int a[2][n];int *p=ROW(a,0);n=1;p[1]=1;A(p[1]==1);}",reference=False)
+# 修飾子、初期化子リスト、条件演算子、再代入、寿命切れ、inline関数、3次元の中間定数、サイズ式内アクセス。
+check("void check(unsigned n){__CPROVER_assume(n==2);const unsigned a[3][n];const unsigned *p=a[1];(void)p[n];}",10,"invalid read",False)
+check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *ps[2]={a[0],a[1]};ps[0][n]=1;}",10,"invalid write",False)
+check("void check(unsigned n,unsigned c){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=c?a[0]:a[1];p[n]=1;}",10,"invalid write",False)
+check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=a[0];p=a[1];p[n]=1;}",10,"invalid write",False)
+check("void check(unsigned n){__CPROVER_assume(n==2);unsigned *p;{unsigned a[3][n];p=a[1];}p[0]=1;}",10,"pointer outside object",False)
+check("void check(unsigned n){__CPROVER_assume(n==2);unsigned *p;{unsigned a[3][n];p=a[1];}*p=1;}",10,"invalid write",False)
+check("static inline unsigned *pick(unsigned n,unsigned a[][n]){return a[1];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=pick(n,a);p[n]=1;}",10,"invalid write",False)
+check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][3][n];int (*p)[n]=a[1];p[2][n-1]=5;A(a[1][2][n-1]==5);}",reference=False)
+check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][3][n];int (*p)[n]=a[1];int (*end)[n]=p+3;A(end==&p[3]);}",reference=False)
+check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][3][n];int (*p)[n]=a[1];p[3][0]=5;}",10,"subobject outside parent",False)
+check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned b[read_out(a[1],n)+1];b[0]=1;}",10,"invalid read",False)
+# 評価されるsizeof(VLA型/VLA式)、未評価sizeof、仮引数境界、明示キャスト、typeof、__builtin_dynamic_object_size。
+check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];(void)sizeof(unsigned[read_out(a[0],n)+1]);}",10,"invalid read",False)
+check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];(void)sizeof(*(read_out(a[0],n),&a[0]));}",10,"invalid read",False)
+check("static unsigned read_ok(unsigned *p,unsigned *c){++*c;return p[0];}void check(unsigned n){__CPROVER_assume(n==2);unsigned c=0;unsigned a[3][n];a[0][0]=3;unsigned long s=sizeof(unsigned[read_ok(a[0],&c)+1]);A(c==1&&s==4*sizeof(unsigned));}",reference=False)
+check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned long s=sizeof(read_out(a[0],n)+0);A(s==sizeof(unsigned));}",reference=False)
+check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void h(unsigned n,unsigned a[3][n],unsigned b[read_out(a[0],n)+1]){(void)b;}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned b[4];h(n,a,b);}",10,"invalid read",False)
+check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];(void)(unsigned(*)[read_out(a[0],n)+1])0;}",10,"invalid read",False)
+check("static unsigned read_out(unsigned *p,unsigned n){return p[n];}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];__typeof__(*(read_out(a[0],n),&a[0])) *q=0;(void)q;}",10,"invalid read",False)
+check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];A(__builtin_dynamic_object_size(a[1],0)==2*n*sizeof(unsigned));}",reference=False)
+check("void check(unsigned n,unsigned c){__CPROVER_assume(n==2);unsigned a[3][n];A(__builtin_dynamic_object_size((void*)a[1],0)==2*n*sizeof(unsigned));A(__builtin_dynamic_object_size(a[1]+1,0)==(2*n-1)*sizeof(unsigned));A(__builtin_dynamic_object_size(1+a[1],0)==(2*n-1)*sizeof(unsigned));A(__builtin_dynamic_object_size(1[a],0)==2*n*sizeof(unsigned));A(__builtin_dynamic_object_size(c?a[0]:a[1],0)==(c?3:2)*n*sizeof(unsigned));A(__builtin_dynamic_object_size(_Generic(n,unsigned:a[1]+1),0)==(2*n-1)*sizeof(unsigned));A(__builtin_dynamic_object_size(__extension__(a[1]+1),0)==(2*n-1)*sizeof(unsigned));A(__builtin_dynamic_object_size(a[1]?:a[0],0)==2*n*sizeof(unsigned));}",reference=False)
+check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n][n];A(__builtin_dynamic_object_size(a[1][1],0)==(2*n*n-n)*sizeof(unsigned));}",reference=False)
+check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];A(__builtin_dynamic_object_size(a[1],0)==2*n*sizeof(unsigned));unsigned *p=a[1];p[n]=1;}",10,"invalid write",False)
+# 利用者定義の同名C識別子との非衝突。
+check("void *__tmc_row(void *p,unsigned long n){(void)n;return p;}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=a[1];A(__tmc_row(p,0)==p);p[n]=1;}",10,"invalid write",False)
+# 予約シンボルをasmラベルで宣言のみ（ファイル/ブロックスコープ未使用含む）・定義する置換は拒否する。
+for snippet in (
+    'void *hijack(void *p,unsigned long n) __asm__("__tmc.row");void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];(void)hijack(a[1],4);}',
+    'void *hijack(void *p,unsigned long n) __asm__("__tmc.row");void check(void){}',
+    'void check(void){void *hijack(void *p,unsigned long n) __asm__("__tmc.row");(void)0;}',
+    'void *hijack(void *p,unsigned long n) __asm__("__tmc.row");void *hijack(void *p,unsigned long n){(void)n;return p;}void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=a[1];p[n]=1;}',
+):
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/"hijack.c"
+        path.write_text(decl+snippet)
+        env=dict(os.environ,PATH="/bin:/usr/bin",TMC_CLANG="batch")
+        p=subprocess.run([tmc,"--engine","independent",path,"check"],cwd=tmp,text=True,capture_output=True,env=env,timeout=25)
+        assert p.returncode==2,(snippet,p.returncode,p.stdout,p.stderr)
+# 外部Clang経路と内蔵経路でキャッシュが分離され、外部のPASSを内蔵が誤再利用しない。
+with tempfile.TemporaryDirectory() as tmp:
+    path=Path(tmp)/"row_cache.c"
+    path.write_text(decl+"void check(unsigned n){__CPROVER_assume(n==2);unsigned a[3][n];unsigned *p=a[1];p[n]=7;}")
+    env_ext=dict(os.environ,PATH="/bin:/usr/bin",TMC_CLANG="external")
+    env_int=dict(os.environ,PATH="/bin:/usr/bin")
+    env_int.pop("TMC_CLANG",None)
+    p1=subprocess.run([tmc,"--engine","independent",path,"check"],cwd=tmp,text=True,capture_output=True,env=env_ext,timeout=25)
+    assert p1.returncode==0,p1.stdout+p1.stderr
+    p2=subprocess.run([tmc,"--engine","independent",path,"check"],cwd=tmp,text=True,capture_output=True,env=env_int,timeout=25)
+    assert p2.returncode==10 and "invalid write" in (p2.stdout+p2.stderr),(p2.returncode,p2.stdout,p2.stderr)
+# 生LLVM IRで予約関数の呼び出し規約違反と範囲外・過大サイズを検査する。
+def raw_row(decl_line,body,code,reason):
+    llvm=Path(os.environ.get("LLVM_ROOT","/opt/homebrew/opt/llvm@22"))
+    with tempfile.TemporaryDirectory() as tmp:
+        bc=Path(tmp)/"row.bc"
+        source=decl_line+"\ndefine void @check() {\nentry:\n"+body+"\nret void\n}\n"
+        subprocess.run([llvm/"bin/llvm-as","-o",bc],input=source,text=True,check=True)
+        p=subprocess.run([tmc.with_name("tmc-ir"),"8","0","check",bc],cwd=tmp,text=True,capture_output=True,timeout=15)
+        assert p.returncode==code and reason in (p.stdout+p.stderr),(body,p.returncode,p.stdout,p.stderr)
+raw_row('declare i64 @"__tmc.row"(ptr, i64)','%x = alloca i32\n%r = call i64 @"__tmc.row"(ptr %x, i64 4)',124,"row bounds signature")
+raw_row('declare ptr @"__tmc.row"(ptr, ptr)','%x = alloca i32\n%r = call ptr @"__tmc.row"(ptr %x, ptr %x)',124,"row bounds signature")
+raw_row('declare ptr @"__tmc.row"(ptr, i1)','%x = alloca i32\n%r = call ptr @"__tmc.row"(ptr %x, i1 true)',124,"row bounds signature")
+raw_row('declare ptr @"__tmc.row"(ptr, i64, ...)','%x = alloca i32\n%r = call ptr (ptr, i64, ...) @"__tmc.row"(ptr %x, i64 4)',124,"row bounds signature")
+raw_row('declare ptr @"__tmc.row"(ptr, i64)','%x = alloca i32\n%r = call fastcc ptr @"__tmc.row"(ptr %x, i64 4)',124,"row bounds signature")
+raw_row('declare fastcc ptr @"__tmc.row"(ptr, i64)','%x = alloca i32\n%r = call fastcc ptr @"__tmc.row"(ptr %x, i64 4)',124,"row bounds signature")
+raw_row('declare ptr @"__tmc.row"(ptr, i64)','%x = alloca i32\n%r = call ptr @"__tmc.row"(ptr %x, i64 8)',10,"subobject outside parent")
+raw_row('declare ptr @"__tmc.row"(ptr, i64)','%x = alloca i32\n%r = call ptr @"__tmc.row"(ptr %x, i64 4294967296)',10,"subobject size")
 print("Row addresses, side effects, nested rows and flat arrays passed")

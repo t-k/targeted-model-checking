@@ -14,6 +14,12 @@ theorem onePast (lo hi width : Nat) (positive : width > 0) :
   unfold within
   omega
 
+theorem narrowNoWrap (lo hi pos len : Nat)
+    (parent : within lo hi pos len) (bound : hi < 2^32) :
+    pos + len < 2^32 ∧ lo ≤ pos ∧ pos + len ≤ hi := by
+  unfold within at parent
+  omega
+
 -- バイトとポインタの由来を同じ条件で合流する。観測は組に対する任意の述語でよい。
 theorem merge {Bytes Tags : Type} (p : Bool) (a b : Bytes) (ta tb : Tags)
     (observe : Bytes → Tags → Prop) :
