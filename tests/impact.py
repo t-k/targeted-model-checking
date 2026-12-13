@@ -13,6 +13,10 @@ def check(status=0, bound=8, name="check"):
              "--unwind", str(bound), "--unit", unit, case, name],
             capture_output=True, text=True, cwd=work, env=dict(os.environ, PATH="/usr/bin:/bin"))
     assert p.returncode == status, (p, unit.read_text(), case.read_text())
+    reference = run(["cbmc", case, unit, "--function", name, "--unwind", str(bound),
+                     "--unwinding-assertions", "--slice-formula"],
+                    cwd=work, capture_output=True, text=True, timeout=30)
+    assert reference.returncode == status, (status, reference.stdout[-500:], reference.stderr[-500:])
     return p.stdout + p.stderr
 
 
