@@ -67,8 +67,9 @@ void check_arm_call(void) {
     uint64_t arity;
     bool declared=(flags&1)!=0,bundles=(flags&2)!=0;
     bool assertion=(flags&4)!=0,assumption=(flags&8)!=0;
-    bool accepted=TmcCore_armCall(declared,bundles,assertion,assumption,arity);
-    assert(accepted==(declared && !bundles && ((assertion && arity==2) || (assumption && arity==1))));
+    bool overflow=(flags&16)!=0;
+    bool accepted=TmcCore_armCall(declared,bundles,assertion,assumption,overflow,arity);
+    assert(accepted==(declared && !bundles && (((assertion || overflow) && arity==2) || (assumption && arity==1))));
 }
 
 void check_calls(void) {

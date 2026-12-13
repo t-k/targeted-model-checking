@@ -141,9 +141,18 @@ static inline uint32_t TmcCore_palPublish(bool reused, bool verified, bool equiv
 }
 
 static inline bool
-TmcCore_armCall(bool declared, bool bundles, bool assertion, bool assumption, uint64_t arity)
+TmcCore_armCall(
+  bool declared,
+  bool bundles,
+  bool assertion,
+  bool assumption,
+  bool overflow,
+  uint64_t arity
+)
 {
-  return declared && !bundles && (assertion && arity == 2ULL || assumption && arity == 1ULL);
+  return
+    !(!declared || bundles) &&
+      (arity == 2ULL ? assertion || overflow : assumption && arity == 1ULL);
 }
 
 

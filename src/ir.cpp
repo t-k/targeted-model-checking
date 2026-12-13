@@ -628,7 +628,7 @@ class Machine {
         auto *br = dyn_cast<BranchInst>(block->getTerminator());
         return br && br->isConditional() && continuation(block);
     }
-    static bool contractCall(const Instruction &i) {
+    static bool armCall(const Instruction &i) {
         auto *call = dyn_cast<CallInst>(&i);
         auto *callee = call ? call->getCalledFunction() : nullptr;
         if (!callee)
@@ -636,10 +636,11 @@ class Machine {
         auto name = callee->getName();
         name.consume_front("\01_");
         return TmcCore_armCall(callee->isDeclaration(),call->hasOperandBundles(),
-                               name=="__CPROVER_assert",name=="__CPROVER_assume",call->arg_size());
+                               name=="__CPROVER_assert",name=="__CPROVER_assume",
+                               isa<WithOverflowInst>(call),call->arg_size());
     }
     static bool checkedArm(const BasicBlock *block) {
-        return guarded(block) || llvm::any_of(*block,contractCall);
+        return guarded(block) || llvm::any_of(*block,armCall);
     }
     // 最初の腕に沿って合流候補を並べ、他の腕が最初に交わる位置の最大値を取る。
     const BasicBlock *commonEnd(const BasicBlock *from,const Edges &edges) {
@@ -648,7 +649,7 @@ class Machine {
         auto action = [&](const BasicBlock *block,bool end,const BasicBlock *next) {
             bool hazard = !end && llvm::any_of(*block, [](const Instruction &i) {
                 if (isa<CallBase>(i))
-                    return !contractCall(i);
+                    return !armCall(i);
                 return isa<AllocaInst,FenceInst>(i) || i.isAtomic() || i.isVolatile();
             });
             return TmcCore_arm(info.getLoopFor(block)==loop,info.isLoopHeader(block),

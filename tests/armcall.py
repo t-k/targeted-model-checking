@@ -83,6 +83,10 @@ for body,status in [
     ('if(x){__CPROVER_assume(y==1);__CPROVER_assume(y==2);}__CPROVER_assert(x,"other");',10),
 ]:
     run('void check(unsigned x,unsigned y){'+body+'}',status)
+# 両方とも矛盾するときは枝を選び直さず、二つの仮定の照会だけで打ち切る。
+stats,_=run('void check(unsigned x){if(x<10){__CPROVER_assume(x==20);}else{__CPROVER_assume(x==3);}'
+            '__CPROVER_assert(0,"dead");}',0)
+assert stats["queries"]==2,stats
 run('void check(unsigned x,double y){if(x){__CPROVER_assume(y==1.0);}else{__CPROVER_assume(y==2.0);}'
     '__CPROVER_assert(y==1.0,"local");}',10)
 for bad in (False,True):
@@ -93,4 +97,13 @@ for bad in (False,True):
         f'__CPROVER_assert(x==1 && {result},"only");}}',10 if bad else 0)
     stats,_=run(chain(24,bad),10 if bad else 0,engine="independent")
     assert stats["paths"]==1 and stats["joins"]==24 and stats["steps"]<1000,stats
+for op in "+-*":
+    run('void check(int x){if(x==2147483647){__CPROVER_assert(x>0,"pos");'
+        f'int y=x{op}({-2 if op=="-" else 2});(void)y;}}}}',10)
+    run('void check(int x){if(x==2147483647){__CPROVER_assume(x<10);'
+        f'int y=x{op}({-2 if op=="-" else 2});(void)y;}}}}',0)
+for bad in (False,True):
+    signed=chain(6,bad).replace("static unsigned s","static int s")
+    stats,_=run(signed,10 if bad else 0,engine="independent")
+    assert stats["paths"]==1 and stats["joins"]==6,stats
 print("Local guards and 24 conditional checks passed")
