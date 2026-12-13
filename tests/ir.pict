@@ -1,0 +1,3 @@
+Storage: stack, record, global
+Access: read, write, call
+Index: zero, last, past, symbolic

@@ -1,0 +1,6 @@
+Storage	Access	Index
+stack	read	zero
+stack	write	past
+record	call	symbolic
+global	read	last
+record	read	past

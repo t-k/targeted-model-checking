@@ -1,0 +1,83 @@
+"""CBMCから独立した実行と、同一入力での参照判定を別々に検査する。"""
+import os
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+
+root = Path(__file__).resolve().parents[1]
+tmc = root / "build/tmc"
+
+
+def check(source, code=0, name="check", bound=8, reference=True, extra=()):
+    case.write_text(source)
+    args = [tmc, "--engine", "llvm", "--stats", "--timeout-ms", "15000",
+            "--unwind", str(bound), *extra, case, name]
+    p = run(args, cwd=tmp, env=env, capture_output=True, text=True)
+    assert p.returncode == code, (source, p)
+    assert not (work/"cbmc-invoked").exists()
+    assert {0: ("PASS ", "HIT "), 10: ("FAIL ",), 124: ("UNKNOWN",), 2: ("",)}[code] and any(
+        t in p.stdout+p.stderr for t in {0: ("PASS ", "HIT "), 10: ("FAIL ",), 124: ("UNKNOWN",), 2: ("",)}[code])
+    if reference:
+        r = run(["cbmc", case, "--function", name, "--unwind", str(bound), "--unwinding-assertions",
+                 "--slice-formula"], cwd=work, capture_output=True, text=True, timeout=30)
+        assert r.returncode == code, (source, r)
+    return p.stdout+p.stderr
+
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    case = work / "sample.c"
+    mock = work / "cbmc"
+    mock.write_text("#!/bin/sh\ntouch cbmc-invoked\nexit 2\n")
+    mock.chmod(0o700)
+    env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}")
+    demo = (root / "examples/memory.c").read_text()
+    check(demo, name="valid")
+    assert "HIT valid" in check(demo, name="valid")
+    assert "Trace" in check(demo, 10, "invalid")
+    for row in (root/"build/ir.tsv").read_text().splitlines()[1:]:
+        storage, access, index = row.split()
+        pre = "static unsigned at(unsigned *a, unsigned i) {return a[i];}\n"
+        decl = "unsigned a[3]={3,4,5};"
+        if storage=="global":
+            pre += decl
+            decl = ""
+        if storage=="record":
+            decl = "struct R {unsigned a[3];} r={{3,4,5}}; unsigned *a=r.a;"
+        idx = {"zero":"0","last":"2","past":"3","symbolic":"(n%3u)"}[index]
+        op = {"read":"unsigned y=a[i];", "write":"a[i]=3u+i;unsigned y=a[i];",
+              "call":"unsigned y=at(a,i);"}[access]
+        check(pre + "void check(unsigned n){" + decl + "unsigned i="+idx+";"+op+
+              '__CPROVER_assert(y==3u+i,"element");}', 10 if index=="past" else 0)
+
+    def body(code):
+        return "void check(unsigned n){" + code + "}"
+
+    check(body('unsigned a=1,b=2;unsigned *p=n?&a:&b; *p=3; __CPROVER_assert((n?a:b)==3,"alias");'))
+    check(body('int *p=0; *p=2;'), 10)
+    check(body('unsigned a[2];a[1]=n;unsigned *p=a+2;__CPROVER_assert(*(p-1)==n,"last");'))
+    check(body('unsigned a[3];for(unsigned i=0;i<3;i++){a[i]=n+i;}__CPROVER_assert(a[2]==n+2u,"loop");'))
+    check(body('unsigned a[3];for(unsigned i=0;i<3;i++){a[i]=n+i;}'), 10, bound=2)
+    check(body('unsigned a[3]={0};__CPROVER_assume(n<3);a[n]=2;__CPROVER_assert(a[n]==1,"read");'),10)
+    check('int plus(int x){return x+1;} void check(int n){int y=plus(n);}', 10)
+    check(body('unsigned q=5/n;'), 10)
+    check(body('unsigned q=1u<<n;'), 10)
+    check('#include <assert.h>\n'+body('assert(n!=0);'), 10)
+    check('#include <stdlib.h>\n'+body('int *p=malloc(sizeof(int)); if(p){*p=3;free(p);}'))
+    check('#include <stdlib.h>\n'+body('int *p=malloc(sizeof(int)); if(p){free(p);*p=3;}'),10)
+    check('#include <stdlib.h>\n'+body('int *p=malloc(sizeof(int)); if(p){free(p);free(p);}'),10)
+    check(body('int *p; {int x=0; p=&x;} *p=3;'),10,reference=False)
+    check('int *bad(void){int x=0;return &x;}void check(void){*bad()=1;}',10,reference=False)
+    check('extern int other(int);'+body('int x=other(n);'),124,reference=False)
+    check('void check(unsigned *p){*p=1;}',124,reference=False)
+    check('void check(double x){__CPROVER_assert(x==x,"nan");}',124,reference=False)
+    check('unsigned rec(unsigned x){if(!x)return 1;return rec(x-1);}'
+          +body('__CPROVER_assert(rec(2)==1,"rec");'))
+    check('extern unsigned nondet_uint(void);'+body('unsigned x=nondet_uint(); __CPROVER_assert(x==0,"nd");'),10)
+    source='extern unsigned twice(unsigned);'+body('__CPROVER_assert(twice(n)==2*n,"link");')
+    helper=work/"helper.c"
+    helper.write_text("unsigned twice(unsigned x){return x+x;}")
+    check(source,extra=("--unit",helper),reference=False)
+    helper.write_text("unsigned twice(unsigned x){return x;}")
+    check(source,10,extra=("--unit",helper),reference=False)
+print("LLVM memory, arithmetic, calls, linking and CBMC comparison passed")
