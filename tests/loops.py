@@ -84,3 +84,7 @@ check('unsigned s=0;for(unsigned i=0;i<4;++i){for(unsigned j=0;j<=i;++j){s++;}}'
 check('unsigned s=0;for(unsigned i=0;i<1000000u;++i){for(unsigned j=0;j<i;++j){s++;}}'
       '__CPROVER_assert(s==1783293664u,"nested large");')
 check('unsigned s=0;for(unsigned i=0;i<2;++i){for(unsigned j=0;j<=x;++j){s++;}}',124)
+check('unsigned s=0;for(unsigned i=0;i<x;++i){s+=i;}__CPROVER_assert(2u*s==x*(x-1u),"symbolic");')
+check('unsigned s=0;for(unsigned i=0;i<x;++i){s+=i;}__CPROVER_assert(2u*s==x*(x+1u),"symbolic");',10)
+check('unsigned s=0;for(unsigned i=0;i<x;++i){for(unsigned j=0;j<=i;++j){s++;}}'
+      '__CPROVER_assert(2u*s==x*(x+1u),"nested");')

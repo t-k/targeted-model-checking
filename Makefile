@@ -176,3 +176,11 @@ sanitize-ir: build/tmc
 .PHONY: mutation-ir
 mutation-ir: | build
 	PREFIX="$(PREFIX)" LLVM_ROOT="$(LLVM_ROOT)" sh tests/mutation_ir.sh
+
+.PHONY: sanitize-loops
+sanitize: sanitize-loops
+sanitize-loops: | build
+	pict tests/loops.pict /e:tests/loops.seed.tsv >build/loops.tsv
+	pict-check tests/loops.pict tests/loops.seed.tsv build/loops.tsv
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DLLVM_ROOT='"$(LLVM_ROOT)"' src/tmc.cpp $(LDLIBS) -lz3 -o build/tmc-san
+	TMC_NATIVE_TEST=build/tmc-san python3 tests/loops.py

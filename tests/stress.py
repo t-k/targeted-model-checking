@@ -33,3 +33,19 @@ with tempfile.TemporaryDirectory() as work:
                            root/"examples/induction.c", "late"], cwd=work, capture_output=True, text=True)
     assert late.returncode==10 and "@iteration" in late.stdout, late
     print(late.stdout)
+
+# キャッシュなしで記号的な上限と固定の大きな上限をそれぞれ計測する。
+for kind in ("symbolic","million"):
+    with tempfile.TemporaryDirectory() as work:
+        source=(root/"examples/series.c").read_text()
+        if kind=="million":
+            source=source.replace("unsigned n) {","void) { unsigned n=1000000u;")
+        path=Path(work)/"series.c"
+        path.write_text(source)
+        start=time.perf_counter()
+        result=subprocess.run([tmc,"--timeout-ms","30000","--engine","native","--induct",
+                               "--stats",path,"series"],cwd=work,capture_output=True,text=True)
+        elapsed=time.perf_counter()-start
+        assert result.returncode==0 and "PASS series" in result.stdout, result
+        assert "induction=2" in result.stderr and "quadratic=1" in result.stderr,result
+        print(kind,"PASS",f"{elapsed:.4f}s",result.stderr.strip())
