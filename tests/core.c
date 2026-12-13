@@ -4,31 +4,65 @@
 #include "generated/TmcCore.h"
 
 // 移行前の実装を参照式として残し、抽出された関数と全入力で比較する。
-int main(void) {
-    uint64_t a,b,w,p,q;
+void check_order(void) {
     uint32_t n,m;
-    bool same,store,load;
+    bool same;
     bool write,other_write,atomic,other_atomic;
     assert(TmcCore_unordered(same,write,other_write,atomic,other_atomic,n,m)==
            (!same && (write || other_write) && !(atomic && other_atomic) && n>m));
+}
+
+void check_midpoint(void) {
+    uint32_t n,m;
     if (n<m) {
         uint32_t mid=TmcCore_midpoint(n,m);
         assert(n<=mid && mid<m);
         assert(mid==((uint64_t)n+m)/2);
     }
+}
+
+void check_stop(void) {
+    uint32_t n,m;
     bool pair,nul;
     assert(TmcCore_stopByte(pair,nul,n,m)==((pair ? n!=m : n==m) || (nul && n==0)));
+}
+
+void check_widen(void) {
+    uint64_t a,b;
     bool upper;
     bool widen=TmcCore_widens(upper,a,b);
     assert(widen==(upper ? a<b : b<a));
     assert((widen ? b : a)==(upper ? (a>b?a:b) : (a<b?a:b)));
+}
+
+void check_arm(void) {
     bool loop,header,back,end,straight,effect;
     uint32_t action=TmcCore_arm(loop,header,back,end,straight,effect);
     assert(action==((loop && !header && !back) ? (end ? 2 : (straight && !effect)) : 0));
+}
+
+void check_calls(void) {
+    uint64_t a,b,w,p,q;
+    uint32_t n,m;
+    bool same,store,load;
     assert(TmcCore_combine(a,b,w,p,q)==(a!=0 && a==b && w==1 && p==q));
     assert(TmcCore_later(n,m,p)==(!p && n<m));
     assert(TmcCore_forward(same,n,m,store,load)==(same && n==m && store==load));
+}
+
+void check_disjoint(void) {
+    uint64_t a,b; uint32_t n,m;
     assert(TmcCore_separate(a,n,b,m)==((unsigned __int128)a+n<=b || (unsigned __int128)b+m<=a));
+}
+
+int main(void) {
+    check_order();
+    check_midpoint();
+    check_stop();
+    check_widen();
+    check_arm();
+    check_calls();
+    check_disjoint();
 }
 
 void check_receipt(void) {
