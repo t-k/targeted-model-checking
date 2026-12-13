@@ -155,6 +155,17 @@ TmcCore_armCall(
       (arity == 2ULL ? assertion || overflow : assumption && arity == 1ULL);
 }
 
+static inline bool
+TmcCore_offsetFits(uint64_t base, uint64_t from, uint64_t to, uint64_t limit)
+{
+  return !(limit < base) && (to < from ? from - to <= base : to - from <= limit - base);
+}
+
+static inline bool TmcCore_productFits(uint64_t a, uint64_t b, uint64_t limit)
+{
+  return b == 0ULL || a <= limit / b;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

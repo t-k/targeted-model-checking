@@ -1,4 +1,5 @@
 #pragma once
+#include "ir_intervals.hpp"
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/Intrinsics.h>
@@ -38,6 +39,15 @@ inline z3::expr arithmetic(unsigned op, const z3::expr &a, const z3::expr &b) {
 // 加減算は1ビット、乗算は元の幅だけ拡張し、結果の再拡張と照合する。
 inline z3::expr fits(unsigned op, const z3::expr &a, const z3::expr &b, const z3::expr &result,
                      bool sign) {
+    auto bits = a.get_sort().bv_size();
+    if (bits<=64 && !(a.is_numeral() && b.is_numeral())) {
+        Intervals intervals;
+        auto left = intervals.bounds(a);
+        auto right = intervals.bounds(b);
+        char kind = op==llvm::Instruction::Add ? '+' : op==llvm::Instruction::Sub ? '-' : '*';
+        if (left && right && rangeFits(kind,*left,*right,bits,sign))
+            return a.ctx().bool_val(true);
+    }
     unsigned extra = op == llvm::Instruction::Mul ? a.get_sort().bv_size() : 1;
     auto extend = [&](const z3::expr &v) { return sign ? z3::sext(v, extra) : z3::zext(v, extra); };
     return arithmetic(op, extend(a), extend(b)) == extend(result);

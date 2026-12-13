@@ -103,8 +103,45 @@ static APInt sample(unsigned w, const std::string &name) {
     return APInt(w, w - 1);
 }
 
+// 区間で決まらないときも、元の拡張演算と全入力で同じ判定を返す。
+static void symbolic(z3::context &ctx) {
+    for (auto w : {8u,32u,64u,128u}) {
+        auto x=ctx.bv_const("symbol",w);
+        auto one=ctx.bv_val(1,w);
+        auto small=x & ctx.bv_val(7,w);
+        for (auto op : {I::Add,I::Sub,I::Mul})
+            for (bool sign : {false,true}) {
+                auto checked=[&](z3::expr a,z3::expr b) {
+                    return ir::math::fits(op,a,b,ir::math::arithmetic(op,a,b),sign);
+                };
+                assert(checked(small+one,one).is_true()==(w<=64));
+                assert(checked(ctx.bv_val(9,w),small).is_true()==(w<=64));
+                auto other=ctx.bv_val(2,w);
+                auto exact=checked(x,other);
+                assert(!exact.is_true());
+                auto extend=[&](z3::expr n){return sign ? z3::sext(n,w) : z3::zext(n,w);};
+                auto wide=ir::math::arithmetic(op,extend(x),extend(other));
+                auto low=ir::math::arithmetic(op,x,other);
+                z3::solver solver(ctx);
+                solver.add(exact!=(wide==extend(low)));
+                assert(solver.check()==z3::unsat);
+            }
+    }
+    auto x=ctx.bv_const("deep",32);
+    auto y=x&7;
+    ir::Intervals limited;
+    limited.budget=1;
+    assert(!limited.bounds(y));
+    for (unsigned i=0;i<130;++i)
+        y=y+1;
+    assert(!ir::Intervals{}.bounds(y));
+    auto one=ctx.bv_val(1,32);
+    assert(!ir::math::fits(I::Add,y,one,y+one,true).is_true());
+}
+
 int main(int argc, char **argv) {
     z3::context ctx;
+    symbolic(ctx);
     for (unsigned w : {1u, 4u})
         for (unsigned a = 0; a < (1u << w); ++a)
             for (unsigned b = 0; b < (1u << w); ++b)

@@ -45,6 +45,7 @@ int main() {
     }
     auto neg=signedOrder({1ull<<63,UINT64_MAX},64);
     assert(neg.lo==0 && neg.hi==INT64_MAX);
+    assert(!rangeFits('?',{0,0},{1,1},64,false));
     constexpr auto m = UINT64_MAX;
     constexpr uint64_t top=uint64_t(1)<<63;
     assert(rangeFits('+',{0,top-2},{1,1},64,true));

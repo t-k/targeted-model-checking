@@ -107,6 +107,7 @@ pal-cache: build/tmc-prepare-pal
 proof: all core-check pal-cache | build
 	$(LEAN) proof/Simd.lean
 	$(LEAN) proof/Induction.lean
+	$(LEAN) proof/Overflow.lean
 	$(LEAN) proof/IrLoop.lean
 	tla2tools -metadir build/ir-loop-states proof/IrLoop.tla
 	$(LEAN) proof/Grid.lean
@@ -241,7 +242,7 @@ build/race: tests/race.cpp src/ir_race.hpp src/generated/TmcCore.h | build
 build/atomic: tests/atomic.cpp src/ir_atomic.hpp src/ir_memory.hpp src/ir_forward.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
-build/ir_math: tests/ir_math.cpp src/ir_math.hpp | build
+build/ir_math: tests/ir_math.cpp src/ir_math.hpp src/ir_intervals.hpp src/ir_range.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
 build/ir_float: tests/ir_float.cpp src/ir_float.hpp src/ir_memory.hpp src/ir_forward.hpp | build
@@ -254,7 +255,7 @@ build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/ir_identity.hpp src/comm
 build/returns: tests/returns.cpp src/ir_return.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-build/range: tests/range.cpp src/ir_range.hpp | build
+build/range: tests/range.cpp src/ir_range.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
 build/batch: tests/batch.cpp src/ir_batch.hpp | build
