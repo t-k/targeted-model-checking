@@ -182,7 +182,7 @@ test-ir: all build/ir_loop build/batch build/range build/returns build/forward b
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns range clang ir_loop; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns range clang ir_loop stride; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -222,6 +222,8 @@ sanitize-ir: build/tmc
 	pict-check tests/clang.pict tests/clang.seed.tsv build/clang.tsv
 	pict tests/ir_loop.pict /e:tests/ir_loop.seed.tsv >build/ir_loop.tsv
 	pict-check tests/ir_loop.pict tests/ir_loop.seed.tsv build/ir_loop.tsv
+	pict tests/stride.pict /e:tests/stride.seed.tsv >build/stride.tsv
+	pict-check tests/stride.pict tests/stride.seed.tsv build/stride.tsv
 	cp build/tmc build/san-ir/
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) -c src/ir.cpp -o build/san-ir/ir.o
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir_main.cpp build/san-ir/ir.o $(IR_LIBS) -o build/san-ir/tmc-ir

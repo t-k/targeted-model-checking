@@ -1,0 +1,5 @@
+Direction	Compare	Moving	Expect
+up	ne	left	exact
+down	ne	both	late
+up	inclusive	right	final
+down	strict	left	exact

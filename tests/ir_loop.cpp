@@ -2,6 +2,11 @@
 #include <cassert>
 
 int main() {
+    for (uint64_t a=1; a<65536; a+=2) {
+        assert(ir::inverseOdd(a)*a==1);
+        assert(ir::inverseOdd(-a)*(-a)==1);
+    }
+    assert(ir::inverseOdd(0x8000000000000001ull)==0x8000000000000001ull);
     for (unsigned a=0; a<20; ++a)
         for (unsigned b=0; b<20; ++b)
             for (unsigned n=1; n<=16; ++n)

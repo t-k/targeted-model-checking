@@ -89,9 +89,31 @@ check('void check(void){unsigned x=0;for(unsigned i=0;i<6;i++){if(i==3)break;x++
 check('void check(void){unsigned long long i=0,x=1;while(i<8589934592ull){x+=5ull;i++;}'
       '__CPROVER_assert(x==42949672961ull,"large");}',ref=False)
 check('void check(void){unsigned n=6,i=0;while(i<n){n--;i++;}'
-      '__CPROVER_assert(i==3,"changing limit");}',summary=False)
+      '__CPROVER_assert(i==3,"changing limit");}')
 check('void check(void){unsigned i=4294967294u;while(i!=2u){i++;}'
       '__CPROVER_assert(i==2u,"wrap");}')
 check('void check(void){unsigned a=0;for(unsigned i=0;i<4;i++){a+=2;*(unsigned char*)&a=0;}'
       '__CPROVER_assert(a==0,"partial overlap");}',summary=False)
 print("Signed loops, checked arithmetic, 64-bit counters and exits passed")
+
+rows = (root/"build/stride.tsv").read_text().splitlines()[1:]
+for row in rows:
+    direction, compare, moving, expect = row.split()
+    up = direction == "up"
+    distance = (5 if compare=="inclusive" else 6) * (5 if moving=="both" else 3)
+    a, b = (0,distance) if up else (distance,0)
+    op = {"ne":"!=", "strict":"<" if up else ">", "inclusive":"<=" if up else ">="}[compare]
+    left = "" if moving=="right" else f'a{"+" if up else "-"}=3u;'
+    right = "" if moving=="left" else f'b{"-" if up else "+"}={2 if moving=="both" else 3}u;'
+    test = '__CPROVER_assert(k!=5,"late");' if expect=="late" else ""
+    check(f'void check(void){{unsigned a={a},b={b},k=0;while(a{op}b){{{left}{right}{test}++k;}}'
+          f'__CPROVER_assert(k=={5 if expect=="final" else 6},"count");}}',0 if expect=="exact" else 10)
+print("Relative stride differential cases passed",len(rows))
+for name in ("check","inward"):
+    check((root/"examples/stride.c").read_text(),ref=False,name=name)
+check('void check(void){unsigned i=0;while(i!=3u)i+=2;}',10,False,summary=False)
+check('void check(void){unsigned i=5;while(i!=5u){i+=6;__CPROVER_assert(0,"zero");}}',summary=None)
+check('void check(void){unsigned long long i=0,k=0;while(i!=1ull){i+=3ull;++k;}'
+      '__CPROVER_assert(k==12297829382473034411ull,"inverse");}',ref=False)
+check('void check(void){unsigned i=0,k=0;while(i!=2u){i+=6;++k;'
+      '__CPROVER_assert(k!=715827883u,"late");}}',10,False)

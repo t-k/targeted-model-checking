@@ -1,0 +1,4 @@
+Direction: up, down
+Compare: ne, strict, inclusive
+Moving: left, right, both
+Expect: exact, late, final
