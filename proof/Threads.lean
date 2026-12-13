@@ -31,3 +31,7 @@ theorem acquire (before published : Nat) :
     before ≤ max before published ∧ published ≤ max before published := by omega
 
 end Tmc.Threads
+
+-- 作成時の時計を子が受け取っても、その直後の出力先書込みにはまだ同期していない。
+theorem Tmc.Threads.creatorOutput (snapshot : Nat) :
+    snapshot < snapshot + 1 ∧ max snapshot (snapshot + 1) = snapshot + 1 := by omega

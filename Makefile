@@ -149,8 +149,8 @@ sanitize-ir: build/tmc
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/impact.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/float.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/threads.py
 
 .PHONY: mutation-ir
 mutation-ir: | build
 	PREFIX="$(PREFIX)" LLVM_ROOT="$(LLVM_ROOT)" sh tests/mutation_ir.sh
-	TMC_IR_TEST=build/san-ir/tmc python3 tests/threads.py

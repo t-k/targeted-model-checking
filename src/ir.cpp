@@ -21,6 +21,7 @@
 #include <llvm/Linker/Linker.h>
 #include <llvm/Support/SourceMgr.h>
 #include <iostream>
+#include <pthread.h>
 #include <map>
 #include <optional>
 #include <sstream>

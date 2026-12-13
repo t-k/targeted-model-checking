@@ -153,3 +153,19 @@ check("void check(void){__CPROVER_atomic_end();}",10)
 check("int i;void run(void){i++;}void check(void){__CPROVER_ASYNC_1: run();"
       '__CPROVER_assert(i==1,"unsupported");}',124)
 print("Thread identity, exit, trylock, CAS and atomic sections passed")
+
+# 子が作成側のハンドル変数を参照するときも独立の同期が必要。
+handle = header+"""pthread_t t; atomic_uint ready;
+void *worker(void *p){
+if(atomic_load(&ready)) __CPROVER_assert(pthread_equal(t,pthread_self()),"handle");
+return p;}
+void check(void){pthread_create(&t,0,worker,0);atomic_store(&ready,1);pthread_join(t,0);}"""
+check(handle)
+assert "data race" in check(handle.replace("if(atomic_load(&ready))",""),10)
+if os.uname().sysname=="Darwin":
+    check(header+"pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;"
+          "void check(void){pthread_mutex_init(&m,0);}",10)
+check(header+"""pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;
+void check(void){pthread_mutex_destroy(&m);pthread_mutex_init(&m,0);
+pthread_mutex_lock(&m);pthread_mutex_unlock(&m);}""")
+print("Creator output and static mutex lifecycle passed")

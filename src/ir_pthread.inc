@@ -65,11 +65,12 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
              target->getReturnType()->isPointerTy(),"thread entry");
         check(s.mem.valid(a[0],8,8,true),"thread handle");
         auto handle = bv(base+workers.size(), pointerHandles ? 128 : 64);
+        // 子が引き継ぐのは作成前の履歴だけ。作成側の出力先は別の共有書込みとして扱う。
+        workers.emplace_back();
+        workers.back().clock = workers[id].clock;
         access(a[0],8,false,true,false);
         s.mem.write(a[0],handle,pointerHandles);
         ok();
-        workers.emplace_back();
-        workers.back().clock = workers[id].clock;
         workers.back().paused.swap(s.frames);
         push(target,nullptr,{a[3]});
         workers.back().paused.swap(s.frames);
@@ -100,18 +101,32 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     need(name.starts_with("pthread_mutex_") && !a.empty() && width(a[0])==128,
          "unsupported pthread operation");
     auto key = concrete(a[0].extract(63,0));
-    check(s.mem.valid(a[0],pointerHandles ? 64 : 40,8,true),"invalid mutex");
+    check(s.mem.valid(a[0],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),true),"invalid mutex");
+    // Clangはホスト向けに翻訳する。初期化子は同じホストのヘッダから取得する。
+    auto initialized = [&](bool allowZero) {
+        static const pthread_mutex_t initial = PTHREAD_MUTEX_INITIALIZER;
+        auto bytes = reinterpret_cast<const unsigned char *>(&initial);
+        bool nonzero = false;
+        for (size_t i=0;i<sizeof(initial);++i) {
+            nonzero |= bytes[i]!=0;
+            auto byte = s.mem.read((a[0]+bv(i,128)).simplify(),1);
+            if (!(byte==bv(bytes[i],8)).simplify().is_true())
+                return false;
+        }
+        return nonzero || allowZero;
+    };
     auto &locks = threads.locks;
     if (name == "pthread_mutex_init") {
         need(a.size()==2 && concrete(a[1])==0,"mutex attributes");
-        check(ctx.bool_val(!locks.count(key) || locks.at(key).destroyed),"mutex already initialized");
+        bool fresh = locks.count(key) ? locks.at(key).destroyed : !initialized(false);
+        check(ctx.bool_val(fresh),"mutex already initialized");
         locks[key] = {};
         ok();
         return;
     }
     if (!locks.count(key)) {
         // 通常の静的初期化子だけを受け付ける。
-        need(pointerHandles && concrete(s.mem.read(a[0],8))==850045863,"mutex initializer");
+        need(initialized(true),"mutex initializer");
         locks[key] = {};
     }
     auto &lock = locks.at(key);
@@ -134,6 +149,8 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         lock.owner.reset();
     } else if (name=="pthread_mutex_destroy") {
         check(ctx.bool_val(!lock.owner),"destroying locked mutex");
+        for (auto &worker : workers)
+            check(ctx.bool_val(worker.locking!=key),"destroying awaited mutex");
         lock.destroyed=true;
     } else
         throw std::domain_error("unsupported mutex operation");
