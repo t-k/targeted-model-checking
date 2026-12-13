@@ -464,10 +464,48 @@ class Machine {
         frame().invocation = ++calls;
         frame().syncAtEntry = s.syncEpoch;
         for (auto &arg : f->args()) {
-            auto &x = args.at(arg.getArgNo());
-            need(!arg.hasByValAttr() && !arg.hasStructRetAttr() && width(x) == bits(arg.getType()),
-                 "unsupported argument layout");
-            bind(&arg, x);
+            auto idx = arg.getArgNo();
+            auto &x = args.at(idx);
+            bool byval = arg.hasByValAttr();
+            bool sret = arg.hasStructRetAttr();
+            need(!(byval && sret) && width(x) == bits(arg.getType()), "unsupported argument layout");
+            if (call) {
+                const auto &attrs = call->getAttributes();
+                need(byval == attrs.hasParamAttr(idx, Attribute::ByVal) &&
+                     sret == attrs.hasParamAttr(idx, Attribute::StructRet),
+                     "incompatible argument layout");
+            }
+            if (byval) {
+                auto *ty = arg.getParamByValType();
+                need(ty && ty->isSized(), "unsupported byval type");
+                auto sz = sizeOf(ty);
+                if (call) {
+                    auto *callTy = call->getAttributes().getParamByValType(idx);
+                    need(callTy && sizeOf(callTy) == sz, "incompatible byval size");
+                }
+                need(sz > 0 && sz <= UINT32_MAX, "invalid byval size");
+                unsigned align = std::max<unsigned>(1, arg.getParamAlign().valueOrOne().value());
+                check(s.mem.valid(x, sz, 1, false), "invalid byval read");
+                access(x, bv(sz, 64), true, false, false);
+                auto copy = s.mem.allocate(bv(sz, 64), Storage::Stack, align);
+                frame().locals.push_back(copy);
+                s.mem.transfer(copy, x, bv(sz, 64), false);
+                bind(&arg, copy);
+            } else if (sret) {
+                auto *ty = arg.getParamStructRetType();
+                need(ty && ty->isSized(), "unsupported sret type");
+                auto sz = sizeOf(ty);
+                if (call) {
+                    auto *callTy = call->getAttributes().getParamStructRetType(idx);
+                    need(callTy && sizeOf(callTy) == sz, "incompatible sret size");
+                }
+                need(sz > 0 && sz <= UINT32_MAX, "invalid sret size");
+                unsigned align = std::max<unsigned>(1, arg.getParamAlign().valueOrOne().value());
+                check(s.mem.valid(x, sz, align, true), "invalid sret write");
+                bind(&arg, x);
+            } else {
+                bind(&arg, x);
+            }
         }
     }
     // 同じブロックのphiは遷移前の値を同時に読む。
@@ -1274,16 +1312,28 @@ bool Machine::execute(bool inArm) {
             }
             return true;
         }
-        if (auto *exact = dyn_cast<PossiblyExactOperator>(inst); exact && exact->isExact()) {
-            need(inst->getOpcode() == Instruction::SDiv && pointerDifference(inst->getOperand(0)) &&
-                 isa<ConstantInt>(inst->getOperand(1)), "exact division or shift");
-            check(z3::srem(a,b) == 0, "inexact pointer distance");
-        }
         if (auto *disjoint = dyn_cast<PossiblyDisjointInst>(inst))
             if (disjoint->isDisjoint())
                 check((a & b) == 0, "disjoint operands");
         auto value = binary(inst->getOpcode(), a, b, wrap && wrap->hasNoSignedWrap(),
                             wrap && wrap->hasNoUnsignedWrap(), verify);
+        if (auto *exact = dyn_cast<PossiblyExactOperator>(inst); exact && exact->isExact()) {
+            switch (inst->getOpcode()) {
+            case Instruction::SDiv:
+                check(z3::srem(a, b) == 0,
+                      pointerDifference(inst->getOperand(0)) ? "inexact pointer distance" : "inexact exact division");
+                break;
+            case Instruction::UDiv:
+                check(z3::urem(a, b) == 0, "inexact exact division");
+                break;
+            case Instruction::LShr:
+            case Instruction::AShr:
+                check(z3::shl(value, b) == a, "inexact exact shift");
+                break;
+            default:
+                throw std::domain_error("exact division or shift");
+            }
+        }
         if (inst->getOpcode() == Instruction::Sub && width(value)>=32)
             wideSubtraction=true;
         if (inst->getOpcode() == Instruction::URem && remainders.size() < 16) {
