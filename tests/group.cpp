@@ -5,11 +5,17 @@
 
 // 親が先に設定した状態と、隔離に失敗した状態を別々に再現する。
 static bool isolated, finished;
+enum class Observation { Missing, Matching, Other, Denied };
+static Observation observation=Observation::Missing;
 static int result;
 static pid_t simulatedGet(pid_t pid) {
     if (!finished)
         return getpgid(pid);
-    errno = ESRCH;
+    if (observation==Observation::Matching)
+        return pid;
+    if (observation==Observation::Other)
+        return getpgrp();
+    errno = observation==Observation::Denied ? EPERM : ESRCH;
     return -1;
 }
 static int simulatedSet(pid_t pid, pid_t group) {
@@ -50,6 +56,13 @@ int main() {
         finished=true;
         assert(supervised(5000, 0, nullptr, work)==code);
     }
+    result=10;
+    observation=Observation::Matching;
+    assert(supervised(5000, 0, nullptr, work)==10);
+    observation=Observation::Other;
+    assert(supervised(5000, 0, nullptr, work)==2);
+    observation=Observation::Denied;
+    assert(supervised(5000, 0, nullptr, work)==2);
     finished=false;
     isolated = false;
     assert(supervised(5000, 0, nullptr, work) == 2);
