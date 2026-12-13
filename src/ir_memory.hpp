@@ -86,6 +86,15 @@ class Memory {
                 f(number - 1, p.ctx().bool_val(true));
             return;
         }
+        // 割り当ての成否や二つのポインタの選択では、両腕に現れない領域に触れない。
+        uint64_t yes, no;
+        if (obj.is_ite() && obj.arg(1).is_numeral_u64(yes) && obj.arg(2).is_numeral_u64(no)) {
+            if (yes && yes <= objects.size())
+                f(yes - 1, obj.arg(0));
+            if (no && no <= objects.size())
+                f(no - 1, !obj.arg(0));
+            return;
+        }
         for (unsigned i = 0; i < objects.size(); ++i)
             f(i, obj == p.ctx().bv_val(i + 1, 32));
     }
@@ -208,8 +217,12 @@ class Memory {
             old.live = (old.live && !(selected && retire)).simplify();
             auto previous = old.size.simplify();
             uint64_t from, to;
-            bool share = previous.is_numeral_u64(from) && size.is_numeral_u64(to) &&
-                         TmcCore_prefix(from,to);
+            bool known = previous.is_numeral_u64(from) && size.is_numeral_u64(to);
+            bool share = known && TmcCore_prefix(from,to);
+            // 先頭への書き込みを丸ごと保持する場合だけ、新しいアドレスに転送値を付け替える。
+            if (known && selected.is_true() && old.last && z3::eq(old.last->address,p) &&
+                TmcCore_prefix(from,old.last->count) && TmcCore_prefix(to,old.last->count))
+                dest.last = Object::Write{next,old.last->value,old.last->count,old.last->pointer};
             auto preserve = [&](const z3::expr &prior, const z3::expr &fresh) {
                 if (share)
                     return selected.is_true() ? prior : z3::ite(selected,prior,fresh);

@@ -43,4 +43,10 @@ theorem outside {α : Type} (old source : Nat → α) (dst src n i : Nat)
   unfold transfer
   split <;> first | omega | rfl
 
+-- 読み出した時点の経路条件で選択肢が確定する。合流後は同じ仮定を要求し直す。
+theorem selectOnPath {α : Type} (guard test polarity : Bool) (yes no : α)
+    (fact : guard = true → test = polarity) (active : guard = true) :
+    (if test then yes else no) = (if polarity then yes else no) := by
+  rw [fact active]
+
 end Tmc.Memory

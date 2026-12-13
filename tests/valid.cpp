@@ -78,5 +78,38 @@ int main(int argc,char **argv) {
         auto p=address(1,i,i+4,i+1);
         assert(copy.valid(p,3,1,false).is_true() && copy.valid(p,4,1,false).is_false());
     }
+    ir::Memory aliases;
+    auto a = aliases.allocate(c.bv_val(8,64),ir::Storage::Heap,4);
+    auto b = aliases.allocate(c.bv_val(8,64),ir::Storage::Heap,4);
+    auto other = aliases.allocate(c.bv_val(8,64),ir::Storage::Heap,4);
+    aliases.write(a,word(3));
+    aliases.write(b,word(4));
+    aliases.write(other,word(5));
+    aliases.write(z3::ite(choice,a,b),word(6));
+    assert(aliases.regions()[2].last);
+    aliases.write(z3::ite(choice,b,c.bv_val(0,128)),word(7));
+    auto second = address(1,0,8,4);
+    aliases.write(z3::ite(choice,second,a),word(8));
+    z3::solver values(c);
+    values.add(aliases.read(a,4) != z3::ite(choice,word(6),word(8)) ||
+               aliases.read(b,4) != z3::ite(choice,word(7),word(6)) ||
+               aliases.read(other,4) != 5 || (choice && aliases.read(second,4) != 8));
+    assert(values.check() == z3::unsat);
+    for (unsigned extent : {3,4,8,16}) {
+        ir::Memory heap;
+        auto src = heap.allocate(c.bv_val(8,64),ir::Storage::Heap,8);
+        heap.write(src,word(77));
+        auto dest = heap.reallocate(src,c.bv_val(extent,64),c.bool_val(true),c.bool_val(false)).simplify();
+        assert(bool(heap.regions().back().last) == (extent >= 4));
+        if (extent >= 4) {
+            assert(z3::eq(heap.regions().back().last->address,dest));
+            assert(heap.read(dest,4).get_numeral_uint64()==77);
+        }
+    }
+    ir::Memory fields;
+    auto src = fields.allocate(c.bv_val(8,64),ir::Storage::Heap,8);
+    fields.write(address(1,0,8,4),word(7));
+    fields.reallocate(src,c.bv_val(8,64),c.bool_val(true),c.bool_val(false));
+    assert(!fields.regions().back().last);
     std::cout<<"Concrete and symbolic access checks passed "<<rows<<" rows\n";
 }

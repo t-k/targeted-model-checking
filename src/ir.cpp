@@ -234,7 +234,22 @@ class Machine {
             throw std::domain_error("unsupported constant expression");
         }
         need(!s.frames.empty() && frame().values.count(v), "unsupported value: " + v->getName().str());
-        return frame().values.at(v);
+        auto value = frame().values.at(v);
+        // 経路で既に確定した選択だけを読み出し時に簡約する。合流後の式には持ち越さない。
+        if (v->getType()->isPointerTy() && value.is_ite()) {
+            auto cond = value.arg(0);
+            bool conjunction = s.guard.is_and();
+            unsigned count = conjunction ? s.guard.num_args() : 1;
+            for (unsigned i=0; i<count && i<64; ++i) {
+                auto fact = conjunction ? s.guard.arg(count-1-i) : s.guard;
+                if (z3::eq(fact,cond))
+                    return value.arg(1);
+                if ((fact.is_not() && z3::eq(fact.arg(0),cond)) ||
+                    (cond.is_not() && z3::eq(cond.arg(0),fact)))
+                    return value.arg(2);
+            }
+        }
+        return value;
     }
     void initialize(const expr &p, const Constant *v) {
         auto *t = v->getType();

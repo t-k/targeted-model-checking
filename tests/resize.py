@@ -16,9 +16,9 @@ def check(body, code=0, reference=True, reason=None):
         p = subprocess.run(args, cwd=tmp, env=dict(os.environ, PATH="/bin:/usr/bin"),
                            capture_output=True, text=True, timeout=20)
         assert p.returncode == code, (body,p)
-        assert ("PASS check" if not code else "Trace for check") in p.stdout, (body,p)
+        assert {0:"PASS check", 10:"Trace for check", 124:"UNKNOWN"}[code] in p.stdout+p.stderr, (body,p)
         if reason:
-            assert reason in p.stdout, (body,p)
+            assert reason in p.stdout+p.stderr, (body,p)
         if reference:
             r = subprocess.run(["cbmc", source, "--function", "check", "--unwind", "8",
                                 "--unwinding-assertions", "--slice-formula"], cwd=tmp,
@@ -85,3 +85,19 @@ variant('size_t count=n?4:((size_t)1<<63);unsigned *q=reallocarray(p,count,4);'
         'if(q){__CPROVER_assert(n && q[3]==n,"copied");free(q);}else free(p);')
 variant('unsigned *q=reallocarray(p,2,4);if(q)q[2]=n;',10)
 print("Resize variants passed")
+check('unsigned a=3,b=4;unsigned *p=n?&a:&b;'
+      'if(n)*p=5;else *p=6;__CPROVER_assert(a==(n?5:3)&&b==(n?4:6),"merge");')
+check('unsigned a=3,b=4;unsigned *p=n?&a:&b;'
+      'if(n)*p=5;else *p=6;__CPROVER_assert(*p==5,"both");',10)
+check(base+'unsigned *q=realloc(p,4);__CPROVER_assume(q!=0);free(q);*q=n;',10,False)
+check(base+'unsigned *q=realloc(p,4);if(q){*q=n;free(q);}else{p[0]=4;free(p);}')
+
+for size in (16,24):
+    check('unsigned **p=malloc(24);__CPROVER_assume(p!=0);p[1]=&n;p[0]=0;'
+          f'unsigned **q=realloc(p,{size});'
+          'if(q){__CPROVER_assert(q[0]==0 && *q[1]==n,"tag");free(q);}else free(p);')
+check('unsigned len=(n&15)+1;unsigned char *p=malloc(len);__CPROVER_assume(p!=0);'
+      'p[len-1]=7;unsigned char *q=realloc(p,len+4);if(q){'
+      '__CPROVER_assert(q[len-1]==7,"end");q[len+3]=9;free(q);}else free(p);')
+check(base+'realloc(p,((size_t)1<<32));',124,False,"allocation exceeds object model")
+print("Resize pointer tags, symbolic source and object budget passed")
