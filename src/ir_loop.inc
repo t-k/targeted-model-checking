@@ -17,9 +17,11 @@ bool Machine::summarize(const BranchInst &branch) {
         }
         if (auto *call = dyn_cast<CallInst>(&inst)) {
             auto *f = call->getCalledFunction();
-            return body && f && f->isDeclaration() && f->getName()=="__CPROVER_assert";
+            return body && f && f->isDeclaration() &&
+                   (f->getName()=="__CPROVER_assert" || f->getIntrinsicID()==Intrinsic::expect ||
+                    (f->isIntrinsic() && f->getName().contains(".with.overflow.")));
         }
-        return isa<ICmpInst, GetElementPtrInst, SelectInst, ZExtInst, SExtInst, TruncInst>(inst) ||
+        return isa<ExtractValueInst, ICmpInst, GetElementPtrInst, SelectInst, ZExtInst, SExtInst, TruncInst>(inst) ||
                (isa<BinaryOperator>(inst) && inst.getType()->isIntegerTy());
     };
     std::vector<const Instruction *> test, body;
@@ -30,12 +32,30 @@ bool Machine::summarize(const BranchInst &branch) {
             return false;
         test.push_back(&inst);
     }
+    // 条件分岐の片側が検査失敗だけを表す場合、通常側に進み、実際の反復で分岐条件を検査する。
+    auto reason = [](const BasicBlock *target) -> string {
+        auto *call = dyn_cast<CallInst>(&target->front());
+        if (!call || !isa_and_nonnull<UnreachableInst>(call->getNextNode()))
+            return {};
+        auto *f = call->getCalledFunction();
+        if (!f || !f->isDeclaration())
+            return {};
+        if (f->getIntrinsicID()==Intrinsic::ubsantrap)
+            return "undefined behavior (UBSan)";
+        auto name = f->getName();
+        name.consume_front("\01_");
+        if (name=="__assert_rtn" || name=="__assert_fail" || name=="__assert" ||
+            name=="__VERIFIER_error" || f->getIntrinsicID()==Intrinsic::trap)
+            return "assertion";
+        return {};
+    };
+    std::map<const BranchInst *,std::pair<unsigned,string>> checks;
     auto *block = branch.getSuccessor(0);
     for (unsigned blocks=0; block!=header; ++blocks) {
         if (blocks>=loop->getNumBlocks() || !loop->contains(block))
             return false;
         auto *br = dyn_cast<BranchInst>(block->getTerminator());
-        if (!br || !br->isUnconditional())
+        if (!br)
             return false;
         for (auto &inst : *block) {
             if (&inst == br)
@@ -44,7 +64,16 @@ bool Machine::summarize(const BranchInst &branch) {
                 return false;
             body.push_back(&inst);
         }
-        block = br->getSuccessor(0);
+        unsigned next = 0;
+        if (br->isConditional()) {
+            next = loop->contains(br->getSuccessor(0)) ? 0 : 1;
+            auto error = reason(br->getSuccessor(1-next));
+            if (error.empty())
+                return false;
+            checks.emplace(br,std::make_pair(next,error));
+            body.push_back(br);
+        }
+        block = br->getSuccessor(next);
     }
     if (body.empty() || body.size()+test.size()>4096)
         return false;
@@ -53,6 +82,13 @@ bool Machine::summarize(const BranchInst &branch) {
     try {
         auto run = [&](const auto &list) {
             for (auto *inst : list) {
+                if (auto *br = dyn_cast<BranchInst>(inst)) {
+                    current = br;
+                    auto &[next,error] = checks.at(br);
+                    auto cond = eval(br->getCondition()) != 0;
+                    check(next==0 ? cond : !cond,error);
+                    continue;
+                }
                 frame().pc = inst;
                 need(execute(), "loop instruction");
             }

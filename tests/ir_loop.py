@@ -18,6 +18,8 @@ def check(source, code=0, ref=True, summary=True, name="check", mode="batch"):
         assert p.returncode==code, (source,p)
         if summary:
             assert "induction=1 " in p.stderr,p
+        if summary is False:
+            assert "induction=0 " in p.stderr,p
         if code:
             assert "Trace for" in p.stdout and not list((Path(tmp)/".tmc").glob("*.ir")),p
         if ref:
@@ -67,9 +69,29 @@ check('void check(void){unsigned a[5];for(unsigned i=0;i<5;i++){a[i]=i;}'
 check('void check(void){unsigned x=0;for(unsigned i=0;i<6;i++){x+=i==4?2u:1u;}'
       '__CPROVER_assert(x==6,"changed");}',10,summary=False)
 check('void check(void){unsigned x=0;for(unsigned i=0;i<0;i++){__CPROVER_assert(0,"unreachable");}}',
-      summary=False)
+      summary=None)
 check('void check(void){unsigned x=0;for(unsigned i=0;i<6;i++){x+=i;}'
       '__CPROVER_assert(x==15,"sum");}')
 check('void f(unsigned *a,unsigned *b){for(unsigned i=0;i<6;i++){*a+=2u;*b+=3u;}}'
       'void check(void){unsigned x=0;f(&x,&x);__CPROVER_assert(x==30,"alias");}')
 print("LLVM induction cache, counterexamples, alias and fallback passed")
+
+check('void check(int n){int x=0;for(int i=0;i<n;++i){x++;}'
+      '__CPROVER_assert(x==(n>0?n:0),"signed");}',ref=False)
+check('void check(void){int x=-3;for(int i=-4;i<=1;i++){x+=2;}'
+      '__CPROVER_assert(x==9,"signed");}')
+check('void check(void){int x=2147483645;for(int i=0;i<4;i++){x+=1;}}',10)
+out = check('void check(void){int x=0;for(int i=0;i<1100000000;++i){x+=2;}}',10,False)
+assert "UBSan" in out and "iteration" in out,out
+check('#include <assert.h>\nvoid check(void){unsigned x=0;for(unsigned i=0;i<6;i++){assert(i!=5u);x++;}}',10)
+check('void check(void){unsigned x=0;for(unsigned i=0;i<6;i++){if(i==3)break;x++;}'
+      '__CPROVER_assert(x==3,"break");}',summary=False)
+check('void check(void){unsigned long long i=0,x=1;while(i<8589934592ull){x+=5ull;i++;}'
+      '__CPROVER_assert(x==42949672961ull,"large");}',ref=False)
+check('void check(void){unsigned n=6,i=0;while(i<n){n--;i++;}'
+      '__CPROVER_assert(i==3,"changing limit");}',summary=False)
+check('void check(void){unsigned i=4294967294u;while(i!=2u){i++;}'
+      '__CPROVER_assert(i==2u,"wrap");}')
+check('void check(void){unsigned a=0;for(unsigned i=0;i<4;i++){a+=2;*(unsigned char*)&a=0;}'
+      '__CPROVER_assert(a==0,"partial overlap");}',summary=False)
+print("Signed loops, checked arithmetic, 64-bit counters and exits passed")

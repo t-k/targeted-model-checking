@@ -78,3 +78,18 @@ for rows in (10, 1000, 1000000):
         counts.append(int(re.search(r"queries=(\d+)", result.stderr)[1]))
         print("transpose", rows, "PASS", f"{elapsed:.4f}s", result.stderr.strip())
 assert len(set(counts)) == 1, counts
+
+# 任意の反復数とポインタ更新、展開上限より後の違反をLLVMで検査する。
+for entry, expected in (("check", 0), ("late", 10)):
+    with tempfile.TemporaryDirectory() as work:
+        start = time.perf_counter()
+        p = subprocess.run([tmc, "--engine", "independent", "--induct", "--stats", "--unwind", "8",
+                            "--timeout-ms", "15000", root/"examples/ir_loop.c", entry],
+                           cwd=work, text=True, capture_output=True)
+        seconds = time.perf_counter()-start
+        assert p.returncode == expected and "induction=1 " in p.stderr, p
+        if expected:
+            assert "iteration = #x000f4240" in p.stdout and "unwinding assertion" not in p.stdout, p
+        else:
+            assert "PASS check" in p.stdout, p
+        print("llvm", entry, f"{seconds:.4f}s", p.stderr.splitlines()[-1])
