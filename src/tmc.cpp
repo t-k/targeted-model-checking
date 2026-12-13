@@ -1,17 +1,20 @@
 #include "contract.hpp"
 #include "native.hpp"
 #include "budget.hpp"
+#include "backend.hpp"
 #include <algorithm>
 #include <cctype>
 
 static void usage() {
-    std::cerr << "usage: tmc [--timeout-ms N] [--engine auto|native|cbmc] [--stats] [--induct] [--full] [--pal MODULE.c] [--unwind N] FILE.c [FUNCTION ...]\n";
+    std::cerr << "usage: tmc [--timeout-ms N] [--engine auto|native|cbmc|smt] [--interval] [--loop-contracts] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] [--unwind N] FILE.c [FUNCTION ...]\n";
 }
 
 static int worker(int argc, char **argv) try {
     string engine="auto";
     bool stats=false, induct=false;
-    bool full = false;
+    Backend backend;
+    bool &full=backend.full;
+    std::vector<string> entries;
     std::vector<fs::path> modules;
     string bound = "8";
     int i = 1;
@@ -19,6 +22,12 @@ static int worker(int argc, char **argv) try {
         string option = argv[i++];
         if (option == "--full") full = true;
         else if (option == "--pal" && i < argc) modules.emplace_back(argv[i++]);
+        else if (option == "--interval") backend.intervals=true;
+        else if (option == "--loop-contracts") backend.contracts=true;
+        else if (option == "--unit" && i<argc) backend.units.emplace_back(argv[i++]);
+        else if (option == "--function" && i<argc) entries.emplace_back(argv[i++]);
+        else if (option.size()>2 && (option.substr(0,2)=="-D" || option.substr(0,2)=="-I"))
+            backend.flags.push_back(option);
         else if (option == "--stats") stats=true;
         else if (option == "--induct") induct=true;
         else if (option == "--engine" && i<argc) engine=argv[i++];
@@ -32,15 +41,16 @@ static int worker(int argc, char **argv) try {
         else if (option == "--unwind" && i < argc) bound = argv[i++];
         else { usage(); return option == "--help" ? 0 : 2; }
     }
-    if ((engine!="auto" && engine!="native" && engine!="cbmc") ||
-        (full && engine=="native") || i == argc || bound.empty() || bound.size() > 9 || bound[0] == '0' ||
+    backend.smt=engine=="smt";
+    if ((engine!="auto" && engine!="native" && engine!="cbmc" && !backend.smt) ||
+        (full && (engine=="native" || backend.smt || backend.needs_goto())) || i == argc || bound.empty() || bound.size() > 9 || bound[0] == '0' ||
         bound.find_first_not_of("0123456789") != string::npos) {
         usage();
         return 2;
     }
     fs::path src = argv[i++];
     if (src.extension() != ".c") throw runtime_error("expected .c input");
-    std::vector<string> entries(argv+i, argv+argc);
+    entries.insert(entries.end(),argv+i, argv+argc);
     if (entries.empty()) entries.push_back("main");
     for (auto &name : entries)
         if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char c) {
@@ -49,7 +59,7 @@ static int worker(int argc, char **argv) try {
 
     auto self = string(argv[0]).find('/') == string::npos ? program(argv[0]) : fs::canonical(argv[0]);
     fs::create_directories(".tmc");
-    if (!full && engine!="cbmc" && modules.empty()) {
+    if (!full && engine!="cbmc" && !backend.required() && modules.empty()) {
         try {
             return native::check(read_file(src),entries,std::stoul(bound),induct,stats,self);
         } catch (const native::Unsupported &) {
@@ -61,28 +71,11 @@ static int worker(int argc, char **argv) try {
         return 124;
     }
     if (stats || induct) std::cerr<<"cbmc: bounded verification, unwind="<<bound<<'\n';
-    auto cbmc = program("cbmc");
-    Temp snapshot(".tmc", ".i"), log(".tmc");
-    if (run({cbmc, "--verbosity", "0", "--preprocess", src}, snapshot.path))
-        throw runtime_error("preprocessing failed");
-    string data = read_file(snapshot.path);
-    if (data.empty() || data[0] != '#') throw runtime_error("unexpected preprocessor output");
-
-
-    Temp linked(".tmc", ".i");
+    Temp log(".tmc");
     string library;
-    if (!modules.empty()) {
-        for (auto &module:modules) library += contract(module, full, self.parent_path())+"\n";
-        linked.write(library);
-    }
-    string base;
-    fs::path sat;
-    if (!full) {
-        sat = self.parent_path() / "tmc-sat";
-        base = "tmc1" + digest(read_file(self)) + digest(read_file(cbmc)) +
-               digest(read_file(sat)) + digest(read_file(program("cadical"))) +
-               digest(data) + digest(library) + digest(bound);
-    }
+    for (auto &module:modules) library += contract(module, full, self.parent_path())+"\n";
+    backend.prepare(src,library,self.parent_path(),bound);
+    auto base=full?string():"tmc2"+digest(read_file(self))+digest(backend.identity);
 
     int status = 0;
     for (auto &entry : entries) {
@@ -93,15 +86,7 @@ static int worker(int argc, char **argv) try {
             std::cout << "HIT " << entry << '\n';
             continue;
         }
-        std::vector<string> cmd{cbmc, snapshot.path, "--function", entry, "--unwind", bound,
-                                "--unwinding-assertions", "--slice-formula", "--trace"};
-        if (!modules.empty()) cmd.push_back(linked.path);
-        if (!full) {
-            if (setenv("TMC_SLOT", (fs::absolute(src).string() + ":" + entry).c_str(), 1))
-                throw runtime_error("setenv");
-            cmd.insert(cmd.end(), {"--external-sat-solver", sat});
-        }
-        int rc = run(cmd, log.path);
+        int rc = backend.verify(entry,bound,log.path);
         string report = read_file(log.path);
         if (rc == 0 && report.find("VERIFICATION SUCCESSFUL") != string::npos) {
             if (!full) publish(file, marker);
@@ -124,7 +109,7 @@ int main(int argc,char **argv) {
     for (int i=1;i<argc && argv[i][0]=='-';++i) {
         string opt=argv[i];
         if (opt=="--cbmc") break;
-        if (opt=="--engine" || opt=="--pal" || opt=="--unwind") { ++i; continue; }
+        if (opt=="--engine" || opt=="--pal" || opt=="--unit" || opt=="--function" || opt=="--unwind") { ++i; continue; }
         if (opt!="--timeout-ms") continue;
         if (++i>=argc) { usage(); return 2; }
         string value=argv[i];
@@ -134,5 +119,18 @@ int main(int argc,char **argv) {
         }
         timeout=std::stoul(value);
     }
-    return supervised(timeout,argc,argv,worker);
+    unsetenv("TMC_TEMP");
+    if (!timeout) return worker(argc,argv);
+    // 子がシグナルで停止しても、監視側がこの実行の一時領域だけを回収する。
+    std::error_code ec;
+    fs::create_directories(".tmc",ec);
+    if (ec) return 2;
+    auto scratch=fs::absolute(".tmc/run.XXXXXX",ec).string();
+    if (ec || !mkdtemp(scratch.data())) return 2;
+    int rc=2;
+    if (!setenv("TMC_TEMP",scratch.c_str(),1) && !setenv("TMPDIR",scratch.c_str(),1))
+        rc=supervised(timeout,argc,argv,worker);
+    fs::remove_all(scratch,ec);
+    if (ec) std::cerr<<"Cannot remove temporary directory: "<<scratch<<'\n';
+    return rc;
 }

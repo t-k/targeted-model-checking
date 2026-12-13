@@ -40,7 +40,9 @@ inline string read_file(const fs::path &path) {
 struct Temp {
     fs::path path;
     explicit Temp(const fs::path &dir, const string &suffix = "") {
-        string name = (dir / ("tmp.XXXXXX" + suffix)).string();
+        auto scratch=getenv("TMC_TEMP");
+        fs::path base=(scratch && dir==".tmc") ? fs::path(scratch) : dir;
+        string name = (base / ("tmp.XXXXXX" + suffix)).string();
         int fd = mkstemps(name.data(), static_cast<int>(suffix.size()));
         if (fd < 0) throw runtime_error("mkstemps: " + name);
         close(fd);

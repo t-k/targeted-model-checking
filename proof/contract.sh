@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 root=${PAL_ROOT:-$HOME/.local/share/toolchains/pal}
-dir=$(mktemp -d .tmc/proof.XXXXXX)
+dir=$(mktemp -d "${TMC_TEMP:-.tmc}/proof.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 mkdir "$dir/cache"
 pal -q --portable -I"$root/test/include" -DC2PULSE --only-function "$2" "$1" -o "$dir"

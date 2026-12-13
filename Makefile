@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/common.hpp src/contract.hpp src/native.hpp src/budget.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/common.hpp src/contract.hpp src/native.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -34,6 +34,9 @@ test: all kernel build/simd
 	pict-check tests/native.pict tests/native.seed.tsv build/native.tsv
 	python3 tests/native.py
 	python3 tests/budget.py
+	pict tests/backend.pict /e:tests/backend.seed.tsv > build/backend.tsv
+	pict-check tests/backend.pict tests/backend.seed.tsv build/backend.tsv
+	python3 tests/backend.py
 	pict tests/cache.pict /e:tests/cache.seed.tsv > build/cases.tsv
 	pict-check tests/cache.pict tests/cache.seed.tsv build/cases.tsv
 	python3 tests/check.py
