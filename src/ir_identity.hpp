@@ -1,0 +1,23 @@
+#pragma once
+#include "common.hpp"
+#include <z3.h>
+
+namespace ir {
+inline string inputPrefix(const fs::path &engine, const string &bound) {
+    return "tmc-ir-v1" + digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(bound);
+}
+
+// 同じ翻訳単位の列でも、入口ごとに成功の記録を分ける。
+struct InputProof {
+    fs::path file;
+    string marker;
+
+    InputProof(const string &identity, const string &entry) {
+        auto key = digest(identity + digest(entry));
+        file = fs::path(".tmc") / (key + ".ir");
+        marker = digest("pass:" + key);
+    }
+
+    bool known() const { return fs::exists(file) && read_file(file) == marker; }
+};
+} // namespace ir

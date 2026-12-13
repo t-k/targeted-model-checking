@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -76,6 +76,7 @@ proof: all | build
 	$(LEAN) proof/Grid.lean
 	$(LEAN) proof/Returns.lean
 	tla2tools -metadir build/returns-states proof/Returns.tla
+	tla2tools -metadir build/batch-states proof/Batch.tla
 	tla2tools -metadir build/grid-states proof/Grid.tla
 	$(LEAN) proof/Array.lean
 	tla2tools -metadir build/array-states proof/Array.tla
@@ -131,8 +132,8 @@ build/ir.o: src/ir.cpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/i
 build/tmc-ir: src/ir_main.cpp build/ir.o
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $^ $(IR_LIBS) -o $@
 
-build/tmc-clang: src/clang.cpp build/ir.o
-	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $^ $(IR_LIBS) -lclang-cpp -o $@
+build/tmc-clang: src/clang.cpp build/ir.o src/ir_identity.hpp
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< build/ir.o $(IR_LIBS) -lclang-cpp -o $@
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@

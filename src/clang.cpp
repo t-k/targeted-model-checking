@@ -1,4 +1,5 @@
 #include "ir_entry.hpp"
+#include "ir_identity.hpp"
 #include <clang/Driver/Compilation.h>
 #include <clang/Driver/Driver.h>
 #include <clang/Frontend/CompilerInstance.h>
@@ -47,20 +48,28 @@ int main(int argc, char **argv) try {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
     std::vector<char *> check{argv[0], argv[1], argv[2], nullptr};
+    auto identity = ir::inputPrefix(argv[0],argv[1]);
     for (int i=start; i<end; i+=2) {
         std::vector<const char *> args(argv+5, argv+start);
         args.insert(args.end(), {"-o", argv[i+1], "-x", "c", argv[i]});
         if (!compile(args))
             return 2;
+        identity += digest(read_file(argv[i+1]));
         check.push_back(argv[i+1]);
     }
     for (int i=end; i<argc; i+=2) {
         check[3] = argv[i];
-        std::ostringstream text;
-        int status = ir::runEntry(check.size(), check.data(), text);
         std::ofstream report(argv[i+1],std::ios::binary);
         report.exceptions(std::ios::failbit | std::ios::badbit);
-        report << status << '\n' << text.str();
+        if (ir::InputProof(identity, argv[i]).known()) {
+            if (string_view(argv[2])=="1")
+                std::cerr << "clang cached " << argv[i] << '\n';
+            report << "CACHED " << argv[i] << '\n';
+        } else {
+            std::ostringstream text;
+            int status = ir::runEntry(check.size(), check.data(), text);
+            report << status << '\n' << text.str();
+        }
         report.close();
     }
     return 0;

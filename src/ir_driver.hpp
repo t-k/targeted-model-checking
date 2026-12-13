@@ -1,6 +1,7 @@
 #pragma once
 #include "ir_cache.hpp"
 #include "ir_batch.hpp"
+#include "ir_identity.hpp"
 #include <memory>
 #include <z3.h>
 
@@ -45,7 +46,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
 
     // 各翻訳単位を一度だけコンパイルし、照合したビットコードそのものを全入口で共有する。
     std::vector<std::unique_ptr<Temp>> bitcode;
-    string identity = "tmc-ir-v1" + digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(bound);
+    string identity = inputPrefix(engine,bound);
     std::vector<std::pair<int,string>> results;
     auto record = [&](const fs::path &path) {
         auto data = read_file(path);
@@ -78,6 +79,11 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         // 全応答を確認してから公開する。途中の不正な応答で先頭だけが成功として残らないようにする。
         for (size_t i=0; i<entries.size(); ++i) {
             auto text = read_file(replies[i]->path);
+            if (text=="CACHED "+entries[i]+"\n" && InputProof(identity,entries[i]).known()) {
+                // 公開前にも再照合する。記録が消えた場合に未検査の入口を成功にしない。
+                results.emplace_back(2,"");
+                continue;
+            }
             int rc = batchCode(text,entries[i]);
             auto report = text.substr(text.find('\n')+1);
             auto copy = report;
@@ -121,10 +127,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     int status = 0;
     for (size_t index=0; index<entries.size(); ++index) {
         const auto &entry = entries[index];
-        auto key = digest(identity + digest(entry));
-        auto file = fs::path(".tmc") / (key + ".ir");
-        auto marker = digest("pass:" + key);
-        if (fs::exists(file) && read_file(file) == marker) {
+        InputProof proof(identity,entry);
+        if (proof.known()) {
             std::cout << "HIT " << entry << '\n';
             continue;
         }
@@ -141,7 +145,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             report = read_file(log.path);
         }
         if (rc == 0 && acceptSlice(report, engine, bound, entry)) {
-            publish(file, marker);
+            publish(proof.file, proof.marker);
         } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
             if (!status)
                 status = 10;

@@ -71,6 +71,13 @@ with tempfile.TemporaryDirectory() as temp:
             assert p.stdout==baseline and b"clang batch" in p.stderr,p
         q = run(args,cwd=work,env=env,capture_output=True)
         assert q.returncode==124 and q.stdout==p.stdout.replace(b"PASS ok",b"HIT ok"),q
+    assert b"clang cached ok" in q.stderr,q
+    single=run(args[:-2],cwd=work,env=env,capture_output=True)
+    assert single.returncode==0 and b"llvm functions=" not in single.stderr,single
+    for marker in (work/".tmc").glob("*.ir"):
+        marker.write_text("bad")
+    repaired=run(args[:-2],cwd=work,env=env,capture_output=True)
+    assert b"llvm slice hit" in repaired.stderr and b"clang cached ok" not in repaired.stderr,repaired
     assert not list((work/".tmc").glob("tmp.*"))
     source.write_text("invalid C")
     assert run(args,cwd=work,env=env,capture_output=True).returncode==2
@@ -90,11 +97,11 @@ mode=Path('mode').read_text()
 Path(sys.argv[-5]).write_bytes(b'BC\\xc0\\xde')
 Path(sys.argv[-3]).write_text('0\\nPASS first\\n'+'e'*64+'\\n')
 if mode=='crash': sys.exit(1)
-Path(sys.argv[-1]).write_text({'bad':'0\\nPASS second\\ninvalid\\n','fake':'0\\nHIT second\\n'+'b'*64+'\\n','empty':''}[mode])
+Path(sys.argv[-1]).write_text({'bad':'0\\nPASS second\\ninvalid\\n','fake':'0\\nHIT second\\n'+'b'*64+'\\n','warm':'CACHED second\\n','empty':''}[mode])
 """)
     helper.chmod(0o700)
     (work/"test.c").write_text("void first(void){} void second(void){}")
-    for mode in ("bad","crash","fake","empty"):
+    for mode in ("bad","crash","fake","warm","empty"):
         (work/"mode").write_text(mode)
         p=run([work/"tmc","--engine","llvm","test.c","first","second"],cwd=work,
               env=dict(os.environ,TMC_CLANG="batch"),capture_output=True)

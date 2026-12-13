@@ -30,11 +30,11 @@ inline bool acceptSlice(string &report, const fs::path &engine, const string &bo
     suffix.pop_back();
     if (suffix.find_first_not_of("0123456789abcdef") != string::npos)
         return false;
-    auto key = sliceKey(engine, bound, entry, suffix);
     if (hit) {
-        if (!knownSlice(key))
+        if (!knownSlice(sliceKey(engine, bound, entry, suffix)))
             return false;
     } else if (commit) {
+        auto key = sliceKey(engine, bound, entry, suffix);
         publish(fs::path(".tmc") / (key + ".slice"), digest("pass:" + key));
     }
     report.resize(split + 1);
