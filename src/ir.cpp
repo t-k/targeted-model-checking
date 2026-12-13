@@ -1,4 +1,5 @@
 #include "ir_math.hpp"
+#include "ir_atomic.hpp"
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
 #include <llvm/Bitcode/BitcodeWriter.h>
@@ -560,8 +561,41 @@ bool Machine::execute() {
         auto p = s.mem.allocate(size.simplify(), Storage::Stack, inst->getAlign().value());
         frame().locals.push_back(p);
         output(p);
+    } else if (auto *inst = dyn_cast<FenceInst>(current)) {
+        sequential(inst->getOrdering(), inst->getSyncScopeID());
+    } else if (isa<AtomicRMWInst, AtomicCmpXchgInst>(current)) {
+        auto *rmw = dyn_cast<AtomicRMWInst>(current);
+        auto *cas = dyn_cast<AtomicCmpXchgInst>(current);
+        if (rmw) {
+            sequential(rmw->getOrdering(),rmw->getSyncScopeID());
+            need(!rmw->isVolatile(), "volatile atomic operation");
+        } else {
+            sequential(cas->getSuccessOrdering(),cas->getSyncScopeID());
+            sequential(cas->getFailureOrdering(),cas->getSyncScopeID());
+            need(!cas->isVolatile(), "volatile compare-exchange");
+        }
+        auto *ty = current->getOperand(1)->getType();
+        need(ty->isIntegerTy() || (ty->isPointerTy() &&
+             (!rmw || rmw->getOperation()==AtomicRMWInst::Xchg)), "atomic operand type");
+        auto p = arg(0), value = arg(1);
+        bool pointer = ty->isPointerTy();
+        unsigned n = pointer ? 8 : bits(ty)/8;
+        auto align = rmw ? rmw->getAlign() : cas->getAlign();
+        check(s.mem.valid(p,n,align.value(),true), "invalid atomic update");
+        auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); });
+        if (rmw) {
+            s.mem.write(p,update(rmw->getOperation(),old,value),pointer);
+            output(old);
+        } else {
+            auto equal = pointer ? resize(old,64)==resize(value,64) : old==value;
+            auto success = cas->isWeak() ? equal && fresh("cas",1)!=0 : equal;
+            s.mem.write(p,z3::ite(success,arg(2),old),pointer);
+            output(z3::concat(bit(success),old));
+        }
     } else if (auto *inst = dyn_cast<StoreInst>(current)) {
-        need(inst->isSimple(), "atomic or volatile store");
+        need(!inst->isVolatile(), "volatile store");
+        if (inst->isAtomic())
+            sequential(inst->getOrdering(), inst->getSyncScopeID());
         auto value = arg(0), p = arg(1);
         unsigned w = bits(inst->getValueOperand()->getType());
         need(width(value) == w, "store width");
@@ -570,7 +604,9 @@ bool Machine::execute() {
               "invalid write");
         s.mem.write(p, value, pointer);
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
-        need(inst->isSimple(), "atomic or volatile load");
+        need(!inst->isVolatile(), "volatile load");
+        if (inst->isAtomic())
+            sequential(inst->getOrdering(), inst->getSyncScopeID());
         bool pointer = inst->getType()->isPointerTy();
         auto w = bits(inst->getType()), n = pointer ? 8 : (w + 7) / 8;
         auto p = arg(0);
@@ -649,8 +685,9 @@ bool Machine::execute() {
         output(z3::ite(arg(0) != 0, arg(1), arg(2)));
     } else if (auto *inst = dyn_cast<ExtractValueInst>(current)) {
         auto *call = dyn_cast<CallInst>(inst->getAggregateOperand());
-        need(call && call->getCalledFunction() &&
-                 call->getCalledFunction()->getName().contains(".with.overflow.") &&
+        need((isa<AtomicCmpXchgInst>(inst->getAggregateOperand()) ||
+              (call && call->getCalledFunction() &&
+               call->getCalledFunction()->getName().contains(".with.overflow."))) &&
                  inst->getNumIndices() == 1,
              "unsupported aggregate");
         auto packed = arg(0);
