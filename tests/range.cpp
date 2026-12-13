@@ -18,11 +18,25 @@ int main() {
                                     int z=op=='+' ? u+v : op=='-' ? u-v : u*v;
                                     safe &= z>=(sign ? -8 : 0) && z<=(sign ? 7 : 15);
                                 }
-                            bool fits=rangeFits(op,{a,b},{c,d},4,sign);
+                            Bounds l{a,b},r{c,d};
+                            bool fits=rangeFits(op,sign ? signedOrder(l,4) : l,sign ? signedOrder(r,4) : r,4,sign);
                             assert(!fits || safe);
                             if (!sign || ((a>=8 || b<8) && (c>=8 || d<8)))
                                 assert(fits==safe);
                         }
+                        auto signedResult=signedArithmetic(op,{a,b},{c,d},4);
+                        bool all=true;
+                        int minimum=15,maximum=0;
+                        for (int x=a;x<=int(b);++x)
+                            for (int y=c;y<=int(d);++y) {
+                                int z=op=='+' ? x+y-8 : op=='-' ? x-y+8 : (x-8)*(y-8)+8;
+                                all &= z>=0 && z<16;
+                                minimum=std::min(minimum,z);
+                                maximum=std::max(maximum,z);
+                            }
+                        assert(rangeFits(op,{a,b},{c,d},4,true)==all);
+                        assert(signedResult.lo==(all ? unsigned(minimum) : 0));
+                        assert(signedResult.hi==(all ? unsigned(maximum) : 15));
                         uint64_t low=15, high=0;
                         for (auto x=a; x<=b; ++x)
                             for (auto y=c; y<=d; ++y) {
@@ -48,13 +62,13 @@ int main() {
     assert(!rangeFits('?',{0,0},{1,1},64,false));
     constexpr auto m = UINT64_MAX;
     constexpr uint64_t top=uint64_t(1)<<63;
-    assert(rangeFits('+',{0,top-2},{1,1},64,true));
-    assert(!rangeFits('+',{0,top-1},{1,1},64,true));
-    assert(!rangeFits('-',{top,top},{1,1},64,true));
-    assert(rangeFits('*',{top,top},{1,1},64,true));
-    assert(!rangeFits('*',{top,top},{m,m},64,true));
+    assert(rangeFits('+',{top,m-1},{top+1,top+1},64,true));
+    assert(!rangeFits('+',{top,m},{top+1,top+1},64,true));
+    assert(!rangeFits('-',{0,0},{top+1,top+1},64,true));
+    assert(rangeFits('*',{0,0},{top+1,top+1},64,true));
+    assert(!rangeFits('*',{0,0},{top-1,top-1},64,true));
     assert(!rangeFits('*',{m,m},{2,2},64,false));
-    assert(rangeFits('*',{0,m},{0,0},64,true));
+    assert(rangeFits('*',{0,m},{top,top},64,true));
     assert(!rangeFits('+',{0,m},{1,1},64,false));
     auto sum = arithmeticRange('+',{m-1,m},{2,2},64);
     assert(sum.lo==0 && sum.hi==1);

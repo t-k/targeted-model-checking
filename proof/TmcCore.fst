@@ -151,13 +151,13 @@ let armCall (declared bundles assertion assumption overflow:bool) (arity:U.t)
   else if U.eq arity 2UL then assertion || overflow
   else assumption && U.eq arity 1UL
 
-// 数学的なbase + to - fromの範囲を、端点自体を折り返さずに判定する。
-let offsetFits (base from to limit:U.t)
+// 位置を距離だけ移動しても両端を越えないことを、折り返しなしで判定する。
+let offsetFits (base distance limit:U.t) (down:bool)
   : Tot (r:bool{r <==> U.v base <= U.v limit /\
-      U.v from <= U.v base + U.v to /\ U.v base + U.v to <= U.v limit + U.v from}) =
+      (if down then U.v distance <= U.v base else U.v base + U.v distance <= U.v limit)}) =
   if U.lt limit base then false
-  else if U.lt to from then U.lte (U.sub from to) base
-  else U.lte (U.sub to from) (U.sub limit base)
+  else if down then U.lte distance base
+  else U.lte distance (U.sub limit base)
 
 // 積の絶対値が上限に収まる条件。除数が0のときは積も0。
 let productFits (a b limit:U.t)
@@ -165,6 +165,4 @@ let productFits (a b limit:U.t)
   if U.eq b 0UL then true
   else (
     FStar.Math.Lemmas.lemma_div_mod (U.v limit) (U.v b);
-    if U.v a * U.v b <= U.v limit then
-      FStar.Math.Lemmas.division_definition_lemma_2 (U.v limit) (U.v b) (U.v a);
     U.lte a (U.div limit b))

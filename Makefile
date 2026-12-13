@@ -187,7 +187,7 @@ IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -l
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_access.inc src/ir_scan.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_access.inc src/ir_scan.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp build/ir.o

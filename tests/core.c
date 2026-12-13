@@ -161,7 +161,8 @@ void check_tail(void) {
 void check_offset(void) {
     uint32_t base,from,to,limit;
     int64_t result=(int64_t)base+to-from;
-    assert(TmcCore_offsetFits(base,from,to,limit)==
+    uint32_t distance=to<from ? from-to : to-from;
+    assert(TmcCore_offsetFits(base,distance,limit,to<from)==
            (base<=limit && result>=0 && result<=limit));
 }
 
@@ -169,4 +170,17 @@ void check_product(void) {
     uint8_t a,b;
     uint16_t limit;
     assert(TmcCore_productFits(a,b,limit)==(a*b<=limit));
+}
+
+// 変異試験では検証済み実装との同値性を全64ビットで比較する。
+void check_product_equivalence(void) {
+    uint64_t a,b,limit;
+    assert(TmcCore_productFits(a,b,limit)==(b==0 || a<=limit/b));
+}
+
+void check_offset_equivalence(void) {
+    uint64_t base,distance,limit;
+    bool down;
+    assert(TmcCore_offsetFits(base,distance,limit,down)==
+           (base<=limit && (down ? distance<=base : distance<=limit-base)));
 }

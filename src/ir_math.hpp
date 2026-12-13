@@ -40,10 +40,10 @@ inline z3::expr arithmetic(unsigned op, const z3::expr &a, const z3::expr &b) {
 inline z3::expr fits(unsigned op, const z3::expr &a, const z3::expr &b, const z3::expr &result,
                      bool sign) {
     auto bits = a.get_sort().bv_size();
-    if (bits<=64 && !(a.is_numeral() && b.is_numeral())) {
+    if (!(a.is_numeral() && b.is_numeral())) {
         Intervals intervals;
-        auto left = intervals.bounds(a);
-        auto right = intervals.bounds(b);
+        auto left = intervals.bounds(a,sign);
+        auto right = intervals.bounds(b,sign);
         char kind = op==llvm::Instruction::Add ? '+' : op==llvm::Instruction::Sub ? '-' : '*';
         if (left && right && rangeFits(kind,*left,*right,bits,sign))
             return a.ctx().bool_val(true);

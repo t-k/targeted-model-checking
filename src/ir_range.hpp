@@ -21,20 +21,34 @@ inline Bounds signedOrder(Bounds a, unsigned bits) {
 inline bool rangeFits(char op, Bounds a, Bounds b, unsigned bits, bool sign) {
     uint64_t limit = UINT64_MAX >> (64-bits);
     uint64_t bias = sign ? uint64_t(1) << (bits-1) : 0;
-    if (sign) {
-        a = signedOrder(a,bits);
-        b = signedOrder(b,bits);
-    }
+    auto step = [&](uint64_t base, uint64_t delta, bool subtract) {
+        auto distance = delta<bias ? bias-delta : delta-bias;
+        return TmcCore_offsetFits(base,distance,limit,(delta<bias)!=subtract);
+    };
     if (op=='+')
-        return TmcCore_offsetFits(a.lo,bias,b.lo,limit) && TmcCore_offsetFits(a.hi,bias,b.hi,limit);
+        return step(a.lo,b.lo,false) && step(a.hi,b.hi,false);
     if (op=='-')
-        return TmcCore_offsetFits(a.lo,b.hi,bias,limit) && TmcCore_offsetFits(a.hi,b.lo,bias,limit);
+        return step(a.lo,b.hi,true) && step(a.hi,b.lo,true);
     auto corner = [&](uint64_t x, uint64_t y) {
         auto left = x<bias ? bias-x : x-bias;
         auto right = y<bias ? bias-y : y-bias;
         return TmcCore_productFits(left,right,(x<bias)!=(y<bias) ? bias : limit-bias);
     };
     return op=='*' && corner(a.lo,b.lo) && corner(a.lo,b.hi) && corner(a.hi,b.lo) && corner(a.hi,b.hi);
+}
+
+// 符号付き順序の区間を保ったまま計算する。64ビット同士の積も符号付き128ビットに収まる。
+inline Bounds signedArithmetic(char op, Bounds a, Bounds b, unsigned bits) {
+    using Wide = __int128;
+    Wide bias = Wide(1) << (bits-1);
+    auto value = [&](uint64_t x, uint64_t y) {
+        Wide u = x-bias, v = y-bias;
+        return (op=='+' ? u+v : op=='-' ? u-v : u*v) + bias;
+    };
+    auto limits = std::minmax({value(a.lo,b.lo),value(a.lo,b.hi),value(a.hi,b.lo),value(a.hi,b.hi)});
+    if (limits.first<0 || limits.second>=2*bias)
+        return {0,UINT64_MAX >> (64-bits)};
+    return {uint64_t(limits.first),uint64_t(limits.second)};
 }
 
 // 1〜64ビットの符号なし演算。区間全体の折り返し回数が等しい場合だけ端点を使える。

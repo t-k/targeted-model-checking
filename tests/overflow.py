@@ -31,23 +31,25 @@ def verify(source, status, binary=tmc, reference=True):
         return {k:int(v) for k,v in re.findall(r"(\w+)=(\d+)",p.stderr)},elapsed
 
 
-def chain(signed, bad):
+def chain(signed, bad, update="s++;"):
     code = "static "+("int" if signed else "unsigned")+" s;void check(unsigned x){s=0;"
     for i in range(24):
-        code+=f'if(x&{1<<i}u){{__CPROVER_assert(x!=0,"arm");s++;}}'
-    return code+f'__CPROVER_assert(s<={23 if bad else 24},"total");}}'
+        code+=f'if(x&{1<<i}u){{__CPROVER_assert(x!=0,"arm");{update}}}'
+    pred=">=" if update!="s++;" else "<="
+    sign="-" if update!="s++;" else ""
+    return code+f'__CPROVER_assert(s{pred}{sign}{23 if bad else 24},"total");}}'
 
 
 if len(sys.argv)>1:
-    for signed,bad in [(True,False),(True,True),(False,False)]:
+    for signed,bad,update in [(True,False,"s++;"),(True,True,"s++;"),(False,False,"s++;"),(True,False,"s--;")]:
         bins=[Path(x).resolve() for x in sys.argv[1:]]
         samples={b:[] for b in bins}
         for i in range(9):
             for b in bins[::1 if i%2==0 else -1]:
-                stats,elapsed=verify(chain(signed,bad),10 if bad else 0,b,False)
+                stats,elapsed=verify(chain(signed,bad,update),10 if bad else 0,b,False)
                 samples[b].append(elapsed)
                 if i==0:
-                    print(signed,bad,b,stats,flush=True)
+                    print(signed,bad,update,b,stats,flush=True)
         for b,times in samples.items():
             print(b,*map(statistics.median,zip(*times)),flush=True)
     sys.exit()
@@ -77,3 +79,8 @@ for bad in (False,True):
     stats,_=verify(chain(True,bad),10 if bad else 0)
     assert stats["paths"]==1 and stats["joins"]==24 and stats["queries"]<=24,stats
 print("Signed branch overflow checks discharged by intervals")
+
+for update in ("s--;", "s+=((x>>27)&1u)?1:-1;"):
+    stats,_=verify(chain(True,False,update),0)
+    assert stats["paths"]==1 and stats["queries"]<=24,stats
+print("Signed intervals across zero passed")

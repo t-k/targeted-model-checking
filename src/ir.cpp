@@ -382,15 +382,12 @@ class Machine {
         if (width(a) > 64 || (a.is_numeral() && b.is_numeral()))
             return compare(pred,a,b);
         Intervals intervals;
-        auto left = intervals.bounds(a);
-        auto right = intervals.bounds(b);
+        bool sign = CmpInst::isSigned(pred);
+        auto left = intervals.bounds(a,sign);
+        auto right = intervals.bounds(b,sign);
         if (!left || !right)
             return compare(pred,a,b);
         auto l = *left, r = *right;
-        if (CmpInst::isSigned(pred)) {
-            l = signedOrder(l,width(a));
-            r = signedOrder(r,width(b));
-        }
         bool result;
         if (pred == CmpInst::ICMP_EQ || pred == CmpInst::ICMP_NE) {
             bool disjoint = l.hi < r.lo || r.hi < l.lo;

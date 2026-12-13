@@ -156,9 +156,9 @@ TmcCore_armCall(
 }
 
 static inline bool
-TmcCore_offsetFits(uint64_t base, uint64_t from, uint64_t to, uint64_t limit)
+TmcCore_offsetFits(uint64_t base, uint64_t distance, uint64_t limit, bool down)
 {
-  return !(limit < base) && (to < from ? from - to <= base : to - from <= limit - base);
+  return !(limit < base) && (down ? distance <= base : distance <= limit - base);
 }
 
 static inline bool TmcCore_productFits(uint64_t a, uint64_t b, uint64_t limit)

@@ -7,49 +7,57 @@
 namespace ir {
 // 演算の両辺が生きている間だけAST番号から区間を引く。合流した経路の共通部分は一度だけたどる。
 struct Intervals {
-    std::unordered_map<unsigned, Bounds> known;
+    std::unordered_map<uint64_t, Bounds> known;
     unsigned budget = 512;
-    std::optional<Bounds> bounds(const z3::expr &x, unsigned depth = 128) {
+    std::optional<Bounds> bounds(const z3::expr &x, bool sign = false, unsigned depth = 128) {
         if (!depth || !budget || !x.is_app() || !x.is_bv() || x.get_sort().bv_size() > 64)
             return {};
-        auto found = known.find(x.id());
+        // 同じ部分式を符号付き・符号なしで参照する場合を区別する。
+        uint64_t key = (uint64_t(x.id())<<1) | sign;
+        auto found = known.find(key);
         if (found != known.end())
             return found->second;
         --budget;
-        auto result = evaluate(x, depth-1);
+        auto result = evaluate(x, depth-1,sign);
         if (result)
-            known.emplace(x.id(), *result);
+            known.emplace(key, *result);
         return result;
     }
-    std::optional<Bounds> evaluate(const z3::expr &x, unsigned depth) {
+    std::optional<Bounds> evaluate(const z3::expr &x, unsigned depth, bool sign) {
+        auto bits = x.get_sort().bv_size();
+        auto kind = x.decl().decl_kind();
+        bool arithmetic = kind==Z3_OP_BADD || kind==Z3_OP_BSUB || kind==Z3_OP_BMUL;
+        if (sign && kind!=Z3_OP_ITE && !arithmetic) {
+            auto raw = evaluate(x,depth,false);
+            if (!raw)
+                return {};
+            return signedOrder(*raw,bits);
+        }
         uint64_t n;
         if (x.is_numeral_u64(n))
             return Bounds{n,n};
-        auto kind = x.decl().decl_kind();
-        auto bits = x.get_sort().bv_size();
         Bounds full{0,UINT64_MAX >> (64-bits)};
         if (kind == Z3_OP_ITE) {
-            auto yes = bounds(x.arg(1),depth);
-            auto no = bounds(x.arg(2),depth);
+            auto yes = bounds(x.arg(1),sign,depth);
+            auto no = bounds(x.arg(2),sign,depth);
             if (!yes || !no)
                 return {};
             return Bounds{std::min(yes->lo,no->lo), std::max(yes->hi,no->hi)};
         }
         if (kind == Z3_OP_ZERO_EXT)
-            return bounds(x.arg(0),depth);
+            return bounds(x.arg(0),false,depth);
         if ((kind == Z3_OP_BUREM || kind == Z3_OP_BUREM_I) &&
             x.arg(1).is_numeral_u64(n) && n)
             return Bounds{0,n-1};
         if (kind == Z3_OP_BLSHR && x.arg(1).is_numeral_u64(n))
             return Bounds{0,n < bits ? full.hi >> n : 0};
         // 未知の部分式でも、そのビット幅の上限は連結やマスクに利用できる。
-        if (kind != Z3_OP_BADD && kind != Z3_OP_BSUB && kind != Z3_OP_BMUL &&
-            kind != Z3_OP_CONCAT && kind != Z3_OP_BAND)
+        if (!arithmetic && kind != Z3_OP_CONCAT && kind != Z3_OP_BAND)
             return full;
-        auto result = bounds(x.arg(0),depth);
+        auto result = bounds(x.arg(0),sign,depth);
         for (unsigned i=1; result && i<x.num_args(); ++i) {
             auto arg = x.arg(i);
-            auto operand = bounds(arg,depth);
+            auto operand = bounds(arg,sign,depth);
             if (!operand)
                 return {};
             if (kind == Z3_OP_CONCAT) {
@@ -58,8 +66,9 @@ struct Intervals {
             } else if (kind == Z3_OP_BAND) {
                 result = Bounds{0,std::min(result->hi,operand->hi)};
             } else {
-                result = arithmeticRange(kind == Z3_OP_BADD ? '+' : kind == Z3_OP_BSUB ? '-' : '*',
-                                         *result,*operand,bits);
+                char op = kind==Z3_OP_BADD ? '+' : kind==Z3_OP_BSUB ? '-' : '*';
+                result = sign ? signedArithmetic(op,*result,*operand,bits)
+                              : arithmeticRange(op,*result,*operand,bits);
             }
         }
         return result;

@@ -127,6 +127,20 @@ static void symbolic(z3::context &ctx) {
                 assert(solver.check()==z3::unsat);
             }
     }
+    auto input=ctx.bv_const("branch",8);
+    auto v=z3::ite(input==0,ctx.bv_val(-1,8),ctx.bv_val(1,8));
+    ir::Intervals mixed;
+    auto negative=mixed.bounds(v,true);
+    auto raw=mixed.bounds(v);
+    assert(negative && negative->lo==127 && negative->hi==129);
+    assert(raw && raw->lo==1 && raw->hi==255);
+    auto q=input & 1;
+    auto near=q+126;
+    auto two=ctx.bv_val(2,8);
+    assert(!ir::math::fits(I::Add,near,two,near+two,true).is_true());
+    assert(ir::math::fits(I::Sub,near,two,near-two,true).is_true());
+    assert(!ir::math::fits(I::Sub,q,two,q-two,false).is_true());
+    assert(ir::math::fits(I::Mul,q,two,q*two,false).is_true());
     auto x=ctx.bv_const("deep",32);
     auto y=x&7;
     ir::Intervals limited;
