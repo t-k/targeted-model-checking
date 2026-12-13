@@ -86,6 +86,7 @@ core-generate: | build
 core-check: all | build
 	sh proof/extract.sh check
 	cbmc -Isrc tests/core.c --function main
+	cbmc -Isrc tests/core.c --function check_stack --unsigned-overflow-check
 	cbmc -Isrc tests/core.c --function check_receipt
 	cbmc -Isrc tests/core.c --function check_pal_publish
 	cbmc -Isrc tests/core.c --function check_access
