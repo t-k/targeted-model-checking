@@ -1,24 +1,39 @@
 #include "contract.hpp"
+#include "native.hpp"
+#include "budget.hpp"
 #include <algorithm>
 #include <cctype>
 
 static void usage() {
-    std::cerr << "usage: tmc [--full] [--pal MODULE.c] [--unwind N] FILE.c [FUNCTION ...]\n";
+    std::cerr << "usage: tmc [--timeout-ms N] [--engine auto|native|cbmc] [--stats] [--induct] [--full] [--pal MODULE.c] [--unwind N] FILE.c [FUNCTION ...]\n";
 }
 
-int main(int argc, char **argv) try {
+static int worker(int argc, char **argv) try {
+    string engine="auto";
+    bool stats=false, induct=false;
     bool full = false;
-    fs::path module;
+    std::vector<fs::path> modules;
     string bound = "8";
     int i = 1;
     while (i < argc && argv[i][0] == '-') {
         string option = argv[i++];
         if (option == "--full") full = true;
-        else if (option == "--pal" && i < argc) module = argv[i++];
+        else if (option == "--pal" && i < argc) modules.emplace_back(argv[i++]);
+        else if (option == "--stats") stats=true;
+        else if (option == "--induct") induct=true;
+        else if (option == "--engine" && i<argc) engine=argv[i++];
+        else if (option == "--timeout-ms" && i<argc) ++i;
+        else if (option == "--cbmc" && (i==2 || (i==4 && string(argv[1])=="--timeout-ms"))) {
+            string path=program("cbmc");
+            argv[i-1]=path.data();
+            execv(path.c_str(),argv+i-1);
+            throw runtime_error("cannot execute cbmc");
+        }
         else if (option == "--unwind" && i < argc) bound = argv[i++];
         else { usage(); return option == "--help" ? 0 : 2; }
     }
-    if (i == argc || bound.empty() || bound.size() > 9 || bound[0] == '0' ||
+    if ((engine!="auto" && engine!="native" && engine!="cbmc") ||
+        (full && engine=="native") || i == argc || bound.empty() || bound.size() > 9 || bound[0] == '0' ||
         bound.find_first_not_of("0123456789") != string::npos) {
         usage();
         return 2;
@@ -32,19 +47,32 @@ int main(int argc, char **argv) try {
             return std::isalnum(c) || c == '_';
         })) throw runtime_error("invalid entry point");
 
-    auto cbmc = program("cbmc");
+    auto self = string(argv[0]).find('/') == string::npos ? program(argv[0]) : fs::canonical(argv[0]);
     fs::create_directories(".tmc");
+    if (!full && engine!="cbmc" && modules.empty()) {
+        try {
+            return native::check(read_file(src),entries,std::stoul(bound),induct,stats,self);
+        } catch (const native::Unsupported &) {
+            if (stats) std::cerr<<"native: unsupported translation unit or inconclusive solver\n";
+        }
+    }
+    if (engine=="native") {
+        std::cerr<<"UNKNOWN native\n";
+        return 124;
+    }
+    if (stats || induct) std::cerr<<"cbmc: bounded verification, unwind="<<bound<<'\n';
+    auto cbmc = program("cbmc");
     Temp snapshot(".tmc", ".i"), log(".tmc");
     if (run({cbmc, "--verbosity", "0", "--preprocess", src}, snapshot.path))
         throw runtime_error("preprocessing failed");
     string data = read_file(snapshot.path);
     if (data.empty() || data[0] != '#') throw runtime_error("unexpected preprocessor output");
 
-    auto self = string(argv[0]).find('/') == string::npos ? program(argv[0]) : fs::canonical(argv[0]);
+
     Temp linked(".tmc", ".i");
     string library;
-    if (!module.empty()) {
-        library = contract(module, full, self.parent_path());
+    if (!modules.empty()) {
+        for (auto &module:modules) library += contract(module, full, self.parent_path())+"\n";
         linked.write(library);
     }
     string base;
@@ -67,7 +95,7 @@ int main(int argc, char **argv) try {
         }
         std::vector<string> cmd{cbmc, snapshot.path, "--function", entry, "--unwind", bound,
                                 "--unwinding-assertions", "--slice-formula", "--trace"};
-        if (!module.empty()) cmd.push_back(linked.path);
+        if (!modules.empty()) cmd.push_back(linked.path);
         if (!full) {
             if (setenv("TMC_SLOT", (fs::absolute(src).string() + ":" + entry).c_str(), 1))
                 throw runtime_error("setenv");
@@ -89,4 +117,22 @@ int main(int argc, char **argv) try {
 } catch (const std::exception &e) {
     std::cerr << "tmc: " << e.what() << '\n';
     return 2;
+}
+
+int main(int argc,char **argv) {
+    unsigned timeout=0;
+    for (int i=1;i<argc && argv[i][0]=='-';++i) {
+        string opt=argv[i];
+        if (opt=="--cbmc") break;
+        if (opt=="--engine" || opt=="--pal" || opt=="--unwind") { ++i; continue; }
+        if (opt!="--timeout-ms") continue;
+        if (++i>=argc) { usage(); return 2; }
+        string value=argv[i];
+        if (value.empty() || value.size()>9 || value[0]=='0' ||
+            value.find_first_not_of("0123456789")!=string::npos || timeout) {
+            usage(); return 2;
+        }
+        timeout=std::stoul(value);
+    }
+    return supervised(timeout,argc,argv,worker);
 }

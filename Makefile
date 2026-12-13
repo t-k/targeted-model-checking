@@ -12,25 +12,36 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/common.hpp src/contract.hpp | build build/tmc-prove
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDLIBS) -o $@
+build/tmc: src/tmc.cpp src/common.hpp src/contract.hpp src/native.hpp src/budget.hpp | build build/tmc-prove
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-build/tmc-sat: src/sat.cpp src/common.hpp build/reuse.o | build
+build/tmc-sat: src/sat.cpp src/simd.hpp src/common.hpp build/reuse.o | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< build/reuse.o $(LDLIBS) -o $@
 
 kernel: | build
 	$(CC) $(CFLAGS) tests/kernel.c src/reuse.c -o build/kernel
 	build/kernel
 
-test: all kernel
+build/simd: tests/simd.cpp src/simd.hpp build/reuse.o
+	$(CXX) $(CXXFLAGS) -Isrc $< build/reuse.o -o $@
+
+test: all kernel build/simd
+	build/simd
+	pict tests/native.pict /e:tests/native.seed.tsv > build/native.tsv
+	pict-check tests/native.pict tests/native.seed.tsv build/native.tsv
+	python3 tests/native.py
+	python3 tests/budget.py
 	pict tests/cache.pict /e:tests/cache.seed.tsv > build/cases.tsv
 	pict-check tests/cache.pict tests/cache.seed.tsv build/cases.tsv
 	python3 tests/check.py
 
+LEAN ?= $(HOME)/.elan/bin/lean +leanprover/lean4:v4.36.0
 proof: all | build
+	$(LEAN) proof/Simd.lean
+	tla2tools -metadir build/budget-states proof/Budget.tla
 	tla2tools -metadir build/states proof/Cache.tla
 	cbmc src/reuse.c tests/kernel.c --unwind 9 --unwinding-assertions
 	sh proof/verify.sh
