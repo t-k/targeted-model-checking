@@ -503,6 +503,7 @@ class Executor : public Cursor {
     }
 };
 
+#include "native_grid.inc"
 #include "native_array.inc"
 
 // 最初の2回は候補の生成にだけ使う。任意のkで本文を再実行して保存性を確認する。
@@ -561,6 +562,9 @@ inline void Executor::loop(bool counted, unsigned depth) {
     }
     expect(")");
     auto body = pos;
+    // 内側の試行実行を記録から外し、任意の反復でのアクセスだけを親へ渡す。
+    auto parent = recording;
+    recording = nullptr;
     auto initial = vars;
     auto outer = path;
     auto run = [&] {
@@ -592,10 +596,13 @@ inline void Executor::loop(bool counted, unsigned depth) {
     auto entered = normal(binary(cmp, initial.at(index), Value{limit}).bits != bv(0));
     // 閉形式を作れない場合でも、実際に到達する初回の違反は失わない。
     auto before = report;
+    if (!saved.empty())
+        probe=true;
     path = outer && entered;
     run();
     path = outer;
     if (entered.is_false() || !report.trace.empty()) {
+        recording=parent;
         --loopLevel;
         vars = initial;
         if (counted)
@@ -673,6 +680,15 @@ inline void Executor::loop(bool counted, unsigned depth) {
     probe = wasProbe;
 
     auto finalArrays = saved;
+    if (parent) {
+        recording=parent;
+        parent->axes.push_back(k);
+        path=outer && z3::ult(k,n);
+        vars=stateAt(k,quadratic ? triangle(k) : bv(0));
+        run();
+        path=outer;
+        parent->axes.pop_back();
+    }
     if (!probe) {
         if (!induct)
             verify(z3::ult(n, bv(unwind)), "unwinding assertion");
@@ -681,6 +697,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
         if (!saved.empty() && loopLevel == 1) {
             // 実際の反復範囲で依存関係を先に確認し、成立した場合だけ反例を報告する。
             Events events;
+            events.axes.push_back(k);
             recording = &events;
             probe = true;
             vars = current;

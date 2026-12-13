@@ -65,7 +65,7 @@ inline Value Executor::load(const string &name, const z3::expr &at) {
 }
 
 inline void Executor::store(const string &name, const z3::expr &at, const z3::expr &value) {
-    require(loopLevel <= 1);
+
     if (recording)
         recording->accesses.push_back({name, at, path, value,recording->axes});
     auto &element = arrays.at(name).element;
@@ -75,6 +75,9 @@ inline void Executor::store(const string &name, const z3::expr &at, const z3::ex
 template <class Prove>
 inline Executor::Arrays Executor::summarize(Arrays initial, const Events &events, const z3::expr &k,
                                             Prove prove) {
+    for (auto &a : events.accesses)
+        if (a.value && (events.nested || initial.at(a.name).shape.size()>1))
+            return grid(std::move(initial),events,prove);
     auto earlier = ctx.bv_const("@previous", 32);
     for (auto &write : events.accesses) {
         if (!write.value)
