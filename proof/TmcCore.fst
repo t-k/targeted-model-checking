@@ -85,10 +85,11 @@ let arm (same_loop header back at_end straight hazard:bool)
   else if straight && not hazard then 1ul
   else 0ul
 
-// 合流後の端点は元のどちらかで、両方の区間を外側から覆う。
-let envelope (upper:bool) (a b:U.t)
-  : Tot (r:U.t{(U.v r = U.v a \/ U.v r = U.v b) /\
-      (if upper then U.v a <= U.v r /\ U.v b <= U.v r
-       else U.v r <= U.v a /\ U.v r <= U.v b)}) =
-  if U.lt a b then (if upper then b else a)
-  else (if upper then a else b)
+// 端点を更新するのは区間が厳密に広がる場合だけ。更新後は両方の値を覆う。
+let widens (upper:bool) (prior incoming:U.t)
+  : Tot (r:bool{
+      (r <==> (if upper then U.v prior < U.v incoming else U.v incoming < U.v prior)) /\
+      (let result = if r then U.v incoming else U.v prior in
+       if upper then U.v prior <= result /\ U.v incoming <= result
+       else result <= U.v prior /\ result <= U.v incoming)}) =
+  if upper then U.lt prior incoming else U.lt incoming prior

@@ -9,8 +9,10 @@ inline void Executor::merge(const z3::expr &test, const State &yes, const Arrays
         auto &a = yes.at(name);
         if (!z3::eq(a.bits,v.bits))
             v.bits = z3::ite(test,a.bits,v.bits);
-        v.range = {TmcCore_envelope(false,a.range.lo,v.range.lo),
-                   TmcCore_envelope(true,a.range.hi,v.range.hi)};
+        if (TmcCore_widens(false,v.range.lo,a.range.lo))
+            v.range.lo = a.range.lo;
+        if (TmcCore_widens(true,v.range.hi,a.range.hi))
+            v.range.hi = a.range.hi;
     }
     if (!probe)
         ++report.joins;

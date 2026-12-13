@@ -9,7 +9,9 @@ int main(void) {
     uint32_t n,m;
     bool same,store,load;
     bool upper;
-    assert(TmcCore_envelope(upper,a,b)==(upper ? (a>b?a:b) : (a<b?a:b)));
+    bool widen=TmcCore_widens(upper,a,b);
+    assert(widen==(upper ? a<b : b<a));
+    assert((widen ? b : a)==(upper ? (a>b?a:b) : (a<b?a:b)));
     bool loop,header,back,end,straight,effect;
     uint32_t action=TmcCore_arm(loop,header,back,end,straight,effect);
     assert(action==((loop && !header && !back) ? (end ? 2 : (straight && !effect)) : 0));

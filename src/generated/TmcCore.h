@@ -84,9 +84,9 @@ TmcCore_arm(bool same_loop, bool header, bool back, bool at_end, bool straight, 
   return !same_loop || header || back ? 0U : at_end ? 2U : straight && !hazard ? 1U : 0U;
 }
 
-static inline uint64_t TmcCore_envelope(bool upper, uint64_t a, uint64_t b)
+static inline bool TmcCore_widens(bool upper, uint64_t prior, uint64_t incoming)
 {
-  return a < b ? upper ? b : a : upper ? a : b;
+  return upper ? prior < incoming : incoming < prior;
 }
 
 
