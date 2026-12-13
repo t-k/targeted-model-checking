@@ -1,7 +1,24 @@
 #pragma once
 #include <string>
+#include <algorithm>
 
 namespace ir {
+inline unsigned workers(unsigned units, bool serial) {
+    if (serial)
+        return 1;
+    return std::min(units,4u);
+}
+
+inline std::string sdkPath(std::string path) {
+    if (!path.empty() && path.back()=='\n')
+        path.pop_back();
+    if (!path.empty() && path.back()=='\r')
+        path.pop_back();
+    if (path.empty() || path.front()!='/' || path.find_first_of("\r\n\0",0,3)!=std::string::npos)
+        return {};
+    return path;
+}
+
 // 成功応答に続く指紋は共通のacceptSliceで照合する。
 inline int batchCode(const std::string &text, const std::string &name) {
     if (text.rfind("0\nPASS "+name+"\n",0)==0 || text.rfind("0\nHIT "+name+"\n",0)==0)

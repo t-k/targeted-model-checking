@@ -3,7 +3,9 @@
 #include <clang/Driver/Compilation.h>
 #include <clang/Driver/Driver.h>
 #include <clang/Frontend/CompilerInstance.h>
-#include <clang/FrontendTool/Utils.h>
+#include "ir_batch.hpp"
+#include <clang/CodeGen/CodeGenAction.h>
+#include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Host.h>
 #include <filesystem>
@@ -32,7 +34,11 @@ static bool compile(std::vector<const char *> args) {
     clang::CompilerInstance instance(inv);
     instance.createVirtualFileSystem();
     instance.createDiagnostics();
-    return clang::ExecuteCompilerInvocation(&instance) && !instance.getDiagnostics().hasErrorOccurred();
+    // コマンドラインのグローバル設定を再解析せず、各入力に別のLLVMContextを使う。
+    if (inv->getFrontendOpts().ProgramAction!=clang::frontend::EmitBC)
+        return false;
+    clang::EmitBCAction emit;
+    return instance.ExecuteAction(emit) && !instance.getDiagnostics().hasErrorOccurred();
 }
 
 // 各入力と各入口に専用の出力先を使う。永続キャッシュへの公開は親だけが行う。
@@ -49,11 +55,44 @@ int main(int argc, char **argv) try {
     llvm::InitializeNativeTargetAsmPrinter();
     std::vector<char *> check{argv[0], argv[1], argv[2], nullptr};
     auto identity = ir::inputPrefix(argv[0],argv[1]);
-    for (int i=start; i<end; i+=2) {
-        std::vector<const char *> args(argv+5, argv+start);
-        args.insert(args.end(), {"-o", argv[i+1], "-x", "c", argv[i]});
-        if (!compile(args))
+    std::vector<const char *> base(argv+5,argv+start);
+    string sdk;
+    if (argv[4][0]=='+') {
+        sdk = ir::sdkPath(string(std::istreambuf_iterator<char>(std::cin),{}));
+        auto flag = std::find_if(base.begin(),base.end(),[](const char *arg) {
+            return string_view(arg)=="-isysroot";
+        });
+        if (sdk.empty() || flag==base.end() || ++flag==base.end() || **flag)
             return 2;
+        *flag = sdk.c_str();
+        if (string_view(argv[2])=="1")
+            std::cerr << "parallel sdk\n";
+    }
+    auto mode = getenv("TMC_CLANG");
+    auto workers = ir::workers(units,mode && string_view(mode)=="serial");
+    if (string_view(argv[2])=="1")
+        std::cerr << "clang workers=" << workers << '\n';
+    auto translate = [&](int i) {
+        auto args = base;
+        args.insert(args.end(), {"-o", argv[i+1], "-x", "c", argv[i]});
+        return compile(args);
+    };
+    if (workers==1) {
+        for (int i=start; i<end; i+=2)
+            if (!translate(i))
+                return 2;
+    } else {
+        llvm::StdThreadPool pool(llvm::hardware_concurrency(workers));
+        std::vector<std::shared_future<bool>> tasks;
+        for (int i=start; i<end; i+=2)
+            tasks.push_back(pool.async([&,i] { return translate(i); }));
+        pool.wait();
+        for (auto &task : tasks)
+            if (!task.get())
+                return 2;
+    }
+    // 翻訳の完了順はリンク順やキャッシュの識別子に影響させない。
+    for (int i=start; i<end; i+=2) {
         identity += digest(read_file(argv[i+1]));
         check.push_back(argv[i+1]);
     }

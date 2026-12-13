@@ -86,7 +86,11 @@ inline fs::path program(const string &name) {
     throw runtime_error("missing executable: " + name);
 }
 
-inline pid_t launch(const std::vector<string> &args, const fs::path &output, const fs::path &input = {}) {
+struct Streams {
+    int in = -1, out = -1;
+};
+
+inline pid_t launch(const std::vector<string> &args, const fs::path &output, const fs::path &input = {}, Streams streams = {}) {
     std::vector<char *> argv;
     for (auto &a : args)
         argv.push_back(const_cast<char *>(a.c_str()));
@@ -96,8 +100,12 @@ inline pid_t launch(const std::vector<string> &args, const fs::path &output, con
     if (pid < 0)
         throw runtime_error("fork");
     if (!pid) {
-        if (!input.empty() && !freopen(input.c_str(), "rb", stdin)) _exit(126);
-        if (!freopen(output.c_str(), "wb", stdout))
+        if (streams.in >= 0) {
+            if (dup2(streams.in, STDIN_FILENO)<0) _exit(126);
+        } else if (!input.empty() && !freopen(input.c_str(), "rb", stdin)) _exit(126);
+        if (streams.out >= 0) {
+            if (dup2(streams.out, STDOUT_FILENO)<0) _exit(126);
+        } else if (!freopen(output.c_str(), "wb", stdout))
             _exit(126);
         execv(argv[0], argv.data());
         _exit(127);
@@ -108,8 +116,8 @@ inline pid_t launch(const std::vector<string> &args, const fs::path &output, con
 class Child {
     pid_t pid;
   public:
-    Child(const std::vector<string> &args, const fs::path &output, const fs::path &input = {})
-        : pid(launch(args, output, input)) {}
+    Child(const std::vector<string> &args, const fs::path &output, const fs::path &input = {}, Streams streams = {})
+        : pid(launch(args, output, input, streams)) {}
     Child(const Child &) = delete;
     Child &operator=(const Child &) = delete;
     ~Child() {

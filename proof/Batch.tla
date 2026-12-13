@@ -1,11 +1,15 @@
 ---- MODULE Batch ----
 EXTENDS Naturals
-VARIABLES compiled, checked, published, failed, valid
-Inputs == 1..2
+VARIABLES compiled, checked, published, failed, valid, ready
+Inputs == 1..4
 Entries == 1..3
-Init == /\ compiled = {} /\ checked = {} /\ published = {}
+Init == /\ ready = {}
+        /\ compiled = {} /\ checked = {} /\ published = {}
         /\ failed = FALSE /\ valid \in SUBSET Entries
-Translate == /\ compiled # Inputs
+Start == /\ \E i \in {"sdk","compiler"} \ ready : ready' = ready \cup {i}
+         /\ UNCHANGED <<compiled,checked,published,failed>>
+Translate == /\ ready = {"sdk","compiler"}
+             /\ compiled # Inputs
              /\ \E i \in Inputs \ compiled : compiled' = compiled \cup {i}
              /\ UNCHANGED <<checked, published, failed>>
 Check == /\ compiled = Inputs
@@ -19,7 +23,8 @@ Publish == /\ checked = Entries
 Abort == /\ published = {} /\ failed' = TRUE
          /\ UNCHANGED <<compiled, checked, published>>
 Next == /\ UNCHANGED valid
-        /\ IF failed \/ published = Entries THEN UNCHANGED <<compiled, checked, published, failed>>
-           ELSE Translate \/ Check \/ Publish \/ Abort
-Safe == published # {} => (compiled = Inputs /\ checked = Entries /\ valid = Entries /\ ~failed)
+        /\ IF failed \/ published = Entries
+           THEN UNCHANGED <<compiled, checked, published, failed, ready>>
+           ELSE Start \/ (UNCHANGED ready /\ (Translate \/ Check \/ Publish \/ Abort))
+Safe == published # {} => (ready = {"sdk","compiler"} /\ compiled = Inputs /\ checked = Entries /\ valid = Entries /\ ~failed)
 ====

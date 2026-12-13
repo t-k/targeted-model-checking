@@ -185,7 +185,7 @@ with tempfile.TemporaryDirectory() as work:
     print("Counterexample after 20 calls confirmed")
 
 # 同じ入力でプロセスの構成だけを切り替え、初回と変更なしの再検証を対で測る。
-for units, count in [(1, 1), (2, 1), (9, 1), (1, 8)]:
+for units, count in [(1, 1), (2, 1), (9, 1), (33, 1), (1, 8)]:
     with tempfile.TemporaryDirectory() as tmp:
         files = [Path(tmp)/f"unit{i}.c" for i in range(units)]
         args = []
@@ -198,7 +198,7 @@ for units, count in [(1, 1), (2, 1), (9, 1), (1, 8)]:
         files[0].write_text(proto+"".join(
             f'void {name}(unsigned x){{unsigned y=x;{calls}__CPROVER_assert(x==y+{units-1}u,"sum");}}'
             for name in entries))
-        for mode in ("external", "batch"):
+        for mode in ("external", "serial", "batch"):
             samples = {"PASS": [], "HIT": []}
             for _ in range(5):
                 with tempfile.TemporaryDirectory() as cwd:
@@ -212,7 +212,7 @@ for units, count in [(1, 1), (2, 1), (9, 1), (1, 8)]:
                         after = resource.getrusage(resource.RUSAGE_CHILDREN)
                         assert p.returncode == 0 and p.stdout.splitlines() == [
                             f"{verdict} {name}" for name in entries], p
-                        assert ("clang batch" in p.stderr) == (mode == "batch"), p
+                        assert ("clang batch" in p.stderr) == (mode != "external"), p
                         times.append((wall, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
             print(f"units={units} entries={count} {mode} cold/warm wall,cpu ms",
                   *(round(1000*statistics.median(xs), 2) for times in samples.values() for xs in zip(*times)))

@@ -3,10 +3,51 @@
 #include "ir_batch.hpp"
 #include "ir_identity.hpp"
 #include <memory>
+#include <fcntl.h>
 #include <set>
 #include <z3.h>
 
 namespace ir {
+
+#ifdef __APPLE__
+// SDKの標準出力を直接ヘルパーに渡す。両方が正常終了するまで結果は採用しない。
+inline bool compileWithSdk(const std::vector<string> &command, const fs::path &log) {
+    struct Pipe {
+        int fd[2] = {-1,-1};
+        ~Pipe() { for (int f : fd) if (f>=0) close(f); }
+    } channel;
+    if (pipe(channel.fd))
+        throw runtime_error("SDK pipe");
+    auto &[reader,writer] = channel.fd;
+    for (int &fd : channel.fd) {
+        // 呼び出し側が標準入力などを閉じていても、転送用の記述子と重ねない。
+        if (fd<=2) {
+            int copy = fcntl(fd,F_DUPFD_CLOEXEC,3);
+            if (copy<0)
+                throw runtime_error("SDK descriptor");
+            close(fd);
+            fd = copy;
+        } else if (fcntl(fd,F_SETFD,FD_CLOEXEC)) {
+            throw runtime_error("SDK descriptor");
+        }
+    }
+    Child compiler(command,log,{},Streams{reader,-1});
+    close(reader);
+    reader = -1;
+    try {
+        Child sdk({"/usr/bin/xcrun","--show-sdk-path"},{},{},Streams{-1,writer});
+        close(writer);
+        writer = -1;
+        return sdk.finish()==0 && compiler.finish()==0;
+    } catch (...) {
+        if (writer>=0) {
+            close(writer);
+            writer = -1;
+        }
+        throw;
+    }
+}
+#endif
 
 // パスの異なる一時ヘッダがデバッグ情報を変えないよう、宣言の出所を固定する。
 inline int drive(const std::vector<fs::path> &sources, const std::vector<string> &flags,
@@ -33,13 +74,15 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                                 "-fsanitize=array-bounds,signed-integer-overflow,shift,integer-divide-by-zero",
                                 "-fsanitize-trap=all", "-include", fs::absolute(decl.path)};
 #ifdef __APPLE__
-    if (run({"/usr/bin/xcrun", "--show-sdk-path"}, log.path))
-        throw runtime_error("cannot locate macOS SDK");
-    auto sdk = read_file(log.path);
-    while (!sdk.empty() && (sdk.back() == '\n' || sdk.back() == '\r'))
-        sdk.pop_back();
-    if (sdk.empty())
-        throw runtime_error("missing macOS SDK path");
+    bool parallelSdk = combined && (!mode || string_view(mode)!="serial");
+    string sdk;
+    if (!parallelSdk) {
+        if (run({"/usr/bin/xcrun", "--show-sdk-path"}, log.path))
+            throw runtime_error("cannot locate macOS SDK");
+        sdk = sdkPath(read_file(log.path));
+        if (sdk.empty())
+            throw runtime_error("missing macOS SDK path");
+    }
     options.insert(options.end(), {"-isysroot", sdk});
 #endif
     auto baseOptions=options;
@@ -72,7 +115,15 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             replies.push_back(std::make_unique<Temp>(".tmc"));
             command.insert(command.end(),{entry,replies.back()->path});
         }
-        if (run(command,log.path)) {
+        bool success;
+#ifdef __APPLE__
+        if (parallelSdk) {
+            command[4] = "+" + command[4];
+            success = compileWithSdk(command,log.path);
+        } else
+#endif
+            success = run(command,log.path)==0;
+        if (!success) {
             std::cerr << "tmc: clang batch failed\n";
             return 2;
         }

@@ -134,7 +134,7 @@ build/ir.o: src/ir.cpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_r
 build/tmc-ir: src/ir_main.cpp build/ir.o
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $^ $(IR_LIBS) -o $@
 
-build/tmc-clang: src/clang.cpp build/ir.o src/ir_identity.hpp
+build/tmc-clang: src/clang.cpp build/ir.o src/ir_identity.hpp src/ir_batch.hpp src/common.hpp
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< build/ir.o $(IR_LIBS) -lclang-cpp -o $@
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
