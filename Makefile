@@ -126,7 +126,7 @@ LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/ir.o: src/ir.cpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp build/ir.o

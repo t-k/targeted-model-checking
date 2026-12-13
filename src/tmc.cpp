@@ -99,11 +99,11 @@ static int worker(int argc, char **argv) try {
         library+=contract(module,full,self.parent_path(),attemptIR)+"\n";
     int status=0;
     if(attemptIR) {
-        if(induct || stats) std::cerr<<"llvm: bounded verification, unwind="<<bound<<'\n';
+        if(induct || stats) std::cerr<<(induct ? "llvm: induction with bounded fallback, unwind=" : "llvm: bounded verification, unwind=")<<bound<<'\n';
         auto sources=backend.units;
         sources.insert(sources.begin(),src);
         std::vector<string> deferred;
-        status=ir::drive(sources,backend.flags,entries,bound,stats,self.parent_path(),library,
+        status=ir::drive(sources,backend.flags,entries,induct ? bound+"i" : bound,stats,self.parent_path(),library,
                          irEnabled?nullptr:&deferred);
         if(irEnabled || deferred.empty() || status==2) return status;
         entries=std::move(deferred);

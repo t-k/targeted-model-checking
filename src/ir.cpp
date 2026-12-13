@@ -1,4 +1,5 @@
 #include "ir_entry.hpp"
+#include "ir_loop.hpp"
 #include "ir_math.hpp"
 #include "ir_atomic.hpp"
 #include "ir_threads.hpp"
@@ -76,7 +77,12 @@ class Machine {
     std::map<const Function *, expr> code;
     const Instruction *current = nullptr;
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
-    bool stats;
+    bool stats, induct, sampling = false;
+    unsigned summaries = 0;
+    std::optional<expr> ordinal;
+    using Writes = std::vector<std::pair<expr,expr>>;
+    Writes *writes = nullptr;
+    bool summarize(const BranchInst &branch);
     uint64_t calls = 0, returns = 0, ranges = 0;
     bool pointerHandles = false, combineReturns = true;
     Seen seen;
@@ -122,13 +128,15 @@ class Machine {
         return result == z3::sat;
     }
     void check(const expr &condition, const string &why) {
-        if (condition.simplify().is_true())
+        if (sampling || condition.simplify().is_true())
             return;
         if (!possible(s.guard && !condition, true))
             return;
         auto model = solver.get_model();
         std::ostringstream out;
         out << why << "\n";
+        if (ordinal)
+            out << "  iteration = " << model.eval(*ordinal,true) << "\n";
         if (current) {
             if (auto loc = current->getDebugLoc())
                 out << loc->getFilename().str() << ":" << loc.getLine() << ":" << loc.getCol() << "\n";
@@ -536,7 +544,8 @@ class Machine {
     bool execute();
 
   public:
-    Machine(const DataLayout &dl, unsigned b, bool verbose) : layout(dl), bound(b), stats(verbose) {}
+    Machine(const DataLayout &dl, unsigned b, bool verbose, bool induction)
+        : layout(dl), bound(b), stats(verbose), induct(induction) {}
     void run(Module &m, Function *entry) {
         need(layout.isLittleEndian() && layout.getPointerSizeInBits() == 64, "target layout");
         // データ領域の番号と重複しない上位ビットを関数に割り当てる。
@@ -595,12 +604,13 @@ class Machine {
     ~Machine() {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
-                      << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
+                      << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
                       << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " revisits=" << revisits << "\n";
     }
 };
 
 #include "ir_pthread.inc"
+#include "ir_loop.inc"
 
 void Machine::external(const CallInst &call, const Function &f, const std::vector<expr> &a) {
     auto name = f.getName();
@@ -811,6 +821,8 @@ bool Machine::execute() {
               "invalid write");
         if (s.threads.workers.size()>1 && !privateSlot(inst->getPointerOperand()))
             access(p,pointer ? 8 : (w+7)/8,false,true,inst->isAtomic());
+        if (writes)
+            writes->emplace_back(p,value);
         s.mem.write(p, value, pointer);
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
         need(!inst->isVolatile(), "volatile load");
@@ -942,6 +954,8 @@ bool Machine::execute() {
             enter(inst->getSuccessor(0), inst->getParent());
         else {
             auto cond = (eval(inst->getCondition()) != 0).simplify();
+            if (induct && s.threads.workers.size()==1 && summarize(*inst))
+                return true;
             // 現在の経路をそのまま進める場合は再照会も状態のコピーも不要。
             if (cond.is_true() || cond.is_false())
                 enter(inst->getSuccessor(cond.is_true() ? 0 : 1), inst->getParent());
@@ -1013,7 +1027,7 @@ int driver(int argc, char **argv, std::ostream &out) {
         out << "HIT " << argv[3] << "\n" << fingerprint << "\n";
         return 0;
     }
-    Machine machine(module->getDataLayout(), std::stoul(argv[1]), stats);
+    Machine machine(module->getDataLayout(), std::stoul(argv[1]), stats, StringRef(argv[1]).ends_with("i"));
     machine.run(*module, entry);
     out << "PASS " << argv[3] << "\n" << fingerprint << "\n";
     return 0;
