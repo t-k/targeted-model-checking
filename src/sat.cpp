@@ -1,12 +1,11 @@
 #include "common.hpp"
+#include "simd.hpp"
 #include <unordered_set>
-
-extern "C" bool same_clause(const uint8_t *, const uint8_t *, size_t);
 
 struct Equal {
     bool operator()(string_view a, string_view b) const {
         return a.size() == b.size() &&
-               same_clause(reinterpret_cast<const uint8_t *>(a.data()),
+               equal_bytes(reinterpret_cast<const uint8_t *>(a.data()),
                            reinterpret_cast<const uint8_t *>(b.data()), a.size());
     }
 };
