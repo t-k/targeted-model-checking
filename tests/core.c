@@ -44,3 +44,11 @@ void check_interval(void) {
         assert(answer==0 || actual==(answer==1));
     }
 }
+
+void check_prefix(void) {
+    uint64_t old_size,new_size,index;
+    uint64_t count=TmcCore_prefix(old_size,new_size);
+    assert(count<=old_size && count<=new_size);
+    assert(count==old_size || count==new_size);
+    assert((index<count)==(index<old_size && index<new_size));
+}

@@ -1,0 +1,4 @@
+Initial: scalar, zero, pointer
+Size: smaller, equal, larger, symbolic
+Outcome: success, failure
+Property: preserved, changed

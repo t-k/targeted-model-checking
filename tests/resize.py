@@ -1,0 +1,69 @@
+"""再割り当ての成功と失敗で、保存される値と領域の寿命を検査する。"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+tmc = Path(os.environ.get("TMC_IR_TEST", root/"build/tmc")).resolve()
+
+
+def check(body, code=0, reference=True, reason=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp)/"resize.c"
+        source.write_text('#include <stdlib.h>\nvoid check(unsigned n){' + body + '}')
+        args = [tmc, "--engine", "independent", "--timeout-ms", "15000", source, "check"]
+        p = subprocess.run(args, cwd=tmp, env=dict(os.environ, PATH="/bin:/usr/bin"),
+                           capture_output=True, text=True, timeout=20)
+        assert p.returncode == code, (body,p)
+        assert ("PASS check" if not code else "Trace for check") in p.stdout, (body,p)
+        if reason:
+            assert reason in p.stdout, (body,p)
+        if reference:
+            r = subprocess.run(["cbmc", source, "--function", "check", "--unwind", "8",
+                                "--unwinding-assertions", "--slice-formula"], cwd=tmp,
+                               capture_output=True, text=True, timeout=20)
+            assert r.returncode == code, (body,r.stdout[-800:],r.stderr)
+
+
+rows = (root/"build/resize.tsv").read_text().splitlines()[1:]
+for row in rows:
+    initial, size, outcome, prop = row.split()
+    kind = "unsigned **" if initial == "pointer" else "unsigned *"
+    alloc = "calloc(4,4)" if initial == "zero" else "malloc(16)"
+    count = {"smaller":"8", "equal":"16", "larger":"32", "symbolic":"8+(n&15u)"}[size]
+    body = f'{kind}p={alloc};__CPROVER_assume(p!=0);'
+    body += {"scalar":"p[1]=n;", "pointer":"p[0]=&n;", "zero":""}[initial]
+    body += f'{kind}q=realloc(p,{count});'
+    if outcome == "success":
+        body += "__CPROVER_assume(q!=0);"
+        active = "q"
+    else:
+        body += "__CPROVER_assume(q==0);"
+        active = "p"
+    value = f'*{active}[0]' if initial == "pointer" else f'{active}[1]'
+    want = "0" if initial == "zero" else "n"
+    test = "==" if prop == "preserved" else "!="
+    check(body+f'__CPROVER_assert({value}{test}{want},"prefix");free({active});',
+          0 if prop == "preserved" else 10)
+print("Resize differential cases passed",len(rows),flush=True)
+
+check('unsigned *q=realloc(0,4);if(q){*q=n;__CPROVER_assert(*q==n,"new");free(q);}')
+base = 'unsigned *p=malloc(16);__CPROVER_assume(p!=0);p[3]=n;'
+check(base+'unsigned *q=realloc(p,4);if(q)free(p);',10,False,"invalid free")
+check(base+'unsigned *q=realloc(p,4);if(!q)__CPROVER_assert(p[3]==n,"failure");')
+check(base+'unsigned *q=realloc(p,4);if(q)__CPROVER_assert(q[1]==0,"end");',10,False)
+check(base+'unsigned *q=realloc(p,32);if(q){q[7]=3;__CPROVER_assert(q[7]==3,"new");free(q);}')
+check(base+'free(p);realloc(p,8);',10,False,"invalid realloc")
+check(base+'realloc(p+1,8);',10,False,"invalid realloc")
+check('realloc(&n,8);',10,False,"invalid realloc")
+check(base+'unsigned *q=realloc(p,0);if(q)free(q);',reference=False)
+check(base+'unsigned *q=realloc(p,0);if(!q)free(p);',10,False,"invalid free")
+check(base+'unsigned *q=realloc(p,0);if(q)*q=1;',10,False)
+# 縮小で失われた値を再拡大で復活させない。拡大した部分を未指定の値として扱う。
+check(base+'unsigned *q=realloc(p,4);__CPROVER_assume(q!=0);'
+      'unsigned *r=realloc(q,16);if(r)__CPROVER_assert(r[3]==n,"tail");',10,False,"assertion")
+check(base+'unsigned *q=malloc(16);__CPROVER_assume(q!=0);q[3]=5;'
+      'unsigned *r=realloc(n?p:q,24);if(r){__CPROVER_assert(r[3]==(n?n:5),"selected");'
+      '__CPROVER_assert((n?q:p)[3]==(n?5:n),"other");free(n?q:p);free(r);}',reference=False)
+print("Resize lifetime, zero length, symbolic aliases and regrowth passed")
