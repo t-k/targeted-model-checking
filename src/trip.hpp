@@ -13,6 +13,8 @@ inline Trip trip(const z3::expr &start,const z3::expr &end,bool up,bool inclusiv
     auto low=up ? start : end;
     auto high=up ? end : start;
     auto zero=ctx.bv_val(0,32);
+    if (step==1 && !inclusive && z3::eq(low,zero))
+        return {high,ctx.bool_val(true)};
     if (step==1 && !inclusive)
         return {z3::ite(z3::ult(low,high),high-low,zero).simplify(),ctx.bool_val(true)};
     auto stride=ctx.bv_val(step,64);

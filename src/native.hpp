@@ -576,11 +576,19 @@ inline void Executor::loop(bool counted, unsigned depth) {
             result.at(name)={normal(initial.at(name).bits+n*d.first+tri*d.second)};
         return result;
     };
+    require(cmp!="!=" || step==1);
+    auto trips=cmp=="!=" ? Trip{normal(up ? limit-start : start-limit),ctx.bool_val(true)}
+                         : trip(start,limit,up,cmp=="<=" || cmp==">=",step);
+    prove(z3::implies(outer,trips.safe));
+    auto n=trips.count;
     // 三角数を独立の記号として扱うと、保存性の検査では除算も巨大な積も不要。
     vars=stateAt(k,t);
     if (vars.count(limitName))
         prove(vars.at(limitName).bits==limit);
+    // 内側の終了判定には実行中の外側の反復範囲を引き継ぐ。
+    path=outer && z3::ult(k,n);
     run();
+    path=outer;
     update();
     auto nextState=stateAt(k+bv(1),t+k);
     for (auto &[name,v] : vars)
@@ -588,11 +596,6 @@ inline void Executor::loop(bool counted, unsigned depth) {
             prove(normal(v.bits-nextState.at(name).bits)==bv(0));
     probe=wasProbe;
 
-    require(cmp!="!=" || step==1);
-    auto trips=cmp=="!=" ? Trip{normal(up ? limit-start : start-limit),ctx.bool_val(true)}
-                         : trip(start,limit,up,cmp=="<=" || cmp==">=",step);
-    prove(z3::implies(outer,trips.safe));
-    auto n=trips.count;
     if (!probe) {
         if (!induct)
             verify(z3::ult(n,bv(unwind)),"unwinding assertion");

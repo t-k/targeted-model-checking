@@ -79,3 +79,8 @@ check('unsigned step=1;for(unsigned i=0;i<4;i+=step){step++;}',124)
 check('for(unsigned i=1;i<4;i+=i){}',124)
 check('unsigned s=x;for(unsigned i=0;i<4;i++){if(y){s+=i;}else{s+=1u;}}'
       '__CPROVER_assert(s==x+6u,"one arm");',10,True)
+check('unsigned s=0;for(unsigned i=0;i<4;++i){for(unsigned j=0;j<=i;++j){s++;}}'
+      '__CPROVER_assert(s==10u,"nested inclusive");',direct=True)
+check('unsigned s=0;for(unsigned i=0;i<1000000u;++i){for(unsigned j=0;j<i;++j){s++;}}'
+      '__CPROVER_assert(s==1783293664u,"nested large");')
+check('unsigned s=0;for(unsigned i=0;i<2;++i){for(unsigned j=0;j<=x;++j){s++;}}',124)
