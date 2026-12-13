@@ -117,3 +117,37 @@ check('void check(unsigned x){int y=x?-1:1;__CPROVER_assert(y>=0,"signed");}',10
 print("Range comparison cases passed")
 check('void check(unsigned x){unsigned y=x?1u:3u;__CPROVER_assert(y+1u!=2u,"equal");}',10)
 check('void check(unsigned x){unsigned y=x?1u:3u;__CPROVER_assert(y+1u!=4u,"equal");}',10)
+
+rows = (root/"build/exits.tsv").read_text().splitlines()[1:]
+for row in rows:
+    update,direction,verdict=row.split()
+    head = "unsigned i=0;i<n;++i" if direction=="up" else "unsigned i=5;i>5-n;--i"
+    index = "i" if direction=="up" else "5-i"
+    init,body,result = {
+        "scalar":("unsigned v=0;", "v+=3;", "v==3*n"),
+        "array":("unsigned a[5]={0};",f"a[{index}]=1;",
+                 " && ".join(f"a[{i}]==(n>{i})" for i in range(5))),
+        "pointer":("unsigned a[6]={0,1,2,3,4,5},*p=a;","++p;","*p==n"),
+    }[update]
+    wrong = {"pass":6,"zero":0,"middle":2,"last":5}[verdict]
+    stats = check(f'void check(unsigned n){{__CPROVER_assume(n<=5);{init}for({head}){{{body}}}'
+                  f'__CPROVER_assert(({result}) && n!={wrong},"exit");}}',0 if verdict=="pass" else 10)
+    assert "exits=5 " in stats and "paths=1 " in stats,stats
+print("Loop exit differential cases passed",len(rows))
+
+stats = check('void check(unsigned n){__CPROVER_assume(n<5);unsigned x=0;'
+              'while(x<n){__CPROVER_atomic_begin();x++;__CPROVER_atomic_end();}'
+              '__CPROVER_assert(x==n,"atomic");}')
+assert "exits=0 " in stats,stats
+check('void check(unsigned n){__CPROVER_assume(n<=2);unsigned i=0;'
+      'while(i<n){__CPROVER_assume(i<1);i++;}__CPROVER_assert(i!=0,"kept");}',10)
+check('void check(unsigned n){__CPROVER_assume(n<=5);unsigned i=0;'
+      'while(i<n){__CPROVER_assert(i!=3,"inside");++i;}}',10)
+check('void check(unsigned n){__CPROVER_assume(n<=9);unsigned i=0;while(i<n)++i;}',10)
+check('void check(unsigned n){__CPROVER_assume(n<=4);unsigned i=0;'
+      'while(i<n){if(i==2)break;++i;}__CPROVER_assert(i==(n<2?n:2),"break");}')
+stats = check('void check(unsigned n){unsigned sum=0;'+''.join(
+    f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10))+
+    '__CPROVER_assert(sum<=30,"many");}',reference=False)
+assert "paths=1 " in stats and "exits=30 " in stats,stats
+print("Loop exit scheduling and sequential loops passed")

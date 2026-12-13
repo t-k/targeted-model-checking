@@ -182,7 +182,7 @@ test-ir: all build/ir_loop build/batch build/range build/returns build/forward b
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns range clang ir_loop stride; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range clang ir_loop stride; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -216,6 +216,8 @@ sanitize-ir: build/tmc
 	pict-check tests/forward.pict tests/forward.seed.tsv build/forward.tsv
 	pict tests/returns.pict /e:tests/returns.seed.tsv >build/returns.tsv
 	pict-check tests/returns.pict tests/returns.seed.tsv build/returns.tsv
+	pict tests/exits.pict /e:tests/exits.seed.tsv >build/exits.tsv
+	pict-check tests/exits.pict tests/exits.seed.tsv build/exits.tsv
 	pict tests/range.pict /e:tests/range.seed.tsv >build/range.tsv
 	pict-check tests/range.pict tests/range.seed.tsv build/range.tsv
 	pict tests/clang.pict /e:tests/clang.seed.tsv >build/clang.tsv

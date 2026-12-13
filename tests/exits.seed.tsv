@@ -1,0 +1,5 @@
+Update	Direction	Verdict
+scalar	up	pass
+array	down	last
+pointer	up	zero
+scalar	down	middle
