@@ -3,6 +3,13 @@
 
 int main() {
     using pal_contract::Parser;
+    using pal_contract::ctype;
+    assert(ctype("int8_t")=="signed char" && ctype("uint8_t")=="unsigned char");
+    assert(ctype("int16_t")=="short" && ctype("uint16_t")=="unsigned short");
+    assert(ctype("int32_t")=="int" && ctype("uint32_t")=="unsigned");
+    assert(ctype("int64_t")==(std::is_same_v<long,int64_t> ? "long" : "long long"));
+    assert(ctype("uint64_t")==(std::is_same_v<unsigned long,uint64_t> ? "unsigned long" : "unsigned long long"));
+    assert(ctype("uint128_t").empty());
     string head = "#include <stdint.h>\n#include \"pal.h\"\nuint32_t f(uint32_t x,uint32_t d)";
     string tail = "_ensures(return == (x/d)){return x/d;}";
     string text = head + "_requires(d!=0u)_requires(d<=16u && (x/d==0u || x>=d))" + tail;
