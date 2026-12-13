@@ -50,15 +50,18 @@ def source(op,side,kind,bad=False,mask=15):
 
 shared='void check(unsigned a,unsigned b,unsigned n,unsigned z){unsigned q=n/(z|1u);__CPROVER_assume(a<=b);__CPROVER_assume(b<=q);__CPROVER_assert(a<=q,"mono");}'
 
+mixed=shared.replace('a<=q,"mono"', 'a<=q || a*b==0u,"mixed"')
+
 if len(sys.argv)>1:
     for engine in ("native","llvm"):
         bins=[Path(x).resolve() for x in sys.argv[1:]]
-        samples={b:[] for b in bins}
-        for i in range(5):
-            for b in bins[::1 if i%2==0 else -1]:
-                samples[b].append(run(source("le","right","low",mask=63),engine,0,b,False))
-        for b,times in samples.items():
-            print(engine,b,*map(statistics.median,zip(*times)),flush=True)
+        for label,case in [("product",source("le","right","low",mask=63)),("shared",shared),("mixed",mixed)]:
+            samples={b:[] for b in bins}
+            for i in range(5):
+                for b in bins[::1 if i%2==0 else -1]:
+                    samples[b].append(run(case,engine,0,b,False))
+            for b,times in samples.items():
+                print(engine,label,b,*map(statistics.median,zip(*times)),flush=True)
     sys.exit()
 
 rows=(root/"build/quotient.tsv").read_text().splitlines()[1:]
@@ -69,6 +72,7 @@ for row in rows:
         run(source(op,side,kind,True),engine,10)
 for engine in ("native","llvm"):
     run(shared,engine,0)
+    run(mixed,engine,0)
     run('void check(unsigned x,unsigned y){__CPROVER_assert(y==0u||x/y<=x,"guard");}',engine,0)
     run('void check(unsigned x,unsigned d){__CPROVER_assume(d>1u);__CPROVER_assert((x<=0u/d)==(x*d<=0u),"variable wrap");}',engine,10)
     run('void check(unsigned x){__CPROVER_assert((x<=0u/2u)==(x*2u<=0u),"wrap");}',engine,10)

@@ -239,7 +239,10 @@ class Executor : public Cursor {
             return;
         }
         auto goal = path && !condition;
-        auto bad = simplify(hasDivision ? ir::reduceQuotient(goal) : goal);
+        // 登録済みの前提にも同じ商が現れる可能性がある。
+        if (hasDivision && (!solver || solver->assertions().empty()))
+            goal = ir::reduceQuotient(goal);
+        auto bad = simplify(goal);
         if (bad.is_false() || (report.loops && tautology(!bad,4))) {
             ++report.simplified;
             return;

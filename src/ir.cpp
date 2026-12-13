@@ -1195,7 +1195,8 @@ bool Machine::execute(bool inArm) {
         };
         auto pred = inst->getPredicate();
         if (CmpInst::isUnsigned(pred) &&
-            (singleDivision(inst->getOperand(0)) || singleDivision(inst->getOperand(1)))) {
+            ((singleDivision(inst->getOperand(0)) && unsignedQuotient(a)) ||
+             (singleDivision(inst->getOperand(1)) && unsignedQuotient(b)))) {
             if (pred == CmpInst::ICMP_UGT || pred == CmpInst::ICMP_UGE)
                 std::swap(a,b);
             output(math::bit(ordered(a,b,CmpInst::isStrictPredicate(pred))));
