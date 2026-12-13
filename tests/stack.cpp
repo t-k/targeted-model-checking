@@ -39,6 +39,8 @@ int main() {
     inspect(store+load+"call void @llvm.stackrestore.p0(ptr %v)",true,true,true);
     inspect(store+"call void @llvm.stackrestore.p0(ptr %mark)",true,true,false);
     inspect(store+"call void @sink(ptr %mark)",false,true,false);
+    std::string restore="call void @llvm.stackrestore.p0(ptr %mark)\n";
+    inspect(restore+"call void @sink(ptr %mark)\n"+restore,false,false,false);
     inspect(store+load+"call void @sink(ptr %v)",false,false,false);
     inspect(store+load+"%x = ptrtoint ptr %v to i64",false,false,false);
     inspect(store+"store ptr null, ptr %slot",false,false,false);
