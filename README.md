@@ -14,24 +14,41 @@ TMC is designed for tight edit-verify loops on C systems code, data structures, 
 - **Formally Verified Core**: Core bounds, alignment, layout, arithmetic, and `rwlock` transition logic are proved in [proof/TmcCore.fst](proof/TmcCore.fst) (extracted via KaRaMeL to [src/generated/TmcCore.h](src/generated/TmcCore.h)), with memory and concurrency protocols checked in Lean 4 and TLA+.
 - **Incremental Caching**: Caches verified results across runs (token-level for native, whole-unit and pruned-entry bitcode hashing for LLVM, and SIMD NEON/SSE2 CNF clause reuse for CBMC).
 
-## Quick Start
+## Installation
 
-### Prerequisites
+### Prebuilt Release Binaries (macOS arm64)
+
+Download the tarball and `SHA256SUMS` from [GitHub Releases](https://github.com/t-k/targeted-model-checking/releases), install the Homebrew runtime libraries (`llvm@22`, `z3`, `openssl@3`), verify the checksum, and extract:
+
+```sh
+brew install llvm@22 z3 openssl@3
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.2.0/targeted-model-checking-v0.2.0-macos-arm64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.2.0/SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+tar -xzf targeted-model-checking-v0.2.0-macos-arm64.tar.gz
+cd targeted-model-checking-v0.2.0-macos-arm64
+./tmc --version
+```
+
+### Build from Source
+
+Prerequisites:
 
 - **macOS arm64** (primary supported platform; Linux x86_64 builds with LLVM 22 / Clang 22 + Z3 + OpenSSL)
 - C++17 and C11 compilers (Apple Clang on macOS), OpenSSL (`libcrypto`), Z3, LLVM 22 + Clang 22 development libraries
 - Optional: CBMC 6.11+ & CaDiCaL (only needed for `--engine auto`/`cbmc`/`smt` or differential tests), F*/KaRaMeL, Lean 4, TLA+ (`tla2tools`)
 
-### Build
-
 On macOS with Homebrew (`LLVM_ROOT=/opt/homebrew/opt/llvm@22`, `PREFIX=/opt/homebrew`):
 
 ```sh
+brew install llvm@22 z3 openssl@3
 PATH="/usr/bin:/opt/homebrew/bin:$PATH" make -j4
 ./tmc --version
 ```
 
 By default on macOS, `make` links an in-process Clang driver (`CLANG_LINK=local`). To link against shared `libclang-cpp`, pass `make CLANG_LINK=shared`.
+
+## Quick Start
 
 ### Run Examples
 
