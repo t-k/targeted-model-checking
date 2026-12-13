@@ -54,3 +54,10 @@ void check_prefix(void) {
     assert(count==old_size || count==new_size);
     assert((index<count)==(index<old_size && index<new_size));
 }
+
+void check_tail(void) {
+    uint32_t available,stride;
+    uint32_t length=TmcCore_tail(available,stride);
+    assert(length==(stride==0 ? 0 : available-available%stride));
+    assert(length<=available);
+}

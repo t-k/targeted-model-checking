@@ -1,0 +1,5 @@
+Type: byte, word, record, row
+Length: fixed, symbolic, empty
+Index: first, last, past
+Use: direct, saved
+IF [Length] = "empty" THEN [Index] <> "last";
