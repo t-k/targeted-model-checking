@@ -325,7 +325,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear stack row byval aggregate intrinsics scan firstbyte threadscan publication timedwait tls; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear stack row byval aggregate intrinsics cprover scan firstbyte threadscan publication timedwait tls; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -347,6 +347,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/byval.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/aggregate.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/intrinsics.py
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover.py
 	python3 tests/flex.py
 	python3 tests/resize.py
 	python3 tests/ir.py
@@ -398,6 +399,8 @@ sanitize-ir: build/tmc
 	pict-check tests/aggregate.pict tests/aggregate.seed.tsv build/aggregate.tsv
 	pict tests/intrinsics.pict /e:tests/intrinsics.seed.tsv >build/intrinsics.tsv
 	pict-check tests/intrinsics.pict tests/intrinsics.seed.tsv build/intrinsics.tsv
+	pict tests/cprover.pict /e:tests/cprover.seed.tsv >build/cprover.tsv
+	pict-check tests/cprover.pict tests/cprover.seed.tsv build/cprover.tsv
 	pict tests/linear.pict /e:tests/linear.seed.tsv >build/linear.tsv
 	pict-check tests/linear.pict tests/linear.seed.tsv build/linear.tsv
 	pict tests/quotient.pict /e:tests/quotient.seed.tsv >build/quotient.tsv
@@ -451,6 +454,7 @@ sanitize-ir: build/tmc
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/byval.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/aggregate.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/intrinsics.py
+	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/cprover.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

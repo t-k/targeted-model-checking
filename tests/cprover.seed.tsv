@@ -1,0 +1,8 @@
+Pred	Storage	Outcome
+r_ok	stack	pass
+w_ok	readonly	pass
+obj_size	heap	pass
+offset	stack	pass
+same_obj	heap	pass
+live	heap	pass
+r_ok	heap	fail

@@ -1,0 +1,3 @@
+Pred: r_ok,w_ok,obj_size,offset,same_obj,live
+Storage: stack,heap,readonly
+Outcome: pass,fail

@@ -1071,6 +1071,26 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         if (!possible(s.guard))
             throw Infeasible{};
         propagate(call.getArgOperand(0));
+    } else if (name == "__CPROVER_r_ok" || name == "__CPROVER_w_ok") {
+        need(a.size() == 2 && call.getArgOperand(0)->getType()->isPointerTy() &&
+             call.getArgOperand(1)->getType()->isIntegerTy() && width(a[1]) <= 64,
+             "ok predicate signature");
+        auto n = resize(a[1], 64);
+        auto ok = s.mem.valid(a[0], n, 1, name == "__CPROVER_w_ok");
+        ret(resize(bit(ok), bits(call.getType())));
+    } else if (name == "__CPROVER_OBJECT_SIZE") {
+        need(a.size() == 1 && call.getArgOperand(0)->getType()->isPointerTy(), "object size signature");
+        ret(resize(s.mem.objectSize(a[0]), bits(call.getType())));
+    } else if (name == "__CPROVER_POINTER_OFFSET") {
+        need(a.size() == 1 && call.getArgOperand(0)->getType()->isPointerTy(), "pointer offset signature");
+        ret(resize(a[0].extract(31, 0), bits(call.getType())));
+    } else if (name == "__CPROVER_SAME_OBJECT" || name == "__CPROVER_same_object") {
+        need(a.size() == 2 && call.getArgOperand(0)->getType()->isPointerTy() &&
+             call.getArgOperand(1)->getType()->isPointerTy(), "same object signature");
+        ret(resize(bit(a[0].extract(63, 32) == a[1].extract(63, 32)), bits(call.getType())));
+    } else if (name == "__CPROVER_LIVE_OBJECT" || name == "__CPROVER_live_object") {
+        need(a.size() == 1 && call.getArgOperand(0)->getType()->isPointerTy(), "live object signature");
+        ret(resize(bit(s.mem.objectLive(a[0])), bits(call.getType())));
     } else if (name == "__assert_rtn" || name == "__assert_fail" || name == "__assert" ||
                name == "__VERIFIER_error" || f.getIntrinsicID() == Intrinsic::trap) {
         check(ctx.bool_val(false), "assertion");
@@ -1210,6 +1230,15 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
     } else if (name == "strlen" || name == "strnlen" || name == "strchr" || name == "memchr" ||
                name == "memcmp" || name == "strcmp" || name == "strncmp") {
         ret(scan(call, name, a));
+    } else if (name == "bzero") {
+        need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) <= 64, "bzero signature");
+        auto n = resize(a[1], 64);
+        check(n == 0 || s.mem.valid(a[0], n, 1, true), "destination bounds");
+        if (s.threads.workers.size() > 1)
+            access(a[0], n, false, true, false);
+        s.mem.transfer(a[0], bv(0, 8), n, true);
+    } else if (name == "bcmp") {
+        ret(scan(call, "memcmp", a));
     } else if (name == "memcpy" || name == "memmove" || name == "memset" || isa<MemIntrinsic>(&call) ||
                name == "__memcpy_chk" || name == "__memmove_chk" || name == "__memset_chk") {
         bool fortified = name.ends_with("_chk");
@@ -1244,7 +1273,8 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 2, "overflow operands");
         auto result = overflow(f.getIntrinsicID(), a[0], a[1]);
         bind(&call, z3::concat(result.second, result.first));
-    } else if ((name.starts_with("__VERIFIER_nondet_") || name.starts_with("nondet_")) && a.empty() &&
+    } else if ((name.starts_with("__VERIFIER_nondet_") || name.starts_with("__CPROVER_nondet_") ||
+                name.starts_with("nondet_")) && a.empty() &&
                (call.getType()->isIntegerTy() || call.getType()->isFloatingPointTy())) {
         ret(fresh(name.str(), bits(call.getType())));
     } else
@@ -1771,6 +1801,9 @@ int Program::driver(const string &name, std::ostream &out) {
             // 要約内の表明や仮定が通常の関数定義に置換される前に拒否する。
             for (auto name : {"__CPROVER_assert","__CPROVER_assume",
                               "__CPROVER_atomic_begin","__CPROVER_atomic_end",
+                              "__CPROVER_r_ok","__CPROVER_w_ok","__CPROVER_OBJECT_SIZE",
+                              "__CPROVER_POINTER_OFFSET","__CPROVER_SAME_OBJECT","__CPROVER_same_object",
+                              "__CPROVER_LIVE_OBJECT","__CPROVER_live_object",
                               "__tmc.row","\01__tmc.row"}) {
                 auto *symbol = input->getNamedValue(name);
                 if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {

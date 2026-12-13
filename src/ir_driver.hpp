@@ -61,7 +61,15 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                "void __CPROVER_assert(_Bool, const char *);\n"
                "void __CPROVER_atomic_begin(void);\n"
                "void __CPROVER_atomic_end(void);\n"
-               "void __CPROVER_assume(_Bool);\n");
+               "void __CPROVER_assume(_Bool);\n"
+               "_Bool __CPROVER_r_ok(const void *, unsigned long);\n"
+               "_Bool __CPROVER_w_ok(const void *, unsigned long);\n"
+               "unsigned long __CPROVER_OBJECT_SIZE(const void *);\n"
+               "unsigned long __CPROVER_POINTER_OFFSET(const void *);\n"
+               "_Bool __CPROVER_same_object(const void *, const void *);\n"
+               "_Bool __CPROVER_SAME_OBJECT(const void *, const void *);\n"
+               "_Bool __CPROVER_live_object(const void *);\n"
+               "_Bool __CPROVER_LIVE_OBJECT(const void *);\n");
 
     auto clang = fs::path(LLVM_ROOT) / "bin/clang";
     auto mode = getenv("TMC_CLANG");
