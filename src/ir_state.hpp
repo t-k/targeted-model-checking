@@ -84,6 +84,7 @@ class Seen {
             put(w.locking.value_or(UINT64_MAX));
             put(w.waiting.value_or(UINT64_MAX));
             put(w.relock.value_or(UINT64_MAX));
+            put(w.timedCalls);
             put(w.timedResult.has_value());
             if (w.timedResult)
                 term(*w.timedResult);

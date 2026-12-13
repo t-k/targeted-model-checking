@@ -55,6 +55,7 @@ template<class Frame> struct Threads {
         std::optional<uint64_t> locking;
         std::optional<uint64_t> waiting, relock;
         std::optional<z3::expr> timedResult;
+        unsigned timedCalls = 0;
         bool joined = false;
         Clock clock;
     };

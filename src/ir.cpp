@@ -76,6 +76,7 @@ class Machine {
     std::map<const GlobalVariable *, expr> globals;
     std::map<const Function *, std::unique_ptr<LoopInfo>> loops;
     std::map<string, expr> inputs;
+    std::map<std::pair<unsigned,unsigned>,expr> wakeInputs;
     std::vector<Function *> targets;
     std::map<const Function *, expr> code;
     const Instruction *current = nullptr;
@@ -513,12 +514,14 @@ class Machine {
         };
         if (left == right || !compatible(left) || !compatible(right))
             return false;
-        auto target = [](const BasicBlock *arm) -> const BasicBlock * {
+        auto target = [&](const BasicBlock *arm) -> const BasicBlock * {
             auto *br = dyn_cast<BranchInst>(arm->getTerminator());
             if (!br || !br->isUnconditional())
                 return nullptr;
             for (auto &inst : *arm)
-                if (isa<CallBase, AllocaInst>(inst))
+                // 並行実行で合流する腕は共有イベントも書き込みも含まない。
+                if (isa<CallBase, AllocaInst>(inst) ||
+                    (s.threads.workers.size()>1 && (sharedEvent(&inst) || inst.mayWriteToMemory())))
                     return nullptr;
             return br->getSuccessor(0);
         };
@@ -526,6 +529,21 @@ class Machine {
         auto *end = a == right ? right : b == left ? left : a == b ? a : nullptr;
         if (!end || !compatible(end))
             return false;
+        // 同期操作のアドレスなど、後で具体値が必要な結果まで記号化しない。
+        if (s.threads.workers.size()>1) {
+            for (auto &phi : end->phis()) {
+                const Value *result = &phi;
+                while (result->hasOneUse() && isa<CastInst>(*result->user_begin()))
+                    result = *result->user_begin();
+                if (!result->hasOneUse())
+                    return false;
+                auto *call = dyn_cast<CallInst>(*result->user_begin());
+                if (!call || !call->getCalledFunction() ||
+                    call->getCalledFunction()->getName()!="__CPROVER_assert" ||
+                    call->arg_empty() || call->getArgOperand(0)!=result)
+                    return false;
+            }
+        }
         auto guard = s.guard;
         auto arm = [&](const BasicBlock *start, const expr &when) {
             s.guard = (guard && when).simplify();
@@ -1305,7 +1323,7 @@ bool Machine::execute(bool inArm) {
             // 現在の経路をそのまま進める場合は再照会も状態のコピーも不要。
             if (cond.is_true() || cond.is_false())
                 takeEdge(inst->getSuccessor(cond.is_true() ? 0 : 1), inst->getParent());
-            else if (s.threads.workers.size()>1 || !join(*inst, cond)) {
+            else if (!join(*inst, cond)) {
                 auto *yes = inst->getSuccessor(0), *no = inst->getSuccessor(1);
                 Edges edges{{cond,yes},{!cond,no}};
                 if ((!guarded(yes) && !guarded(no)) || !joinArms(inst->getParent(),edges))

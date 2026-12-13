@@ -129,9 +129,9 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             lock.owner=id;
             w.relock.reset();
             if (timed) {
-                // 通知前に再開した場合は時間切れ。通知と競合した場合は両方の結果を残す。
+                // 再取得の直前でも通知なしの起床があり得る。通知と時間切れの競合も両方残す。
                 need(w.timedResult.has_value(),"missing timed wait result");
-                bind(&call,w.waiting ? bv(ETIMEDOUT,32) : *w.timedResult);
+                bind(&call,*w.timedResult);
                 w.waiting.reset();
                 w.timedResult.reset();
             } else
@@ -167,7 +167,6 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             for (auto &other : workers)
                 if (other.waiting==key)
                     check(ctx.bool_val(other.relock==mutex),"condition bound to different mutex");
-            auto positive = ctx.bool_val(true);
             if (timed) {
                 // 初回だけ期限を読み、再取得時には記録した値を使う。
                 static_assert(sizeof(timespec::tv_sec)==8 && sizeof(timespec::tv_nsec)==8);
@@ -179,6 +178,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
                 };
                 auto sec = field(offsetof(timespec,tv_sec)), ns = field(offsetof(timespec,tv_nsec));
                 uint64_t seconds,nanos;
+                auto positive = ctx.bool_val(true);
                 auto invalid = z3::uge(ns,bv(1000000000));
                 if (sec.is_numeral_u64(seconds) && ns.is_numeral_u64(nanos)) {
                     auto kind = TmcCore_deadline(seconds,nanos);
@@ -204,8 +204,15 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
                 }
                 // 時計はエポック以降。正の期限では通知なしの起床も時間切れもあり得る。
                 auto timeout = bv(ETIMEDOUT,32);
-                w.timedResult = positive.is_false() ? timeout :
-                    z3::ite(positive && fresh("wake",1)!=0,bv(0,32),timeout).simplify();
+                w.timedResult = timeout;
+                if (!positive.is_false()) {
+                    // 同じ実行中の各待機には別の記号を使い、スケジュール間では同じ番号を共有する。
+                    auto slot = std::make_pair(id,w.timedCalls++);
+                    auto it = wakeInputs.find(slot);
+                    if (it == wakeInputs.end())
+                        it = wakeInputs.emplace(slot,fresh("wake",1)).first;
+                    w.timedResult = z3::ite(positive && it->second!=0,bv(0,32),timeout).simplify();
+                }
             }
             auto &lock=locks.at(mutex);
             lock.released=w.clock;
@@ -213,17 +220,13 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             w.relock=mutex;
             frame().pc=&call;
             // 期限切れでも再取得はスケジューラを経由する。
-            if (timed && (workers.size()==1 || positive.is_false()))
+            if (timed && workers.size()==1)
                 return;
             // 通知前に待機集合を抜ける場合と、通知を消費できる場合を分ける。
             need(pending.size()<2048,"path budget");
             pending.push_back(s);
             pending.back().reschedule=true;
-            if (timed && !positive.is_true()) {
-                s.guard = (s.guard && positive).simplify();
-                if (!possible(s.guard))
-                    throw Infeasible{};
-            }
+            // 期限切れでも同時に届いた通知を消費し得る。
             w.waiting=key;
             return;
         }

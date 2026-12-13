@@ -332,3 +332,27 @@ pthread_create(&t,0,worker,0);payload=7;atomic_store(&flag[i],1);pthread_join(t,
             assert counts == reference_counts and counts[1] > 0,p
     print(f"publication count={count} wall={statistics.median(samples):.5f}s "
           f"paths={counts[0]} acquireSplits={counts[1]} alternatives={counts[2]}")
+
+# 通知と時間切れが競合しても、待機結果の全組み合わせを列挙しない。
+for count in (1,4,8):
+    samples = []
+    for _ in range(5):
+        with tempfile.TemporaryDirectory() as work:
+            src = Path(work)/"wait.c"
+            src.write_text("""#include <pthread.h>
+#include <time.h>
+#include <errno.h>
+pthread_cond_t c=PTHREAD_COND_INITIALIZER;
+pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;
+void *run(void *p){pthread_mutex_lock(&m);pthread_cond_signal(&c);pthread_mutex_unlock(&m);return p;}
+void check(void){struct timespec d={2147483647,0};pthread_t t;pthread_mutex_lock(&m);pthread_create(&t,0,run,0);
+""" + '{int r=pthread_cond_timedwait(&c,&m,&d);__CPROVER_assert(r==0||r==ETIMEDOUT,"allowed");}'*count +
+                           'pthread_mutex_unlock(&m);pthread_join(t,0);}')
+            start = time.perf_counter()
+            p = subprocess.run([tmc,"--engine","independent","--stats","--timeout-ms","15000",src,"check"],
+                               cwd=work,capture_output=True,text=True,timeout=20)
+            samples.append(time.perf_counter()-start)
+            assert p.returncode == 0 and "PASS check" in p.stdout,p
+            steps = int(p.stderr.split(" steps=")[1].split()[0])
+            paths = int(p.stderr.split(" paths=")[1].split()[0])
+    print(f"timedwait count={count} wall={statistics.median(samples):.5f}s steps={steps} paths={paths}")

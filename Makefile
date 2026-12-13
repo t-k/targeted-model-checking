@@ -117,6 +117,7 @@ proof: all core-check | build
 	tla2tools -metadir build/publication-states proof/Publication.tla
 	tla2tools -metadir build/forward-states proof/Forward.tla
 	tla2tools -metadir build/condition-states proof/Condition.tla
+	tla2tools -metadir build/timedwait-states proof/TimedWait.tla
 	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/resize-states proof/Resize.tla
 	tla2tools -metadir build/compile-states proof/Compile.tla

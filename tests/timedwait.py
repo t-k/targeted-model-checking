@@ -69,4 +69,22 @@ check(lock+spawn+"pthread_cond_timedwait(&c,&m,&shared);"+unlock+join,
 check(future+lock+spawn+wait+unlock+join,lock+"pthread_cond_destroy(&c);"+unlock,
       "destroying awaited condition")
 check(future+lock+spawn+wait+unlock+join,lock+"pthread_cond_broadcast(&c);pthread_cond_destroy(&c);"+unlock)
+
+# 同じワーカーが繰り返し待つときの結果は互いに独立。
+for condition in ("a==b","a!=b"):
+    check(future+lock+wait.replace("int r","int a")+wait.replace("int r","int b")+
+          f"A({condition});"+unlock,error="assertion")
+
+check(spawn+"int z=x && stage;"+join,"stage=2;","data race")
+out = check(future+lock+spawn+wait+"A(r==0 || r==ETIMEDOUT);"+unlock+join,
+            lock+"pthread_cond_signal(&c);"+unlock)
+assert int(out.split("joins=")[1].split()[0]) > 0,out
+check("struct timespec d={x,y};"+lock+spawn+wait+
+      "if(y<0 || y>=1000000000) { A(r==EINVAL); A(stage==0); }"+unlock+join,
+      lock+"stage=2;"+unlock)
+# 期限切れでも解放と再取得の間に通知を消費し得る。
+check("struct timespec d={0,0};"+lock+spawn+wait+unlock+join,
+      lock+"pthread_cond_destroy(&c);"+unlock,"destroying awaited condition")
+check("static pthread_mutex_t locks[2]={PTHREAD_MUTEX_INITIALIZER,PTHREAD_MUTEX_INITIALIZER};"+
+      spawn+"int z=1; pthread_mutex_t *p=&locks[x && z]; pthread_mutex_lock(p); pthread_mutex_unlock(p);"+join)
 print("Timed wait outcomes, invalid deadlines, notification and reacquisition passed")

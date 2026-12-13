@@ -73,3 +73,15 @@ theorem Tmc.Threads.replay (guard hit : Prop) :
     ((guard ∧ hit) ∨ (guard ∧ ¬ hit) ↔ guard) ∧
     ¬ ((guard ∧ hit) ∧ (guard ∧ ¬ hit)) := by
   by_cases h : hit <;> simp [h]
+
+-- スレッドと呼び出し番号で決まる新しい入力は、先行する全ての起床結果を保ったまま自由に選べる。
+theorem Tmc.Threads.freshWake (inputs : Nat × Nat → Bool) (worker call : Nat) (outcome : Bool) :
+    ∃ next : Nat × Nat → Bool, next (worker, call) = outcome ∧
+      ∀ w n, w ≠ worker ∨ n < call → next (w, n) = inputs (w, n) := by
+  refine ⟨fun p => if p = (worker, call) then outcome else inputs p, by simp, ?_⟩
+  intro w n earlier
+  have distinct : (w, n) ≠ (worker, call) := by
+    intro eq
+    cases eq
+    simp at earlier
+  simp [distinct]
