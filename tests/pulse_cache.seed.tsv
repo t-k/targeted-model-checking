@@ -1,0 +1,7 @@
+Pulse	Environment	Engine	Record
+same	same	independent	valid
+same	same	cbmc	valid
+changed	same	independent	valid
+same	changed	independent	valid
+same	same	independent	corrupt
+same	same	independent	missing

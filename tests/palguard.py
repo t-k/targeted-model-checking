@@ -82,7 +82,7 @@ void test(uint32_t a){__CPROVER_assert(quotient(tmc_scale(a),1)==30u*a,"scale");
         p = subprocess.run(command,cwd=work,env=dict(os.environ,TMC_CLANG=mode),
                            capture_output=True,text=True,timeout=90)
         assert p.returncode==status,(p.stdout,p.stderr)
-        assert all(f.suffix in (".ir",".slice",".pal") for f in (work/".tmc").iterdir()),list((work/".tmc").iterdir())
+        assert all(f.suffix in (".ir",".slice",".pal",".pulse") for f in (work/".tmc").iterdir()),list((work/".tmc").iterdir())
         return p.stdout+p.stderr
 
     out = multi()

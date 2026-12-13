@@ -134,6 +134,9 @@ proof: all core-check | build
 	pict tests/palguard.pict /e:tests/palguard.seed.tsv >build/palguard.tsv
 	pict-check tests/palguard.pict tests/palguard.seed.tsv build/palguard.tsv
 	python3 tests/palguard.py
+	pict tests/pulse_cache.pict /e:tests/pulse_cache.seed.tsv >build/pulse_cache.tsv
+	pict-check tests/pulse_cache.pict tests/pulse_cache.seed.tsv build/pulse_cache.tsv
+	python3 tests/pulse_cache.py
 
 bench: all build/simd
 	build/simd --bench
