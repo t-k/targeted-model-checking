@@ -186,6 +186,56 @@ static inline bool TmcCore_stackMatches(uint64_t depth, uint64_t stamp, uint64_t
   return depth == 0ULL ? stamp == 0ULL : 0ULL < stamp && stamp - 1ULL == top;
 }
 
+static inline bool TmcCore_fitsArray(uint64_t elements, uint32_t extent)
+{
+  if (extent == 0U)
+    return false;
+  else
+  {
+    uint64_t e = (uint64_t)extent;
+    return elements <= 2305843009213693951ULL / e;
+  }
+}
+
+static inline uint32_t
+TmcCore_argLayout(
+  bool byval,
+  bool sret,
+  bool has_call,
+  bool call_byval,
+  bool call_sret,
+  uint64_t size,
+  uint64_t call_size
+)
+{
+  return
+    byval && sret ? 3U
+                  : has_call && (byval != call_byval || sret != call_sret) ? 3U
+                                                                           : !byval && !sret ? 0U
+                                                                                             : size
+                                                                                             == 0ULL
+                                                                                             ||
+                                                                                               size
+                                                                                               >
+                                                                                                 4294967295ULL ? 3U
+                                                                                                               : has_call
+                                                                                                               &&
+                                                                                                                 !(size
+                                                                                                                 ==
+                                                                                                                   call_size) ? 3U
+                                                                                                                              : byval ? 1U
+                                                                                                                                      : 2U;
+}
+
+static inline uint32_t TmcCore_oddInverse(uint32_t odd)
+{
+  uint32_t x1 = 2U - odd;
+  uint32_t x2 = x1 * (2U - odd * x1);
+  uint32_t x3 = x2 * (2U - odd * x2);
+  uint32_t x4 = x3 * (2U - odd * x3);
+  return x4 * (2U - odd * x4);
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

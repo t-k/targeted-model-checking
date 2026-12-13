@@ -218,3 +218,27 @@ void check_offset_equivalence(void) {
     assert(TmcCore_offsetFits(base,distance,limit,down)==
            (base<=limit && (down ? distance<=base : distance<=limit-base)));
 }
+
+void check_fits_array(void) {
+    uint64_t elements; uint32_t extent;
+    assert(TmcCore_fitsArray(elements,extent)==
+           (extent!=0 && elements<=(uint64_t)INT64_MAX/4/extent));
+}
+
+void check_arg_layout(void) {
+    bool byval,sret,has_call,call_byval,call_sret;
+    uint64_t size,call_size;
+    uint32_t r=TmcCore_argLayout(byval,sret,has_call,call_byval,call_sret,size,call_size);
+    bool ok_size=size>0 && size<=UINT32_MAX && (!has_call || size==call_size);
+    bool match=!has_call || (byval==call_byval && sret==call_sret);
+    uint32_t expected=(byval && sret) || !match ? 3u : (!byval && !sret) ? 0u : !ok_size ? 3u : (byval ? 1u : 2u);
+    assert(r==expected);
+}
+
+void check_odd_inverse(void) {
+    uint32_t odd;
+    uint32_t x=1u;
+    for (int i=0; i<5; ++i)
+        x = x * (2u - odd * x);
+    assert(TmcCore_oddInverse(odd) == x);
+}

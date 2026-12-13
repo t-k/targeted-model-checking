@@ -466,24 +466,20 @@ class Machine {
         for (auto &arg : f->args()) {
             auto idx = arg.getArgNo();
             auto &x = args.at(idx);
+            need(width(x) == bits(arg.getType()), "unsupported argument layout");
             bool byval = arg.hasByValAttr();
             bool sret = arg.hasStructRetAttr();
-            need(!(byval && sret) && width(x) == bits(arg.getType()), "unsupported argument layout");
-            if (call) {
-                const auto &attrs = call->getAttributes();
-                need(byval == attrs.hasParamAttr(idx, Attribute::ByVal) &&
-                     sret == attrs.hasParamAttr(idx, Attribute::StructRet),
-                     "incompatible argument layout");
-            }
-            if (byval) {
-                auto *ty = arg.getParamByValType();
-                need(ty && ty->isSized(), "unsupported byval type");
-                auto sz = sizeOf(ty);
-                if (call) {
-                    auto *callTy = call->getAttributes().getParamByValType(idx);
-                    need(callTy && sizeOf(callTy) == sz, "incompatible byval size");
-                }
-                need(sz > 0 && sz <= UINT32_MAX, "invalid byval size");
+            bool callByval = call && call->getAttributes().hasParamAttr(idx, Attribute::ByVal);
+            bool callSret = call && call->getAttributes().hasParamAttr(idx, Attribute::StructRet);
+            Type *ty = byval ? arg.getParamByValType() : (sret ? arg.getParamStructRetType() : nullptr);
+            uint64_t sz = (ty && ty->isSized()) ? sizeOf(ty) : 0;
+            Type *callTy = !call ? nullptr :
+                           (callByval ? call->getAttributes().getParamByValType(idx)
+                                      : (callSret ? call->getAttributes().getParamStructRetType(idx) : nullptr));
+            uint64_t callSz = (callTy && callTy->isSized()) ? sizeOf(callTy) : 0;
+            uint32_t layoutKind = TmcCore_argLayout(byval, sret, call != nullptr, callByval, callSret, sz, callSz);
+            need(layoutKind < 3, "incompatible argument layout");
+            if (layoutKind == 1) {
                 unsigned align = std::max<unsigned>(1, arg.getParamAlign().valueOrOne().value());
                 check(s.mem.valid(x, sz, 1, false), "invalid byval read");
                 access(x, bv(sz, 64), true, false, false);
@@ -491,15 +487,7 @@ class Machine {
                 frame().locals.push_back(copy);
                 s.mem.transfer(copy, x, bv(sz, 64), false);
                 bind(&arg, copy);
-            } else if (sret) {
-                auto *ty = arg.getParamStructRetType();
-                need(ty && ty->isSized(), "unsupported sret type");
-                auto sz = sizeOf(ty);
-                if (call) {
-                    auto *callTy = call->getAttributes().getParamStructRetType(idx);
-                    need(callTy && sizeOf(callTy) == sz, "incompatible sret size");
-                }
-                need(sz > 0 && sz <= UINT32_MAX, "invalid sret size");
+            } else if (layoutKind == 2) {
                 unsigned align = std::max<unsigned>(1, arg.getParamAlign().valueOrOne().value());
                 check(s.mem.valid(x, sz, align, true), "invalid sret write");
                 bind(&arg, x);

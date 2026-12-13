@@ -95,8 +95,11 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_product
 	cbmc -Isrc tests/core.c --function check_prefix
 	cbmc -Isrc tests/core.c --function check_tail --z3
+	cbmc -Isrc tests/core.c --function check_fits_array --z3
+	cbmc -Isrc tests/core.c --function check_arg_layout
+	cbmc -Isrc tests/core.c --function check_odd_inverse --z3
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
-	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_stack check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail
+	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_stack check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse
 
 .PHONY: pal-cache
 build/tmc-prepare-pal: tools/prepare_pal.py | build
@@ -214,7 +217,7 @@ IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -l
 
 build/tmc build/ir.o: src/quotient.hpp
 
-build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
+build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop build/array build/grid: src/generated/TmcCore.h
 
 build/ir.o: src/ir.cpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@

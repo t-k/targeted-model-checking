@@ -61,6 +61,11 @@ bool check_offsetFits(uint64_t base, uint64_t distance, uint64_t limit, bool dow
 uint64_t check_negMagnitude(uint64_t x, uint64_t mask) { return TmcCore_negMagnitude(x, mask); }
 bool check_quotientStep(bool left, bool strict) { return TmcCore_quotientStep(left, strict); }
 uint32_t check_interval(uint64_t a, uint64_t b, uint64_t c, uint64_t d, bool strict) { return TmcCore_interval(a, b, c, d, strict); }
+bool check_fitsArray(uint64_t elements, uint32_t extent) { return TmcCore_fitsArray(elements, extent); }
+uint32_t check_argLayout(bool byval, bool sret, bool has_call, bool call_byval, bool call_sret, uint64_t size, uint64_t call_size) {
+    return TmcCore_argLayout(byval, sret, has_call, call_byval, call_sret, size, call_size);
+}
+uint32_t check_oddInverse(uint32_t odd) { return (odd & 1u) ? (uint32_t)(odd * TmcCore_oddInverse(odd)) : 1u; }
 """)
     ref_c.write_text("""
 #include <stdbool.h>
@@ -93,11 +98,20 @@ uint32_t check_interval(uint64_t a, uint64_t b, uint64_t c, uint64_t d, bool str
     if (strict) return b < c ? 1u : (d <= a ? 2u : 0u);
     return b <= c ? 1u : (d < a ? 2u : 0u);
 }
+bool check_fitsArray(uint64_t elements, uint32_t extent) {
+    return extent != 0 && elements <= (uint64_t)INT64_MAX / 4 / extent;
+}
+uint32_t check_argLayout(bool byval, bool sret, bool has_call, bool call_byval, bool call_sret, uint64_t size, uint64_t call_size) {
+    bool ok_size = size > 0 && size <= UINT32_MAX && (!has_call || size == call_size);
+    bool match = !has_call || (byval == call_byval && sret == call_sret);
+    return (byval && sret) || !match ? 3u : (!byval && !sret) ? 0u : !ok_size ? 3u : (byval ? 1u : 2u);
+}
+uint32_t check_oddInverse(uint32_t odd) { (void)odd; return 1u; }
 """)
     for fn in (
         "check_separate", "check_stackDepth", "check_stackMatches", "check_tail",
         "check_prefix", "check_offsetFits", "check_negMagnitude", "check_quotientStep",
-        "check_interval",
+        "check_interval", "check_fitsArray", "check_argLayout", "check_oddInverse",
     ):
         r = subprocess.run(
             ["python3", pequiv, "--mode", "checked",
@@ -106,4 +120,4 @@ uint32_t check_interval(uint64_t a, uint64_t b, uint64_t c, uint64_t d, bool str
             capture_output=True, text=True,
         )
         assert r.returncode == 0 and "Equal (checked)" in r.stdout, (fn, r.returncode, r.stdout, r.stderr)
-    print("PulseEquiv TmcCore extracted C == reference C (checked, 9 functions) passed")
+    print("PulseEquiv TmcCore extracted C == reference C (checked, 12 functions) passed")

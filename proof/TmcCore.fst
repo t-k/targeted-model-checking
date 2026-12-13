@@ -197,3 +197,92 @@ let stackMatches (depth stamp top:U.t)
   : Tot (r:bool{r <==> (if U.v depth = 0 then U.v stamp = 0 else U.v stamp = U.v top + 1)}) =
   if U.eq depth 0UL then U.eq stamp 0UL
   else U.lt 0UL stamp && U.eq (U.sub stamp 1UL) top
+
+// 多次元配列の総要素数と4バイト要素の積がINT64_MAXに収まることを判定する。
+let fitsArray (elements:U.t) (extent:W.t)
+  : Tot (r:bool{r <==> W.v extent <> 0 /\ U.v elements * W.v extent * 4 <= 9223372036854775807}) =
+  if W.eq extent 0ul then false
+  else (
+    let cap = 2305843009213693951UL in
+    let e = FStar.Int.Cast.uint32_to_uint64 extent in
+    FStar.Math.Lemmas.lemma_div_mod (U.v cap) (U.v e);
+    U.lte elements (U.div cap e))
+
+// 関数引数のbyval・sret属性と呼出し側の一致を判定する。0=通常、1=byval、2=sret、3=不正。
+let argLayout (byval sret has_call call_byval call_sret:bool) (size call_size:U.t)
+  : Tot (r:W.t{W.v r <= 3 /\
+      (W.v r = 0 <==> ~byval /\ ~sret /\ (~has_call \/ (~call_byval /\ ~call_sret))) /\
+      (W.v r = 1 <==> byval /\ ~sret /\ (~has_call \/ (call_byval /\ ~call_sret /\ U.v size = U.v call_size)) /\
+                      0 < U.v size /\ U.v size <= 4294967295) /\
+      (W.v r = 2 <==> ~byval /\ sret /\ (~has_call \/ (~call_byval /\ call_sret /\ U.v size = U.v call_size)) /\
+                      0 < U.v size /\ U.v size <= 4294967295)}) =
+  if byval && sret then 3ul
+  else if has_call && (byval <> call_byval || sret <> call_sret) then 3ul
+  else if not byval && not sret then 0ul
+  else if U.eq size 0UL || U.gt size 4294967295UL then 3ul
+  else if has_call && not (U.eq size call_size) then 3ul
+  else if byval then 1ul
+  else 2ul
+
+private let lemma_poly (q k:int)
+  : Lemma ((q * k + 1) * (2 - (q * k + 1)) == 1 + (-(q * q)) * (k * k)) =
+  let open FStar.Math.Lemmas in
+  let qk = q * k in
+  distributivity_add_left qk 1 (1 - qk);
+  distributivity_sub_right qk 1 qk;
+  paren_mul_right q k qk;
+  paren_mul_left k q k;
+  swap_mul k q;
+  paren_mul_right q q (k * k);
+  distributivity_sub_left 0 (q * q) (k * k)
+
+private let lemma_newton_step (a:pos) (x:nat) (k:pos) (d:pos)
+  : Lemma (requires (a * x) % k = 1 % k /\ 4294967296 = (k * k) * d)
+          (ensures (let y = (x * ((2 - (a * x) % 4294967296) % 4294967296)) % 4294967296 in
+                    (a * y) % (k * k) = 1 % (k * k))) =
+  let open FStar.Math.Lemmas in
+  let m = 4294967296 in
+  let kk = k * k in
+  let ax = a * x in
+  let r = (2 - ax % m) % m in
+  let y = (x * r) % m in
+  modulo_modulo_lemma (x * r) kk d;
+  lemma_mod_mul_distr_r a y kk;
+  lemma_mod_mul_distr_r a (x * r) kk;
+  assert ((a * y) % kk = (a * (x * r)) % kk);
+  assert (a * (x * r) = ax * r);
+  modulo_modulo_lemma (2 - ax % m) kk d;
+  lemma_mod_mul_distr_r ax r kk;
+  lemma_mod_mul_distr_r ax (2 - ax % m) kk;
+  modulo_modulo_lemma ax kk d;
+  lemma_mod_sub_distr 2 (ax % m) kk;
+  lemma_mod_sub_distr 2 ax kk;
+  lemma_mod_mul_distr_r ax (2 - ax) kk;
+  assert ((a * y) % kk = (ax * (2 - ax)) % kk);
+  if k = 1 then ()
+  else (
+    lemma_div_mod ax k;
+    let q = ax / k in
+    assert (ax = q * k + 1);
+    lemma_poly q k;
+    lemma_mod_plus 1 (-(q * q)) kk
+  )
+
+// 32ビット奇数のモジュラ逆元をニュートン法5段（分岐なし）で求める。
+let oddInverse (odd:W.t)
+  : Tot (r:W.t{W.v odd % 2 = 1 ==> W.v (W.mul_mod odd r) = 1}) =
+  let step (x:W.t) : Tot W.t = W.mul_mod x (W.sub_mod 2ul (W.mul_mod odd x)) in
+  let x1 = step 1ul in
+  let x2 = step x1 in
+  let x3 = step x2 in
+  let x4 = step x3 in
+  let x5 = step x4 in
+  if W.v odd % 2 = 1 then (
+    let a = W.v odd in
+    lemma_newton_step a 1 2 1073741824;
+    lemma_newton_step a (W.v x1) 4 268435456;
+    lemma_newton_step a (W.v x2) 16 16777216;
+    lemma_newton_step a (W.v x3) 256 65536;
+    lemma_newton_step a (W.v x4) 65536 1
+  );
+  x5
