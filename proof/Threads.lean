@@ -85,3 +85,25 @@ theorem Tmc.Threads.freshWake (inputs : Nat × Nat → Bool) (worker call : Nat)
     cases eq
     simp at earlier
   simp [distinct]
+
+namespace Tmc.Threads
+
+-- 公開されていないスレッド固有の状態だけを読む操作をモデル化する。
+def localStep {α : Type} (s : Nat → α) (worker : Nat) (op : α → α) : Nat → α :=
+  fun i => if i = worker then op (s i) else s i
+
+-- 別のスレッドの値は変化せず、二つの操作の順序を交換しても最終状態が一致する。
+theorem independentLocals {α : Type} (s : Nat → α) (a b : Nat) (f g : α → α) (ne : a ≠ b) :
+    localStep s a f b = s b ∧ localStep s b g a = s a ∧
+    localStep (localStep s a f) b g = localStep (localStep s b g) a f := by
+  refine ⟨by simp [localStep, Ne.symm ne], by simp [localStep, ne], ?_⟩
+  funext i
+  by_cases ha : i = a
+  · subst i
+    simp [localStep, ne]
+  · by_cases hb : i = b
+    · subst i
+      simp [localStep, ha]
+    · simp [localStep, ha, hb]
+
+end Tmc.Threads
