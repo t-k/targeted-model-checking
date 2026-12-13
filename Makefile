@@ -115,6 +115,7 @@ proof: all core-check | build
 	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/resize-states proof/Resize.tla
 	tla2tools -metadir build/compile-states proof/Compile.tla
+	tla2tools -metadir build/toolchain-states proof/Toolchain.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
 	tla2tools -metadir build/states proof/Cache.tla
 	tla2tools -metadir build/impact-states proof/Impact.tla
@@ -162,8 +163,32 @@ build/ir.o: src/ir.cpp src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc sr
 build/tmc-ir: src/ir_main.cpp build/ir.o
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $^ $(IR_LIBS) -o $@
 
-build/tmc-clang: src/clang.cpp build/ir.o src/ir_identity.hpp src/ir_batch.hpp src/common.hpp
-	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< build/ir.o $(IR_LIBS) -lclang-cpp -o $@
+# 対応する静的アーカイブがあるmacOS環境では起動時に読むライブラリを小さくする。
+ifeq ($(shell uname -s),Darwin)
+ifneq ($(and $(wildcard $(LLVM_ROOT)/lib/libclangFrontend.a),$(wildcard $(LLVM_ROOT)/lib/libLLVMCore.a),$(wildcard $(LLVM_ROOT)/bin/llvm-config)),)
+CLANG_LINK ?= local
+endif
+endif
+CLANG_LINK ?= shared
+
+build/clang.o: src/clang.cpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp | build
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
+
+.PHONY: check-clang-link
+build/clang-link.mode: check-clang-link | build
+	@if ! grep -qx "$(CLANG_LINK)" $@ 2>/dev/null || \
+	    { test "$(CLANG_LINK)" = local && ! test -f "build/$$(cat build/clang-library.path 2>/dev/null)"; }; then \
+		echo "$(CLANG_LINK)" >$@; \
+	fi
+
+build/tmc-clang: build/clang.o build/ir.o build/clang-link.mode tools/link_clang.sh
+ifeq ($(CLANG_LINK),local)
+	CXX="$(CXX)" PREFIX="$(PREFIX)" LLVM_ROOT="$(LLVM_ROOT)" sh tools/link_clang.sh $@ build/clang.o build/ir.o
+else ifeq ($(CLANG_LINK),shared)
+	$(CXX) $(CXXFLAGS) build/clang.o build/ir.o $(IR_LIBS) -lclang-cpp -o $@
+else
+	$(error CLANG_LINK must be local or shared)
+endif
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
@@ -223,6 +248,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	build/valid build/valid.tsv
 	build/witness build/witness.tsv
 	build/ir_math build/math.tsv
+	python3 tests/toolchain.py build $(CLANG_LINK)
 	LLVM_ROOT="$(LLVM_ROOT)" PREFIX="$(PREFIX)" python3 tests/ir_driver.py build/driver.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/clang.py
 	python3 tests/ir_loop.py
