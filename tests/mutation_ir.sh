@@ -5,10 +5,10 @@ set -eu
 sdk=$(xcrun --show-sdk-path)
 resource=$(/usr/bin/clang++ -print-resource-dir)
 export LLVM_ROOT PREFIX
-for name in ir_cache ir_float ir_math quotient linear atomic race cond trip array grid range batch ir_loop witness pal_parser pulse_cache; do
+for name in ir_cache ir_float ir_math quotient linear stack atomic race cond trip array grid range batch ir_loop witness pal_parser pulse_cache; do
     export name
     case "$name" in
-        atomic|race|cond|range|batch|witness) header=ir_$name ;;
+        stack|atomic|race|cond|range|batch|witness) header=ir_$name ;;
         *) header=$name ;;
     esac
     test_cmd='cd build && "./${name}_mut"'

@@ -113,6 +113,9 @@ class Seen {
                     ptr(block);
                     put(n);
                 }
+                put(frame.dynamicLocals.size());
+                for (auto index : frame.dynamicLocals)
+                    put(index);
                 put(frame.locals.size());
                 for (auto &p : frame.locals)
                     term(p);

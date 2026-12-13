@@ -44,7 +44,7 @@ for row in rows:
         body="{T b[n];b[0]=11;{"+work+"p=a;}A(b[0]==11);}"
     else:
         body="{"+work+"p=a;}"
-    tail="A(outer[n-1]==42);"+("A(p[0]==7);" if outcome=="expired" else "")+"}"
+    tail="A(outer[n-1]==42);"+("A(*p==7);" if outcome=="expired" else "")+"}"
     check(head+init+body+tail,0 if outcome=="valid" else 10,
           "invalid read" if outcome=="expired" else "",outcome!="expired")
 print("Stack scopes passed",len(rows))
@@ -64,3 +64,13 @@ void *worker(void *p){unsigned n=*(unsigned*)p; {unsigned local[n];local[0]=9;A(
 void check(unsigned n){__CPROVER_assume(n>0 && n<8);unsigned outer[n];outer[0]=n;
 pthread_t t;pthread_create(&t,0,worker,&n);pthread_join(t,0);A(outer[0]==n);}""",reference=False)
 print("Stack bounds, outer storage, lifetimes and threads passed")
+check("void check(unsigned n){__CPROVER_assume(n>0&&n<5);unsigned *p;{unsigned a[n];p=a;}A(p[0]==0);}",10,"pointer outside object",False)
+check("void check(unsigned n){__CPROVER_assume(n>0&&n<5);unsigned a[n][n];a[n-1][n-1]=9;A(a[n-1][n-1]==9);}")
+check("void check(unsigned n){__CPROVER_assume(n>0&&n<5);unsigned a[n][n];a[0][n]=9;}",10)
+check("""unsigned f(unsigned n){unsigned a[n];a[0]=n;
+if(n>1){unsigned value=f(n-1);A(value+1==n);}return a[0];}
+void check(unsigned n){__CPROVER_assume(n>0&&n<4);A(f(n)==n);}""")
+check("""void check(unsigned n){__CPROVER_assume(n>0&&n<4);unsigned a[n];a[0]=n;
+for(unsigned i=0;i<3;i++){unsigned b[n];b[0]=i;if(i==0)continue;if(i==2)break;A(b[0]==i);}
+A(a[0]==n);}""")
+print("Multidimensional arrays, recursion and loop exits passed")

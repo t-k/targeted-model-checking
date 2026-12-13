@@ -183,3 +183,11 @@ let negMagnitude (x mask:U.t)
   if U.lte x mask && U.lt (U.sub mask x) x
   then U.add (U.sub mask x) 1UL
   else 0UL
+
+// 深さに1を加えた保存値を検査し、復元後に残す動的領域の個数を返す。
+let stackDepth (mark current:U.t)
+  : Tot (d:U.t{(U.v d <> 18446744073709551615 <==>
+                  U.v mark > 0 /\ U.v mark <= U.v current + 1) /\
+               (U.v d <> 18446744073709551615 ==> U.v d <= U.v current /\ U.v d + 1 == U.v mark)}) =
+  if U.lt 0UL mark && U.lte (U.sub mark 1UL) current then U.sub mark 1UL
+  else 18446744073709551615UL

@@ -6,6 +6,7 @@
 #include "ir_atomic.hpp"
 #include "ir_threads.hpp"
 #include "ir_state.hpp"
+#include "ir_stack.hpp"
 #include "ir_return.hpp"
 #include "ir_intervals.hpp"
 #include "ir_witness.hpp"
@@ -47,6 +48,7 @@ struct Frame {
     std::map<const Value *, expr> values;
     std::map<const BasicBlock *, unsigned> iterations;
     std::vector<expr> locals;
+    std::vector<unsigned> dynamicLocals;
     uint64_t invocation = 0, syncAtEntry = 0;
 
     Frame(const Function *f, const CallInst *call)
@@ -741,6 +743,7 @@ class Machine {
         if (!prior.iterations.count(header) || !frame().iterations.count(header) ||
             !laterExit(prior.iterations.at(header),frame().iterations.at(header),other.parked) ||
             s.syncEpoch!=frame().syncAtEntry ||
+            prior.dynamicLocals!=frame().dynamicLocals ||
             !std::equal(prior.locals.begin(),prior.locals.end(),frame().locals.begin(),frame().locals.end(),
                         [](const expr &a,const expr &b) { return z3::eq(a,b); }) ||
             !compatibleMemory(other))
@@ -962,6 +965,14 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
     } else if (f.getIntrinsicID() == Intrinsic::ubsantrap) {
         check(ctx.bool_val(false),
               "undefined behavior (UBSan " + std::to_string(concrete(a.at(0))) + ")");
+    } else if (f.getIntrinsicID() == Intrinsic::stacksave) {
+        need(a.empty() && privateStackSave(call),"observable stack save");
+        ret(bv(frame().dynamicLocals.size()+1,128));
+    } else if (f.getIntrinsicID() == Intrinsic::stackrestore) {
+        need(a.size()==1 && savedStackValue(call.getArgOperand(0)),"invalid stack token");
+        need(restoreStack(frame().dynamicLocals,concrete(a[0]),[&](unsigned i) {
+            s.mem.release(frame().locals.at(i));
+        }),"invalid stack depth");
     } else if (f.getIntrinsicID() == Intrinsic::lifetime_start ||
                f.getIntrinsicID() == Intrinsic::lifetime_end) {
         auto p = a.back();
@@ -1095,6 +1106,8 @@ bool Machine::execute(bool inArm) {
         auto size = resize(eval(inst->getArraySize()), 128) * bv(sizeOf(inst->getAllocatedType()), 128);
         limit(z3::ule(size, bv(UINT32_MAX, 128)), "stack allocation too large");
         auto p = s.mem.allocate(size.simplify(), Storage::Stack, inst->getAlign().value());
+        if (!inst->isStaticAlloca())
+            frame().dynamicLocals.push_back(frame().locals.size());
         frame().locals.push_back(p);
         output(p);
     } else if (auto *inst = dyn_cast<FenceInst>(current)) {

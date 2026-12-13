@@ -176,6 +176,11 @@ static inline uint64_t TmcCore_negMagnitude(uint64_t x, uint64_t mask)
   return x <= mask && mask - x < x ? mask - x + 1ULL : 0ULL;
 }
 
+static inline uint64_t TmcCore_stackDepth(uint64_t mark, uint64_t current)
+{
+  return 0ULL < mark && mark - 1ULL <= current ? mark - 1ULL : 18446744073709551615ULL;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

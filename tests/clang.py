@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as temp:
     decl.write_text("void __CPROVER_assert(_Bool,const char *);")
     base=[clang,"-emit-llvm","-c","-O1","-Xclang","-disable-llvm-passes","-D__CPROVER__=1",
           "-ffp-contract=off","-fno-builtin","-fno-discard-value-names","-gline-tables-only",
-          "-fsanitize=array-bounds,signed-integer-overflow,shift,integer-divide-by-zero",
+          "-fsanitize=array-bounds,signed-integer-overflow,shift,integer-divide-by-zero,vla-bound",
           "-fsanitize-trap=all","-include",decl,*sdk]
     for index,row in enumerate(rows):
         units,kind,outcome=row.split()
