@@ -127,12 +127,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         need(a.size() == 2 && width(a[1]) == 128, "once signature");
         check(s.mem.valid(a[0], sizeof(pthread_once_t), alignof(pthread_once_t), true), "invalid once_t");
         uint64_t objId = concrete(a[0].extract(63, 32));
-        bool isTls = false;
-        for (const auto &w : workers)
-            for (const auto &tp : w.tls)
-                if (concrete(tp.extract(63, 32)) == objId)
-                    isTls = true;
-        check(ctx.bool_val(objId > 0 && objId <= s.mem.regions().size() && !isTls &&
+        check(ctx.bool_val(objId > 0 && objId <= s.mem.regions().size() &&
                            s.mem.regions()[objId - 1].storage == Storage::Global),
               "pthread_once non-static storage");
         static const pthread_once_t initial = PTHREAD_ONCE_INIT;

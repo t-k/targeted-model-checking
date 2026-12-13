@@ -229,6 +229,24 @@ double sym_ok(int b, ...) {
     va_end(a[1]); va_end(a[0]);
     return v;
 }
-void check(int b) { double v = sym_ok(b, 1.5, 2.5); A(v == 1.5 || v == 2.5); }
+void check(int b) { double v = sym_ok(b, 1.5, 2.5); A(v == ((b & 1) ? 2.5 : 1.5)); }
 """, 0, "", reference=False)
+# 別々の可変長引数呼出し由来の2つのva_listを記号選択し、片側の型不一致を検出する。
+check("""
+double pick_two(int b, va_list a, va_list c) {
+    va_list *p = (b & 1) ? &a : &c;
+    return va_arg(*p, double);
+}
+double outer2(int b, va_list a, ...) {
+    va_list c; va_start(c, a);
+    double v = pick_two(b, a, c);
+    va_end(c); return v;
+}
+double outer1(int b, ...) {
+    va_list a; va_start(a, b);
+    double v = outer2(b, a, 2.5);
+    va_end(a); return v;
+}
+void check(int b) { (void)outer1(b, 7); }
+""", 10, "va_arg type mismatch", reference=False)
 print("Varargs lifetime and empty bounds checks passed")
