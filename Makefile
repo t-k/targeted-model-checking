@@ -174,14 +174,17 @@ CLANG_LINK ?= shared
 build/clang.o: src/clang.cpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
-.PHONY: check-clang-link
-build/clang-link.mode: check-clang-link | build
-	@if ! grep -qx "$(CLANG_LINK)" $@ 2>/dev/null || \
-	    { test "$(CLANG_LINK)" = local && ! test -f "build/$$(cat build/clang-library.path 2>/dev/null)"; }; then \
-		echo "$(CLANG_LINK)" >$@; \
-	fi
+# 同一秒内にリンク方法を切り替えた場合も、更新時刻だけで既存の出力を採用しない。
+.PHONY: relink-clang
+ifneq ($(shell cat build/clang-link.mode 2>/dev/null),$(CLANG_LINK))
+build/tmc-clang: relink-clang
+else ifeq ($(CLANG_LINK),local)
+ifeq ($(wildcard $(addprefix build/,$(shell cat build/clang-library.path 2>/dev/null))),)
+build/tmc-clang: relink-clang
+endif
+endif
 
-build/tmc-clang: build/clang.o build/ir.o build/clang-link.mode tools/link_clang.sh
+build/tmc-clang: build/clang.o build/ir.o tools/link_clang.sh
 ifeq ($(CLANG_LINK),local)
 	CXX="$(CXX)" PREFIX="$(PREFIX)" LLVM_ROOT="$(LLVM_ROOT)" sh tools/link_clang.sh $@ build/clang.o build/ir.o
 else ifeq ($(CLANG_LINK),shared)
@@ -189,6 +192,7 @@ else ifeq ($(CLANG_LINK),shared)
 else
 	$(error CLANG_LINK must be local or shared)
 endif
+	@echo "$(CLANG_LINK)" >build/clang-link.mode
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@

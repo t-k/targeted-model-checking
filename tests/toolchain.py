@@ -45,3 +45,31 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copy2(helper,work/"tmc-clang")
         run("HIT")
 print("Toolchain relocation and cache checks passed",expected)
+
+
+# 実行中のビルドを変更せず、同じオブジェクトからの再リンクだけを検査する。
+if packaged:
+    with tempfile.TemporaryDirectory() as tmp:
+        work=Path(tmp)
+        for name in ("src","tools","Makefile"):
+            (work/name).symlink_to(root/name)
+        output=work/"build"
+        output.mkdir()
+        for name in ("clang.o","ir.o","clang-link.mode","clang-library.path","tmc-clang"):
+            shutil.copy2(directory/name,output/name)
+        def link(mode):
+            subprocess.run(["make","build/tmc-clang","CLANG_LINK="+mode],cwd=work,check=True,
+                           capture_output=True,timeout=60)
+        program=output/"tmc-clang"
+        link("local")
+        restored=output/folder/lib.name
+        assert restored.read_bytes()==lib.read_bytes()
+        first=program.stat().st_mtime_ns
+        link("local")
+        assert program.stat().st_mtime_ns==first
+        link("shared")
+        assert b"libclang-cpp" in subprocess.check_output(["otool","-L",program])
+        assert restored.is_file()
+        link("local")
+        assert program.read_bytes()==helper.read_bytes()
+        print("Missing library rebuild, mode switch and unchanged build passed")

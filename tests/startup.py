@@ -41,7 +41,18 @@ def compare(name,source,entries,code):
 
 
 for entry,code in [("valid",0),("invalid",10)]:
-    compare(entry,root/"examples/memory.c",[entry],code)
+    src=root/"examples/memory.c"
+    compare(entry,src,[entry],code)
+    baseline=[]
+    for _ in range(9):
+        with tempfile.TemporaryDirectory() as tmp:
+            start,used=time.perf_counter(),cpu()
+            p=subprocess.run(["cbmc",src,"--function",entry,"--unwind","8","--unwinding-assertions",
+                              "--slice-formula","--trace"],cwd=tmp,capture_output=True,text=True,timeout=20)
+            baseline.append(((time.perf_counter()-start)*1000,(cpu()-used)*1000))
+            assert p.returncode==code,p
+    wall,used=map(statistics.median,zip(*baseline))
+    print(f"{entry} cbmc cold wall={wall:.2f}ms cpu={used:.2f}ms",flush=True)
 with tempfile.TemporaryDirectory() as tmp:
     src=Path(tmp)/"items.c"
     names=[f"check{i}" for i in range(8)]
