@@ -216,3 +216,28 @@ for units, count in [(1, 1), (2, 1), (9, 1), (1, 8)]:
                         times.append((wall, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
             print(f"units={units} entries={count} {mode} cold/warm wall,cpu ms",
                   *(round(1000*statistics.median(xs), 2) for times in samples.values() for xs in zip(*times)))
+
+# 通常展開で完走できる同一の入力を使い、LLVMの帰納要約を比較する。
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(tmp)/"counter.c"
+    original = (root/"examples/ir_loop.c").read_text()
+    assert original.count("advance(&c, n);") == 1
+    source.write_text(original.replace("advance(&c, n);","n=256; advance(&c, n);"))
+    reference("counter", [source], bound=257, repeats=5)
+    for induction in (False, True):
+        times = []
+        for _ in range(5):
+            with tempfile.TemporaryDirectory() as cwd:
+                command = [tmc, "--engine", "llvm", "--timeout-ms", "15000", "--unwind", "257", "--stats"]
+                if induction:
+                    command.append("--induct")
+                before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                start = time.perf_counter()
+                p = subprocess.run([*command,source,"check"], cwd=cwd, capture_output=True, text=True)
+                elapsed = time.perf_counter()-start
+                after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                assert p.returncode == 0 and p.stdout == "PASS check\n",p
+                assert f"induction={int(induction)} " in p.stderr,p
+                times.append((elapsed, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+        print(f"counter induction={induction} wall,cpu ms",
+              *(round(1000*statistics.median(xs),2) for xs in zip(*times)),p.stderr.splitlines()[-1])
