@@ -88,12 +88,16 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
         _exit(rc);
     }
     // 親と子の両方で設定し、子が検証を始める前の中断にも対応する。
-    if (setpgid(pid, pid) && getpgid(pid) != pid) {
-        std::perror("tmc: parent setpgid");
-        kill(pid, SIGKILL);
-        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+    if (setpgid(pid, pid)) {
+        pid_t group = getpgid(pid);
+        // 子は自分で隔離を確認してから実行する。既に終了した場合も通常の監視経路で終了値を回収する。
+        if (group != pid && !(group < 0 && errno == ESRCH)) {
+            std::perror("tmc: parent setpgid");
+            kill(pid, SIGKILL);
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+            }
+            return 2;
         }
-        return 2;
     }
 
     for (;;) {
