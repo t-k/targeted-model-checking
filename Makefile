@@ -4,7 +4,7 @@ CXXFLAGS += -std=c++17 -O2 -Wall -Wextra
 CFLAGS += -std=c11 -O2 -Wall -Wextra
 LDLIBS += -L$(PREFIX)/lib -lcrypto
 .PHONY: all test proof bench kernel
-all: build/tmc build/tmc-sat build/tmc-prove
+all: build/tmc build/tmc-ir build/tmc-sat build/tmc-prove
 
 build:
 	mkdir -p $@
@@ -12,8 +12,8 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/common.hpp src/contract.hpp src/native.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDLIBS) -lz3 -o $@
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/common.hpp src/contract.hpp src/native.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -28,7 +28,7 @@ kernel: | build
 build/simd: tests/simd.cpp src/simd.hpp build/reuse.o
 	$(CXX) $(CXXFLAGS) -Isrc $< build/reuse.o -o $@
 
-test: all kernel build/simd
+test: all kernel build/simd test-ir
 	pict tests/simd.pict /e:tests/simd.seed.tsv > build/simd.tsv
 	pict-check tests/simd.pict tests/simd.seed.tsv build/simd.tsv
 	build/simd build/simd.tsv
@@ -48,6 +48,7 @@ LEAN ?= $(HOME)/.elan/bin/lean +leanprover/lean4:v4.36.0
 proof: all | build
 	$(LEAN) proof/Simd.lean
 	$(LEAN) proof/Induction.lean
+	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
 	tla2tools -metadir build/states proof/Cache.tla
 	cbmc src/reuse.c tests/kernel.c --unwind 9 --unwinding-assertions
@@ -78,3 +79,23 @@ sanitize-simd: | build
 	$(CC) -O1 -g -fsanitize=address,undefined -c src/reuse.c -o build/reuse-san.o
 	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc tests/simd.cpp build/reuse-san.o -o build/simd-san
 	build/simd-san
+
+LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
+IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
+IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22
+
+build/tmc-ir: src/ir.cpp src/ir_memory.hpp src/ir_math.hpp | build
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
+
+build/ir_math: tests/ir_math.cpp src/ir_math.hpp | build
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
+
+.PHONY: test-ir
+test-ir: all build/ir_math
+	@set -e; for name in ir driver math; do \
+	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
+	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
+	done
+	build/ir_math build/math.tsv
+	LLVM_ROOT="$(LLVM_ROOT)" PREFIX="$(PREFIX)" python3 tests/ir_driver.py build/driver.tsv
+	python3 tests/ir.py

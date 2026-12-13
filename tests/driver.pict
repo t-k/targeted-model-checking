@@ -1,0 +1,3 @@
+Input: same, header, unit
+Bound: same, changed
+Outcome: pass, fail, unknown, malformed, error

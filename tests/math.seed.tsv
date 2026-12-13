@@ -1,0 +1,7 @@
+Width	A	B
+32	zero	zero
+32	smin	umax
+64	smax	one
+64	umax	width
+8	smin	top
+128	umax	one

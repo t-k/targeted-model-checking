@@ -2,13 +2,15 @@
 #include "native.hpp"
 #include "budget.hpp"
 #include "backend.hpp"
+#include "ir_driver.hpp"
 #include <algorithm>
 #include <cctype>
 
 static void usage() {
-    std::cerr << "usage: tmc [--timeout-ms N] [--engine auto|native|cbmc|smt] [--interval] "
-                 "[--loop-contracts] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
-                 "[--unwind N] FILE.c [FUNCTION ...]\n";
+    std::cerr
+        << "usage: tmc [--timeout-ms N] [--engine auto|native|llvm|independent|cbmc|smt] [--interval] "
+           "[--loop-contracts] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
+           "[--unwind N] FILE.c [FUNCTION ...]\n";
 }
 
 static int worker(int argc, char **argv) try {
@@ -57,7 +59,9 @@ static int worker(int argc, char **argv) try {
         }
     }
     backend.smt = engine == "smt";
-    if ((engine != "auto" && engine != "native" && engine != "cbmc" && !backend.smt) ||
+    bool irEnabled = engine == "llvm" || engine == "independent";
+    if ((irEnabled && (full || backend.needs_goto() || !modules.empty())) ||
+        (!irEnabled && engine != "auto" && engine != "native" && engine != "cbmc" && !backend.smt) ||
         (full && (engine == "native" || backend.smt || backend.needs_goto())) || i == argc ||
         bound.empty() || bound.size() > 9 || bound[0] == '0' ||
         bound.find_first_not_of("0123456789") != string::npos) {
@@ -77,13 +81,19 @@ static int worker(int argc, char **argv) try {
 
     auto self = string(argv[0]).find('/') == string::npos ? program(argv[0]) : fs::canonical(argv[0]);
     fs::create_directories(".tmc");
-    if (!full && engine != "cbmc" && !backend.required() && modules.empty()) {
+    if (!full && engine != "llvm" && engine != "cbmc" && !backend.required() && modules.empty()) {
         try {
             return native::check(read_file(src), entries, std::stoul(bound), induct, stats, self);
         } catch (const native::Unsupported &) {
             if (stats)
                 std::cerr << "native: unsupported translation unit or inconclusive solver\n";
         }
+    }
+    if (irEnabled) {
+        if (induct)
+            std::cerr << "llvm: bounded verification, unwind=" << bound << '\n';
+        backend.units.insert(backend.units.begin(), src);
+        return ir::drive(backend.units, backend.flags, entries, bound, stats, self.parent_path());
     }
     if (engine == "native") {
         std::cerr << "UNKNOWN native\n";

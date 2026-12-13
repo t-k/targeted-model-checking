@@ -1,0 +1,516 @@
+#include "ir_math.hpp"
+#include "ir_memory.hpp"
+#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/Dominators.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Operator.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/IRReader/IRReader.h>
+#include <llvm/Linker/Linker.h>
+#include <llvm/Support/SourceMgr.h>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <sstream>
+
+namespace ir {
+using namespace llvm;
+using std::string;
+using z3::expr;
+
+struct Frame {
+    const Function *function;
+    const Instruction *pc;
+    const CallInst *caller;
+    std::map<const Value *, expr> values;
+    std::map<const BasicBlock *, unsigned> iterations;
+    std::vector<expr> locals;
+
+    Frame(const Function *f, const CallInst *call)
+        : function(f), pc(&f->getEntryBlock().front()), caller(call) {}
+};
+
+struct State {
+    Memory mem;
+    std::vector<Frame> frames;
+    expr guard;
+    explicit State(z3::context &ctx) : guard(ctx.bool_val(true)) {}
+};
+
+struct Failure {
+    string reason;
+};
+struct Infeasible {};
+
+class Machine {
+    z3::context ctx;
+    z3::solver solver{ctx};
+    State s{ctx};
+    std::vector<State> pending;
+    const DataLayout &layout;
+    std::map<const GlobalVariable *, expr> globals;
+    std::map<const Function *, std::unique_ptr<LoopInfo>> loops;
+    std::map<string, expr> inputs;
+    const Instruction *current = nullptr;
+    unsigned bound, steps = 0, queries = 0, paths = 0;
+    bool stats;
+    Frame &frame() { return s.frames.back(); }
+    expr bv(uint64_t n, unsigned bits = 64) { return ctx.bv_val(n, bits); }
+    unsigned bits(Type *t) {
+        if (t->isPointerTy() && t->getPointerAddressSpace() == 0)
+            return 64;
+        need(t->isIntegerTy() && t->getIntegerBitWidth() <= 128, "non-integer scalar");
+        return t->getIntegerBitWidth();
+    }
+    uint64_t sizeOf(Type *t) {
+        need(t->isSized() && !layout.getTypeAllocSize(t).isScalable(), "unsized type");
+        return layout.getTypeAllocSize(t).getFixedValue();
+    }
+    expr fresh(string name, unsigned w) {
+        name += "." + std::to_string(inputs.size());
+        auto x = ctx.bv_const(name.c_str(), w);
+        inputs.emplace(name, x);
+        return x;
+    }
+    // 経路を捨てるのは充足不能が確認できた場合だけ。
+    bool possible(const expr &guard, bool model = false) {
+        auto g = guard.simplify();
+        if (g.is_false())
+            return false;
+        if (g.is_true() && !model)
+            return true;
+        ++queries;
+        z3::expr_vector assumptions(ctx);
+        assumptions.push_back(g);
+        auto result = solver.check(assumptions);
+        need(result != z3::unknown, "inconclusive solver");
+        return result == z3::sat;
+    }
+    void check(const expr &condition, const string &why) {
+        if (condition.simplify().is_true())
+            return;
+        if (!possible(s.guard && !condition, true))
+            return;
+        auto model = solver.get_model();
+        std::ostringstream out;
+        out << why << "\n";
+        if (current) {
+            if (auto loc = current->getDebugLoc())
+                out << loc->getFilename().str() << ":" << loc.getLine() << ":" << loc.getCol() << "\n";
+        }
+        for (auto &f : s.frames)
+            out << "  in " << f.function->getName().str() << "\n";
+        for (auto &[name, x] : inputs)
+            out << "  " << name << " = " << model.eval(x, true) << "\n";
+        throw Failure{out.str()};
+    }
+    void limit(const expr &condition, const string &why) { need(!possible(s.guard && !condition), why); }
+    expr address(const GEPOperator &gep) {
+        SmallMapVector<Value *, APInt, 4> factors;
+        APInt constant(64, 0);
+        need(gep.collectOffset(layout, 64, factors, constant), "unrepresentable pointer offset");
+        auto delta = resize(bv(constant.getZExtValue()), 128, true);
+        for (auto &[index, scale] : factors) {
+            auto i = eval(index);
+            need(width(i) <= 64, "wide pointer index");
+            delta = delta + resize(i, 128, true) * resize(bv(scale.getZExtValue()), 128, true);
+        }
+        return s.mem.advance(eval(gep.getPointerOperand()), delta,
+                             [&](auto pred, auto why) { check(pred, why); });
+    }
+    expr eval(const Value *v) {
+        if (auto *i = dyn_cast<ConstantInt>(v)) {
+            SmallString<48> digits;
+            i->getValue().toStringUnsigned(digits);
+            return ctx.bv_val(digits.c_str(), bits(i->getType()));
+        }
+        if (isa<ConstantPointerNull>(v))
+            return bv(0);
+        if (auto *g = dyn_cast<GlobalVariable>(v)) {
+            need(globals.count(g), "unresolved global");
+            return globals.at(g);
+        }
+        if (auto *c = dyn_cast<ConstantExpr>(v)) {
+            if (auto *gep = dyn_cast<GEPOperator>(c))
+                return address(*gep);
+            throw std::domain_error("unsupported constant expression");
+        }
+        need(!s.frames.empty() && frame().values.count(v), "unsupported value: " + v->getName().str());
+        return frame().values.at(v);
+    }
+    void initialize(const expr &p, const Constant *v) {
+        auto *t = v->getType();
+        if (isa<UndefValue>(v))
+            return;
+        if (t->isIntegerTy() || t->isPointerTy()) {
+            s.mem.write(p, eval(v));
+            return;
+        }
+        if (auto *st = dyn_cast<StructType>(t)) {
+            auto *desc = layout.getStructLayout(st);
+            for (unsigned i = 0; i < st->getNumElements(); ++i) {
+                auto *element = v->getAggregateElement(i);
+                need(element, "struct initializer");
+                initialize((p + bv(desc->getElementOffset(i))).simplify(), element);
+            }
+        } else if (auto *a = dyn_cast<ArrayType>(t)) {
+            need(a->getNumElements() <= 65536, "initializer budget");
+            for (unsigned i = 0; i < a->getNumElements(); ++i) {
+                auto *element = v->getAggregateElement(i);
+                need(element, "array initializer");
+                initialize((p + bv(i * sizeOf(a->getElementType()))).simplify(), element);
+            }
+        } else
+            throw std::domain_error("global type");
+    }
+    void loadGlobals(Module &m) {
+        need(!m.getGlobalVariable("llvm.global_ctors") && !m.getGlobalVariable("llvm.global_dtors"),
+             "global constructors or destructors");
+        for (auto &g : m.globals()) {
+            if (!g.hasInitializer())
+                continue;
+            need(!g.isThreadLocal() && g.getAddressSpace() == 0, "global storage");
+            auto n = sizeOf(g.getValueType());
+            need(n <= UINT32_MAX, "large global");
+            auto align = g.getAlign().valueOrOne().value();
+            globals.emplace(
+                &g, s.mem.allocate(bv(n), Storage::Global, align, g.getInitializer()->isNullValue()));
+        }
+        for (auto &[g, p] : globals) {
+            if (!g->getInitializer()->isNullValue())
+                initialize(p, g->getInitializer());
+            s.mem.object(p).readonly = g->isConstant();
+        }
+    }
+    void bind(const Value *v, const expr &e) { frame().values.insert_or_assign(v, e.simplify()); }
+    void push(Function *f, const CallInst *call, const std::vector<expr> &args) {
+        need(!f->isDeclaration() && !f->isVarArg() && args.size() == f->arg_size(), "call signature");
+        unsigned depth = 0;
+        for (auto &fr : s.frames)
+            if (fr.function == f)
+                ++depth;
+        check(ctx.bool_val(depth < bound), "recursion bound");
+        if (!loops.count(f)) {
+            DominatorTree tree(*f);
+            loops.emplace(f, std::make_unique<LoopInfo>(tree));
+        }
+        s.frames.emplace_back(f, call);
+        for (auto &arg : f->args()) {
+            auto &x = args.at(arg.getArgNo());
+            need(!arg.hasByValAttr() && !arg.hasStructRetAttr() && width(x) == bits(arg.getType()),
+                 "unsupported argument layout");
+            bind(&arg, x);
+        }
+    }
+    // 同じブロックのphiは遷移前の値を同時に読む。
+    void enter(const BasicBlock *dest, const BasicBlock *from) {
+        auto &f = frame();
+        auto *loop = loops.at(f.function)->getLoopFor(dest);
+        if (loop && loop->getHeader() == dest) {
+            auto &count = f.iterations[dest];
+            if (!loop->contains(from))
+                count = 0;
+            else
+                check(ctx.bool_val(++count < bound), "unwinding assertion");
+        }
+        std::map<const Value *, expr> incoming;
+        for (auto &phi : dest->phis())
+            incoming.emplace(&phi, eval(phi.getIncomingValueForBlock(from)));
+        for (auto &[v, x] : incoming)
+            bind(v, x);
+        f.pc = &*dest->getFirstNonPHIIt();
+    }
+    void choose(const std::vector<std::pair<expr, const BasicBlock *>> &edges) {
+        auto *from = current->getParent();
+        std::optional<State> first;
+        for (auto &[condition, target] : edges) {
+            auto guard = (s.guard && condition).simplify();
+            if (!possible(guard))
+                continue;
+            State before = s;
+            s.guard = guard;
+            enter(target, from);
+            if (!first)
+                first.emplace(std::move(s));
+            else {
+                need(pending.size() < 2048, "path budget");
+                pending.push_back(std::move(s));
+            }
+            s = std::move(before);
+        }
+        if (!first)
+            throw Infeasible{};
+        s = std::move(*first);
+    }
+    void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
+    bool execute();
+
+  public:
+    Machine(const DataLayout &dl, unsigned b, bool verbose) : layout(dl), bound(b), stats(verbose) {}
+    void run(Module &m, Function *entry) {
+        need(layout.isLittleEndian() && layout.getPointerSizeInBits() == 64, "target layout");
+        loadGlobals(m);
+        std::vector<expr> arguments;
+        for (auto &a : entry->args()) {
+            need(a.getType()->isIntegerTy(), "pointer or aggregate entry argument");
+            arguments.push_back(fresh(a.getName().str(), bits(a.getType())));
+        }
+        push(entry, nullptr, arguments);
+        for (;;) {
+            ++paths;
+            try {
+                while (execute()) {
+                }
+            } catch (const Infeasible &) {
+            }
+            if (pending.empty())
+                break;
+            s = std::move(pending.back());
+            pending.pop_back();
+        }
+    }
+    ~Machine() {
+        if (stats)
+            std::cerr << "llvm steps=" << steps << " paths=" << paths << " queries=" << queries << "\n";
+    }
+};
+
+void Machine::external(const CallInst &call, const Function &f, const std::vector<expr> &a) {
+    auto name = f.getName();
+    auto ret = [&](const expr &e) {
+        need(width(e) == bits(call.getType()), "return width");
+        bind(&call, e);
+    };
+    if (name == "__CPROVER_assert") {
+        need(a.size() == 2, "assert signature");
+        check(a[0] != 0, "assertion");
+    } else if (name == "__CPROVER_assume") {
+        need(a.size() == 1, "assume signature");
+        s.guard = (s.guard && a[0] != 0).simplify();
+        if (!possible(s.guard))
+            throw Infeasible{};
+    } else if (name == "__assert_rtn" || name == "__assert_fail" || name == "__assert" ||
+               name == "__VERIFIER_error" || f.getIntrinsicID() == Intrinsic::trap) {
+        check(ctx.bool_val(false), "assertion");
+    } else if (f.getIntrinsicID() == Intrinsic::ubsantrap) {
+        check(ctx.bool_val(false),
+              "undefined behavior (UBSan " + std::to_string(concrete(a.at(0))) + ")");
+    } else if (f.getIntrinsicID() == Intrinsic::lifetime_start ||
+               f.getIntrinsicID() == Intrinsic::lifetime_end) {
+        auto p = a.back();
+        auto &obj = s.mem.object(p);
+        need(obj.storage == Storage::Stack, "lifetime of non-local");
+        if (f.getIntrinsicID() == Intrinsic::lifetime_end)
+            s.mem.release(p);
+        else if (!obj.live.is_true()) {
+            // 再入時は新しい領域番号を使い、旧ポインタを復活させない。
+            auto *base = dyn_cast<AllocaInst>(call.getArgOperand(call.arg_size() - 1));
+            need(base, "indirect lifetime restart");
+            auto next = s.mem.allocate(obj.size, Storage::Stack, obj.alignment);
+            frame().locals.push_back(next);
+            bind(base, next);
+        }
+    } else if (f.getIntrinsicID() == Intrinsic::expect) {
+        ret(a.at(0));
+    } else if (name == "malloc" || name == "calloc") {
+        need(a.size() == (name == "malloc" ? 1 : 2), "allocation signature");
+        auto n = resize(a[0], 128);
+        if (a.size() == 2)
+            n = n * resize(a[1], 128);
+        limit(z3::ule(n, bv(UINT32_MAX, 128)), "allocation exceeds object model");
+        auto p = s.mem.allocate(n, Storage::Heap, 16, name == "calloc");
+        auto ok = fresh("allocation", 1) != 0;
+        s.mem.object(p).live = ok;
+        ret(z3::ite(ok, p, bv(0)));
+    } else if (name == "free") {
+        need(a.size() == 1 && width(a.front()) == 64, "free signature");
+        check(s.mem.freeable(a[0]), "invalid free");
+        s.mem.release(a[0]);
+    } else if (name == "memcpy" || name == "memmove" || name == "memset" || isa<MemIntrinsic>(&call)) {
+        need(a.size() == 3 || a.size() == 4, "memory call");
+        if (a.size() == 4)
+            need(concrete(a[3]) == 0, "volatile memory");
+        auto n = concrete(a[2]);
+        need(n <= 65536, "memory transfer budget");
+        auto dest = a[0], src = a[1];
+        bool fill = name == "memset" || isa<MemSetInst>(&call);
+        if (n) {
+            check(s.mem.valid(dest, n, 1, true), "destination bounds");
+            if (!fill) {
+                check(s.mem.valid(src, n, 1, false), "source bounds");
+                if (name == "memcpy" || isa<MemCpyInst>(&call))
+                    check(z3::ule(dest + bv(n), src) || z3::ule(src + bv(n), dest),
+                          "overlapping memcpy");
+            }
+            auto before = s.mem;
+            for (unsigned i = 0; i < n; ++i) {
+                auto byte = fill ? resize(src, 8) : before.read((src + bv(i)).simplify(), 1);
+                s.mem.write((dest + bv(i)).simplify(), byte);
+            }
+        }
+        if (!call.getType()->isVoidTy())
+            ret(dest);
+    } else if (name.starts_with("llvm.") && name.contains(".with.overflow.")) {
+        need(a.size() == 2, "overflow operands");
+        auto result = overflow(f.getIntrinsicID(), a[0], a[1]);
+        bind(&call, z3::concat(result.second, result.first));
+    } else if ((name.starts_with("__VERIFIER_nondet_") || name.starts_with("nondet_")) && a.empty() &&
+               call.getType()->isIntegerTy()) {
+        ret(fresh(name.str(), bits(call.getType())));
+    } else
+        throw std::domain_error("external: " + name.str());
+}
+
+bool Machine::execute() {
+    need(++steps <= 250000, "instruction budget");
+    current = frame().pc;
+    need(current, "missing terminator");
+    frame().pc = current->getNextNode();
+    auto arg = [&](unsigned i) { return eval(current->getOperand(i)); };
+    auto output = [&](const expr &x) { bind(current, x); };
+    auto verify = [&](const expr &ok, const string &reason) { check(ok, reason); };
+    if (auto *inst = dyn_cast<AllocaInst>(current)) {
+        need(inst->getAddressSpace() == 0, "address space");
+        auto size = resize(eval(inst->getArraySize()), 128) * bv(sizeOf(inst->getAllocatedType()), 128);
+        limit(z3::ule(size, bv(UINT32_MAX, 128)), "stack allocation too large");
+        auto p = s.mem.allocate(size.simplify(), Storage::Stack, inst->getAlign().value());
+        frame().locals.push_back(p);
+        output(p);
+    } else if (auto *inst = dyn_cast<StoreInst>(current)) {
+        need(inst->isSimple(), "atomic or volatile store");
+        auto value = arg(0), p = arg(1);
+        unsigned w = bits(inst->getValueOperand()->getType());
+        need(width(value) == w, "store width");
+        check(s.mem.valid(p, (w + 7) / 8, inst->getAlign().value(), true), "invalid write");
+        s.mem.write(p, value);
+    } else if (auto *inst = dyn_cast<LoadInst>(current)) {
+        need(inst->isSimple(), "atomic or volatile load");
+        auto w = bits(inst->getType()), n = (w + 7) / 8;
+        auto p = arg(0);
+        check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
+        output(resize(s.mem.read(p, n), w));
+    } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
+        output(address(*inst));
+    } else if (auto *inst = dyn_cast<ICmpInst>(current)) {
+        auto a = arg(0), b = arg(1);
+        if (inst->getOperand(0)->getType()->isPointerTy() && !inst->isEquality())
+            check(a.extract(63, 32) == b.extract(63, 32), "comparison of unrelated pointers");
+        output(compare(inst->getPredicate(), a, b));
+    } else if (auto *inst = dyn_cast<BinaryOperator>(current)) {
+        auto a = arg(0), b = arg(1);
+        auto *wrap = dyn_cast<OverflowingBinaryOperator>(inst);
+        if (auto *exact = dyn_cast<PossiblyExactOperator>(inst))
+            need(!exact->isExact(), "exact division or shift");
+        if (auto *disjoint = dyn_cast<PossiblyDisjointInst>(inst))
+            if (disjoint->isDisjoint())
+                check((a & b) == 0, "disjoint operands");
+        output(binary(inst->getOpcode(), a, b, wrap && wrap->hasNoSignedWrap(),
+                      wrap && wrap->hasNoUnsignedWrap(), verify));
+    } else if (auto *inst = dyn_cast<CastInst>(current)) {
+        auto op = inst->getOpcode();
+        need(op == Instruction::ZExt || op == Instruction::SExt || op == Instruction::Trunc,
+             "unsupported cast");
+        output(resize(arg(0), bits(inst->getType()), op == Instruction::SExt));
+    } else if (isa<SelectInst>(current)) {
+        output(z3::ite(arg(0) != 0, arg(1), arg(2)));
+    } else if (auto *inst = dyn_cast<ExtractValueInst>(current)) {
+        auto *call = dyn_cast<CallInst>(inst->getAggregateOperand());
+        need(call && call->getCalledFunction() &&
+                 call->getCalledFunction()->getName().contains(".with.overflow.") &&
+                 inst->getNumIndices() == 1,
+             "unsupported aggregate");
+        auto packed = arg(0);
+        auto w = width(packed) - 1;
+        output(inst->getIndices()[0] == 0 ? packed.extract(w - 1, 0) : packed.extract(w, w));
+    } else if (auto *inst = dyn_cast<CallInst>(current)) {
+        auto *f = inst->getCalledFunction();
+        need(f && !inst->hasOperandBundles(), "indirect call or operand bundle");
+        std::vector<expr> arguments;
+        for (auto &a : inst->args())
+            arguments.push_back(eval(a));
+        if (f->isDeclaration())
+            external(*inst, *f, arguments);
+        else
+            push(f, inst, arguments);
+    } else if (auto *inst = dyn_cast<ReturnInst>(current)) {
+        auto *dest = frame().caller;
+        std::optional<expr> result;
+        if (inst->getReturnValue())
+            result = arg(0);
+        for (auto &p : frame().locals)
+            s.mem.release(p);
+        s.frames.pop_back();
+        if (!dest)
+            return false;
+        if (result)
+            bind(dest, *result);
+    } else if (auto *inst = dyn_cast<BranchInst>(current)) {
+        if (inst->isUnconditional())
+            enter(inst->getSuccessor(0), inst->getParent());
+        else {
+            auto cond = eval(inst->getCondition()) != 0;
+            choose({{cond, inst->getSuccessor(0)}, {!cond, inst->getSuccessor(1)}});
+        }
+    } else if (auto *inst = dyn_cast<SwitchInst>(current)) {
+        auto value = eval(inst->getCondition());
+        std::vector<std::pair<expr, const BasicBlock *>> edges;
+        auto rest = ctx.bool_val(true);
+        for (auto &c : inst->cases()) {
+            auto match = value == eval(c.getCaseValue());
+            edges.emplace_back(match, c.getCaseSuccessor());
+            rest = rest && !match;
+        }
+        edges.emplace_back(rest, inst->getDefaultDest());
+        choose(edges);
+    } else
+        throw std::domain_error("instruction: " + string(current->getOpcodeName()));
+    return true;
+}
+
+int driver(int argc, char **argv) {
+    LLVMContext context;
+    SMDiagnostic diagnostic;
+    std::unique_ptr<Module> module;
+    for (int i = 4; i < argc; ++i) {
+        auto input = parseIRFile(argv[i], diagnostic, context);
+        if (!input) {
+            diagnostic.print("tmc-ir", errs());
+            return 2;
+        }
+        if (!module)
+            module = std::move(input);
+        else if (Linker::linkModules(*module, std::move(input)))
+            return 2;
+    }
+    if (verifyModule(*module, &errs()))
+        return 2;
+    auto *entry = module->getFunction(argv[3]);
+    if (!entry || entry->isDeclaration()) {
+        std::cerr << "entry not defined: " << argv[3] << "\n";
+        return 2;
+    }
+    Machine machine(module->getDataLayout(), std::stoul(argv[1]), string(argv[2]) == "1");
+    machine.run(*module, entry);
+    std::cout << "PASS " << argv[3] << "\n";
+    return 0;
+}
+} // namespace ir
+
+int main(int argc, char **argv) {
+    if (argc < 5)
+        return 2;
+    try {
+        return ir::driver(argc, argv);
+    } catch (const ir::Failure &e) {
+        std::cout << "FAIL " << argv[3] << "\nTrace for " << argv[3] << "\n" << e.reason;
+        return 10;
+    } catch (const std::domain_error &e) {
+        std::cout << "UNKNOWN " << argv[3] << " (" << e.what() << ")\n";
+        return 124;
+    } catch (const std::exception &e) {
+        std::cerr << "tmc-ir: " << e.what() << "\n";
+        return 2;
+    }
+}
