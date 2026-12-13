@@ -25,10 +25,13 @@ int main(int argc,char **argv) {
     runner = work / "tmc-ir"
     runner.write_text(f"#!{sys.executable}\n" + '''from pathlib import Path
 import sys
+import shutil
 _, bound, stats, entry, *files = sys.argv
 assert len(files)==2 and bound in ("8","9") and stats=="1"
 for path in files:
     assert Path(path).read_bytes()[:4] in (b"BC\\xc0\\xde", bytes.fromhex("dec0170b"))
+if not Path("sample.bc").exists():
+    shutil.copyfile(files[0], "sample.bc")
 with open("runs","a") as log:
     print(entry, file=log)
 if entry=="fail":
@@ -50,14 +53,16 @@ print("PASS " + ("wrong" if entry=="malformed" else entry))
     source.write_text('''#include <assert.h>
 #include "value.h"
 void pass(int x) {
+  int values[3]={1,2,3};
   __CPROVER_assume(x>=0);
   __CPROVER_assert(x==VALUE, "x");
-  assert(x < NUMBER);
+  assert(values[x+1] < NUMBER);
 }
 ''')
 
+    env = dict(os.environ, PATH="/usr/bin:/bin")
     def drive(*names, code=0, bound="8"):
-        result = subprocess.run([program, bound, *names], cwd=work, capture_output=True, text=True)
+        result = subprocess.run([program, bound, *names], cwd=work, env=env, capture_output=True, text=True)
         assert result.returncode == code, result
         assert not list((work/".tmc").glob("tmp.*"))
         return result.stdout
@@ -88,6 +93,18 @@ void pass(int x) {
     for record in (work/".tmc").iterdir():
         record.write_text("corrupt")
     assert "PASS pass" in drive("pass")
+    assert "PASS second" in drive("second")
+    assert "UNKNOWN" in drive("fail", "unknown", code=124)
+    assert "UNKNOWN" in drive("unknown", "fail", code=124)
+    scratch = work / "private scratch"
+    scratch.mkdir()
+    env.update(TMC_TEMP=str(scratch), TMPDIR=str(scratch))
+    assert "HIT pass" in drive("pass")
+    assert not list(scratch.iterdir())
+    ir = subprocess.check_output([llvm / "bin/llvm-dis", work/"sample.bc", "-o", "-"], text=True)
+    for intrinsic in ["llvm.lifetime.start", "llvm.lifetime.end", "llvm.ubsantrap",
+                      "llvm.sadd.with.overflow", "__CPROVER_assert", "__CPROVER_assume", "__assert"]:
+        assert intrinsic in ir, intrinsic
     source.write_text("invalid C")
     drive("pass", code=2)
     print(f"Clang bitcode and driver result checks passed ({len(rows)} rows)")
