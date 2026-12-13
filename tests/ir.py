@@ -70,7 +70,7 @@ with TemporaryDirectory() as tmp:
     check('int *bad(void){int x=0;return &x;}void check(void){*bad()=1;}',10,reference=False)
     check('extern int other(int);'+body('int x=other(n);'),124,reference=False)
     check('void check(unsigned *p){*p=1;}',124,reference=False)
-    check('void check(double x){__CPROVER_assert(x==x,"nan");}',124,reference=False)
+    check('void check(double x){__CPROVER_assert(x==x,"nan");}',10)
     check('unsigned rec(unsigned x){if(!x)return 1;return rec(x-1);}'
           +body('__CPROVER_assert(rec(2)==1,"rec");'))
     check('extern unsigned nondet_uint(void);'+body('unsigned x=nondet_uint(); __CPROVER_assert(x==0,"nd");'),10)

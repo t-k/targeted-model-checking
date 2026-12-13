@@ -1,4 +1,5 @@
 #include "ir_math.hpp"
+#include "ir_float.hpp"
 #include "ir_cache.hpp"
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/DebugInfo.h>
@@ -69,6 +70,8 @@ class Machine {
     unsigned bits(Type *t) {
         if (t->isPointerTy() && t->getPointerAddressSpace() == 0)
             return 128;
+        if (t->isFloatTy() || t->isDoubleTy())
+            return t->isFloatTy() ? 32 : 64;
         need(t->isIntegerTy() && t->getIntegerBitWidth() <= 128, "non-integer scalar");
         return t->getIntegerBitWidth();
     }
@@ -159,6 +162,11 @@ class Machine {
             i->getValue().toStringUnsigned(digits);
             return ctx.bv_val(digits.c_str(), bits(i->getType()));
         }
+        if (auto *f = dyn_cast<ConstantFP>(v)) {
+            auto raw = f->getValueAPF().bitcastToAPInt();
+            auto w = bits(f->getType());
+            return bv(raw.getZExtValue(), w);
+        }
         if (isa<ConstantPointerNull>(v))
             return bv(0, 128);
         if (auto *f = dyn_cast<Function>(v)) {
@@ -181,7 +189,7 @@ class Machine {
         auto *t = v->getType();
         if (isa<UndefValue>(v))
             return;
-        if (t->isIntegerTy() || t->isPointerTy()) {
+        if (t->isIntegerTy() || t->isFloatingPointTy() || t->isPointerTy()) {
             s.mem.write(p, eval(v), t->isPointerTy());
             return;
         }
@@ -377,7 +385,7 @@ class Machine {
         loadGlobals(m);
         std::vector<expr> arguments;
         for (auto &a : entry->args()) {
-            need(a.getType()->isIntegerTy(), "pointer or aggregate entry argument");
+            need(a.getType()->isIntegerTy() || a.getType()->isFloatingPointTy(), "pointer or aggregate entry argument");
             arguments.push_back(fresh(a.getName().str(), bits(a.getType())));
         }
         push(entry, nullptr, arguments);
@@ -436,6 +444,18 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             frame().locals.push_back(next);
             bind(base, next);
         }
+    } else if (f.getIntrinsicID() == Intrinsic::is_fpclass) {
+        ret(fpClass(a.at(0), concrete(a.at(1))));
+    } else if (f.getIntrinsicID() == Intrinsic::fabs) {
+        auto w = width(a.at(0));
+        ret(z3::concat(bv(0,1), a[0].extract(w-2,0)));
+    } else if (f.getIntrinsicID() == Intrinsic::copysign) {
+        auto w = width(a.at(0));
+        ret(z3::concat(a.at(1).extract(w-1,w-1), a[0].extract(w-2,0)));
+    } else if (f.getIntrinsicID() == Intrinsic::fma) {
+        ret(fpBits(z3::fma(fp(a.at(0)), fp(a.at(1)), fp(a.at(2)), ctx.fpa_rounding_mode())));
+    } else if (f.getIntrinsicID() == Intrinsic::sqrt) {
+        ret(fpBits(z3::sqrt(fp(a.at(0)), ctx.fpa_rounding_mode())));
     } else if (f.getIntrinsicID() == Intrinsic::expect) {
         ret(a.at(0));
     } else if (name == "malloc" || name == "calloc") {
@@ -482,7 +502,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         auto result = overflow(f.getIntrinsicID(), a[0], a[1]);
         bind(&call, z3::concat(result.second, result.first));
     } else if ((name.starts_with("__VERIFIER_nondet_") || name.starts_with("nondet_")) && a.empty() &&
-               call.getType()->isIntegerTy()) {
+               (call.getType()->isIntegerTy() || call.getType()->isFloatingPointTy())) {
         ret(fresh(name.str(), bits(call.getType())));
     } else
         throw std::domain_error("external: " + name.str());
@@ -496,6 +516,8 @@ bool Machine::execute() {
     auto arg = [&](unsigned i) { return eval(current->getOperand(i)); };
     auto output = [&](const expr &x) { bind(current, x); };
     auto verify = [&](const expr &ok, const string &reason) { check(ok, reason); };
+    if (auto *op = dyn_cast<FPMathOperator>(current))
+        need(!op->getFastMathFlags().any(), "fast math");
     if (auto *inst = dyn_cast<AllocaInst>(current)) {
         need(inst->getAddressSpace() == 0, "address space");
         auto size = resize(eval(inst->getArraySize()), 128) * bv(sizeOf(inst->getAllocatedType()), 128);
@@ -521,6 +543,12 @@ bool Machine::execute() {
         output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w));
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));
+    } else if (auto *inst = dyn_cast<FCmpInst>(current)) {
+        output(fpCompare(inst->getPredicate(), fp(arg(0)), fp(arg(1))));
+    } else if (current->getOpcode() == Instruction::FNeg) {
+        auto x = arg(0);
+        auto top = width(x)-1;
+        output(z3::concat(~x.extract(top,top), x.extract(top-1,0)));
     } else if (auto *inst = dyn_cast<ICmpInst>(current)) {
         auto a = arg(0), b = arg(1);
         if (inst->getOperand(0)->getType()->isPointerTy() && !inst->isEquality())
@@ -532,6 +560,17 @@ bool Machine::execute() {
         output(compare(inst->getPredicate(), a, b));
     } else if (auto *inst = dyn_cast<BinaryOperator>(current)) {
         auto a = arg(0), b = arg(1);
+        if (inst->getType()->isFloatingPointTy()) {
+            auto x = fp(a), y = fp(b);
+            switch (inst->getOpcode()) {
+            case Instruction::FAdd: output(fpBits(x+y)); break;
+            case Instruction::FSub: output(fpBits(x-y)); break;
+            case Instruction::FMul: output(fpBits(x*y)); break;
+            case Instruction::FDiv: output(fpBits(x/y)); break;
+            default: throw std::domain_error("floating-point operation");
+            }
+            return true;
+        }
         auto *wrap = dyn_cast<OverflowingBinaryOperator>(inst);
         if (auto *exact = dyn_cast<PossiblyExactOperator>(inst))
             need(!exact->isExact(), "exact division or shift");
@@ -542,6 +581,15 @@ bool Machine::execute() {
                       wrap && wrap->hasNoUnsignedWrap(), verify));
     } else if (auto *inst = dyn_cast<CastInst>(current)) {
         auto op = inst->getOpcode();
+        if (op == Instruction::BitCast && !inst->getType()->isPointerTy() &&
+            !inst->getSrcTy()->isPointerTy() && bits(inst->getType()) == bits(inst->getSrcTy())) {
+            output(arg(0));
+            return true;
+        }
+        if (inst->getSrcTy()->isFloatingPointTy() || inst->getType()->isFloatingPointTy()) {
+            output(fpCast(op, arg(0), bits(inst->getType()), verify));
+            return true;
+        }
         need(op == Instruction::ZExt || op == Instruction::SExt || op == Instruction::Trunc,
              "unsupported cast");
         output(resize(arg(0), bits(inst->getType()), op == Instruction::SExt));

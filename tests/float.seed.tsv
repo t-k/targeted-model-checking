@@ -1,0 +1,7 @@
+Format	Value	Compare
+float	nan	eq
+double	nan	ne
+float	minuszero	eq
+double	infinity	gt
+float	tiny	gt
+double	positive	ge

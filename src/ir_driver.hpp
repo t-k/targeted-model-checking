@@ -21,7 +21,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     auto engine = bin / "tmc-ir";
     // 寿命マーカーを得るためにO1のフロントエンドを使い、LLVMの最適化パスは無効にする。
     std::vector<string> options{clang, "-emit-llvm", "-c", "-O1", "-Xclang", "-disable-llvm-passes",
-                                "-D__CPROVER__=1", "-fno-builtin", "-fno-discard-value-names", "-gline-tables-only",
+                                "-D__CPROVER__=1", "-ffp-contract=off", "-fno-builtin", "-fno-discard-value-names", "-gline-tables-only",
                                 "-fsanitize=array-bounds,signed-integer-overflow,shift,integer-divide-by-zero",
                                 "-fsanitize-trap=all", "-include", fs::absolute(decl.path)};
 #ifdef __APPLE__
