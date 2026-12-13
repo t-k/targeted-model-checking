@@ -86,3 +86,28 @@ assert "n = #x00000001" in middle and "queries=1 " in middle,middle
 check('__CPROVER_assume(n==1);'+short+'__CPROVER_assert(s==4,"assume");')
 check('__CPROVER_assume(n==1);'+short+'__CPROVER_assert(s!=4,"assume");',10)
 print("Direct switch endpoints, SMT fallback and assumptions passed")
+
+# 4個のラベルの全てのbreak配置を調べる。未一致の入力も含めて逐次実行の結果を計算する。
+for default in (None,0,1,2,3):
+    blocks = []
+    for mask in range(16):
+        expected = []
+        for key in range(8):
+            start = key if key<4 else default
+            result = 0
+            if start is not None:
+                for i in range(start,4):
+                    result += 1<<i
+                    if mask & (1<<i):
+                        break
+            expected.append(result)
+        cases = []
+        for i in range(4):
+            label = "default" if i==default else f"case {i}"
+            stop = "break;" if mask & (1<<i) else ""
+            cases.append(f"{label}:v{mask}+={1<<i};{stop}")
+        blocks.append(f"unsigned v{mask}=0;switch(n&7){{"+"".join(cases)+"}"+
+                      f"unsigned e{mask}[8]={{"+",".join(map(str,expected))+"};"+
+                      f'__CPROVER_assert(v{mask}==e{mask}[n&7],"break{mask}");')
+    check("".join(blocks))
+print("All 80 break and default placements passed")
