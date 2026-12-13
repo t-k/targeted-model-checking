@@ -145,7 +145,7 @@ define void @check() {
   ret void
 }""", 10, "invalid read")
 
-# byval引数に親領域不足のポインタを渡すとinvalid byval read。
+# byval引数に親領域不足またはアラインメント違反のポインタを渡すとinvalid byval read。
 raw("""
 %S = type { [4 x i64] }
 define void @take(ptr byval(%S) align 8 %s) {
@@ -154,6 +154,17 @@ define void @take(ptr byval(%S) align 8 %s) {
 define void @check() {
   %small = alloca i64, align 8
   call void @take(ptr byval(%S) align 8 %small)
+  ret void
+}""", 10, "invalid byval read")
+raw("""
+%S = type { [1 x i64] }
+define void @take(ptr byval(%S) align 8 %s) {
+  ret void
+}
+define void @check() {
+  %buf = alloca [16 x i8], align 8
+  %unaligned = getelementptr i8, ptr %buf, i64 1
+  call void @take(ptr byval(%S) align 8 %unaligned)
   ret void
 }""", 10, "invalid byval read")
 

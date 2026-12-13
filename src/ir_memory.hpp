@@ -184,6 +184,22 @@ class Memory {
         });
         return ok.simplify();
     }
+    // CBMCの__CPROVER_r_ok/__CPROVER_w_okは部分オブジェクト境界ではなく割当てオブジェクト全体で判定する。
+    z3::expr objectValid(const z3::expr &p, const z3::expr &bytes, bool write) const {
+        auto &c = p.ctx();
+        auto ok = c.bool_val(false);
+        auto off = resize(offset(p), 64);
+        each(p, [&](unsigned i, const z3::expr &match) {
+            const auto &o = objects[i];
+            if (write && o.readonly)
+                return;
+            auto end = off + bytes;
+            auto allowed = match && o.live && z3::ule(bytes, c.bv_val(UINT32_MAX, 64)) &&
+                           z3::ule(end, o.size);
+            ok = ok || allowed;
+        });
+        return ok.simplify();
+    }
     // 解放対象は部分領域ではなく、ポインタの由来に対応する割当て全体。
     z3::expr objectSize(const z3::expr &p) const {
         auto size = p.ctx().bv_val(0, 64);

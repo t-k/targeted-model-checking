@@ -191,4 +191,21 @@ define i64 @check() {
   %v = call i64 @llvm.cttz.i64(i64 0, i1 true)
   ret i64 %v
 }""", 10, "cttz of zero")
+# 未使用のpoison生成は即FAILにせずPASS、signaling NaNのminnumはNaNを返す。
+raw("""
+declare i32 @llvm.ctlz.i32(i32, i1)
+define void @check() {
+  %v = call i32 @llvm.ctlz.i32(i32 0, i1 true)
+  ret void
+}""", 0)
+raw("""
+declare void @__CPROVER_assert(i1, ptr)
+declare double @llvm.minnum.f64(double, double)
+define void @check() {
+  %snan = bitcast i64 9218868437227405313 to double
+  %r = call double @llvm.minnum.f64(double %snan, double 1.0)
+  %is_nan = fcmp uno double %r, %r
+  call void @__CPROVER_assert(i1 %is_nan, ptr null)
+  ret void
+}""", 0)
 print("Raw IR bit, saturating, minmax and FP rounding intrinsics passed")

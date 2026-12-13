@@ -144,6 +144,7 @@ void check(unsigned n) {
 
 - Clangの`vla-bound`検査でゼロや負の要素数を検出します。確保サイズが32ビットのバイト数に収まることを確認できない場合は`UNKNOWN`です。
 - 保存位置は直接の復元と、外部に渡らない専用のローカル変数を経由する復元に使えます。整数への変換など、保存位置の値そのものを観測する操作は`UNKNOWN`です。
+- 構造体の値渡し（`byval`）・値返し（`sret`および16バイト以下のLLVM Aggregate値）、ビット操作・飽和算術・浮動小数点丸め組込み関数、`__CPROVER_r_ok`/`__CPROVER_w_ok`/`__CPROVER_OBJECT_SIZE`/`__CPROVER_POINTER_OFFSET`/`__CPROVER_same_object`/`__CPROVER_live_object`、`__CPROVER_nondet_*`、`bzero`/`bcmp`に対応します。モデル内メモリに対する非アトミックな`volatile`読み書きも受理します（`volatile atomic`およびMMIOなどのハードウェア固有効果は対象外です）。エントリ関数の引数には整数・浮動小数点数に加え、ポインタを含まない固定サイズの構造体値引数（ARM64の小型構造体および`byval`引数）を受理します。
 - 多次元可変長配列では、既定の内蔵Clang経路（`tmc-clang`）が配列からポインタへの暗黙変換を検出して行のバイト範囲を限定します。例えば`unsigned a[n][n]; unsigned *p = a[0];`で`p[n]`を読むと行外アクセスとして検出します。一方、`unsigned (*q)[n] = &a[0];`のような行アドレスの取得では配列全体の範囲を保つため行間移動できます。`TMC_CLANG=external`で外部Clangを直接使う場合は平坦化後のIRを受け取るため行境界は限定されません。ループや再帰には引き続き探索上限が適用されます。
 
 #### 初回検査の比較

@@ -169,7 +169,7 @@ define void @check() {
   ret void
 }""", 0)
 
-# 未初期化（poison）フィールドを読むと反例が見つかる。
+# 未初期化（poison）フィールドを読むと反例が見つかり、自己比較でも誤PASSしない。
 raw("""
 declare void @__CPROVER_assert(i1, ptr)
 define void @check() {
@@ -179,6 +179,48 @@ define void @check() {
   call void @__CPROVER_assert(i1 %ok, ptr null)
   ret void
 }""", 10, "assertion")
+raw("""
+declare void @__CPROVER_assert(i1, ptr)
+define void @check() {
+  %a0 = insertvalue { i32, i32 } poison, i32 42, 0
+  %u = extractvalue { i32, i32 } %a0, 1
+  %ok = icmp eq i32 %u, %u
+  call void @__CPROVER_assert(i1 %ok, ptr null)
+  ret void
+}""", 10, "assertion")
+# 分岐合流phiで[1 x i64]のポインタ由来が片方だけ消えないこと。
+raw("""
+declare void @__CPROVER_assert(i1, ptr)
+define void @check(i1 %c) {
+entry:
+  %x = alloca i32, align 4
+  %y = alloca i32, align 4
+  store i32 8, ptr %x, align 4
+  store i32 7, ptr %y, align 4
+  %px = alloca ptr, align 8
+  %py = alloca ptr, align 8
+  store ptr %x, ptr %px, align 8
+  store ptr %y, ptr %py, align 8
+  br i1 %c, label %t, label %f
+t:
+  %ax = load [1 x i64], ptr %px, align 8
+  br label %m
+f:
+  %ay = load [1 x i64], ptr %py, align 8
+  br label %m
+m:
+  %ap = phi [1 x i64] [ %ax, %t ], [ %ay, %f ]
+  %slot = alloca ptr, align 8
+  store [1 x i64] %ap, ptr %slot, align 8
+  %p = load ptr, ptr %slot, align 8
+  %v = load i32, ptr %p, align 4
+  %ok = icmp eq i32 %v, 7
+  call void @__CPROVER_assert(i1 %ok, ptr null)
+  ret void
+}""", 10, "assertion")
+# 空構造体・ゼロ長配列のロードはクラッシュせずUNKNOWN。
+raw("define void @check() { %p = alloca i8\n %v = load {}, ptr %p\n ret void }", 124, "empty struct value")
+raw("define void @check() { %p = alloca i8\n %v = load [0 x i64], ptr %p\n ret void }", 124, "aggregate array length")
 print("Raw IR insertvalue/extractvalue checks passed")
 # エントリ関数が小型構造体を値引数として直接受け取るケース（CBMCと照合）。
 check("""

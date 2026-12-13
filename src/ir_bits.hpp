@@ -9,7 +9,8 @@ namespace ir {
 
 // LLVMビット操作・飽和算術・min/max・abs組込み関数のZ3ビットベクタ表現。
 inline z3::expr bitIntrinsic(unsigned id, const std::vector<z3::expr> &a,
-                             const std::function<void(z3::expr, std::string)> &check) {
+                             const std::function<void(z3::expr, std::string)> &check,
+                             bool used = true) {
     namespace Intr = llvm::Intrinsic;
     auto &c = a.at(0).ctx();
     auto x = a[0];
@@ -40,7 +41,8 @@ inline z3::expr bitIntrinsic(unsigned id, const std::vector<z3::expr> &a,
         if (a.size() != 2)
             throw std::domain_error("ctlz signature");
         auto zeroPoison = a[1] != 0;
-        check(!(zeroPoison && x == 0), "ctlz of zero");
+        if (used)
+            check(!(zeroPoison && x == 0), "ctlz of zero");
         z3::expr res = c.bv_val(w, w);
         for (unsigned i = 0; i < w; ++i)
             res = z3::ite(x.extract(i, i) == 1, c.bv_val(w - 1 - i, w), res);
@@ -50,7 +52,8 @@ inline z3::expr bitIntrinsic(unsigned id, const std::vector<z3::expr> &a,
         if (a.size() != 2)
             throw std::domain_error("cttz signature");
         auto zeroPoison = a[1] != 0;
-        check(!(zeroPoison && x == 0), "cttz of zero");
+        if (used)
+            check(!(zeroPoison && x == 0), "cttz of zero");
         z3::expr res = c.bv_val(w, w);
         for (unsigned i = w; i > 0; --i)
             res = z3::ite(x.extract(i - 1, i - 1) == 1, c.bv_val(i - 1, w), res);
@@ -73,7 +76,8 @@ inline z3::expr bitIntrinsic(unsigned id, const std::vector<z3::expr> &a,
             throw std::domain_error("abs signature");
         auto minVal = z3::shl(c.bv_val(1, w), c.bv_val(w - 1, w));
         auto minPoison = a[1] != 0;
-        check(!(minPoison && x == minVal), "abs of INT_MIN");
+        if (used)
+            check(!(minPoison && x == minVal), "abs of INT_MIN");
         return z3::ite(z3::slt(x, c.bv_val(0, w)), -x, x).simplify();
     }
     case Intr::smax:

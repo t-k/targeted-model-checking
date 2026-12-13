@@ -63,6 +63,14 @@ for row in rows:
     ref = pred not in ("live",) and not (pred == "w_ok" and storage == "readonly")
     check(src, 10 if fail else 0, reference=ref)
 print("CBMC memory predicates PICT cases passed", len(rows))
+# 構造体先頭メンバーの__CPROVER_r_okは割当てオブジェクト全体(8バイト)で真になる（CBMC一致）。
+check("""
+struct Pair { unsigned a; unsigned b; };
+void check(void) {
+    struct Pair s = {1, 2};
+    A(__CPROVER_r_ok(&s.a, 8));
+    A(!__CPROVER_r_ok(&s.a, 9));
+}""")
 
 # __CPROVER_nondet_*（整数・bool・double）とbzero/bcmpの検証。
 check("""

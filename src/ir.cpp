@@ -48,6 +48,8 @@ struct Frame {
     const CallInst *caller;
     std::map<const Value *, expr> values;
     std::map<const Value *, std::map<unsigned, expr>> aggPtrs;
+    std::set<const Value *> undefValues;
+    std::map<const Value *, std::vector<bool>> undefBits;
     std::map<const BasicBlock *, unsigned> iterations;
     std::vector<expr> locals;
     std::vector<unsigned> dynamicLocals;
@@ -363,6 +365,8 @@ class Machine {
             throw std::domain_error("unsupported constant expression");
         }
         need(!s.frames.empty() && frame().values.count(v), "unsupported value: " + v->getName().str());
+        if (frame().undefValues.count(v))
+            return fresh("undef", bits(v->getType()));
         auto value = frame().values.at(v);
         // 経路で既に確定した選択だけを読み出し時に簡約する。合流後の式には持ち越さない。
         if (v->getType()->isPointerTy() && value.is_ite()) {
@@ -539,15 +543,19 @@ class Machine {
             uint32_t layoutKind = TmcCore_argLayout(byval, sret, call != nullptr, callByval, callSret, sz, callSz);
             need(layoutKind < 3, "incompatible argument layout");
             if (layoutKind == 1) {
-                unsigned align = std::max<unsigned>(1, arg.getParamAlign().valueOrOne().value());
-                check(s.mem.valid(x, sz, 1, false), "invalid byval read");
+                unsigned calleeAlign = arg.getParamAlign().valueOrOne().value();
+                unsigned callAlign = call ? call->getParamAlign(idx).valueOrOne().value() : 1;
+                unsigned align = std::max<unsigned>({1u, calleeAlign, callAlign});
+                check(s.mem.valid(x, sz, align, false), "invalid byval read");
                 access(x, bv(sz, 64), true, false, false);
                 auto copy = s.mem.allocate(bv(sz, 64), Storage::Stack, align);
                 frame().locals.push_back(copy);
                 s.mem.transfer(copy, x, bv(sz, 64), false);
                 bind(&arg, copy);
             } else if (layoutKind == 2) {
-                unsigned align = std::max<unsigned>(1, arg.getParamAlign().valueOrOne().value());
+                unsigned calleeAlign = arg.getParamAlign().valueOrOne().value();
+                unsigned callAlign = call ? call->getParamAlign(idx).valueOrOne().value() : 1;
+                unsigned align = std::max<unsigned>({1u, calleeAlign, callAlign});
                 check(s.mem.valid(x, sz, align, true), "invalid sret write");
                 bind(&arg, x);
             } else {
@@ -640,10 +648,33 @@ class Machine {
         };
         // 腕が到達不能でも通常の検査は経路条件つきなので誤った反例を報告しない。
         auto before = s;
+        auto orig = before;
         arm(left, cond);
         auto yes = std::move(s);
         s = std::move(before);
         arm(right, !cond);
+        auto mergePhiPtrs = [&](const expr &c, Frame &dst, const Frame &src, const PHINode *phi) {
+            auto itD = dst.aggPtrs.find(phi);
+            auto itS = src.aggPtrs.find(phi);
+            if (itD == dst.aggPtrs.end() && itS == src.aggPtrs.end())
+                return true;
+            if (itD == dst.aggPtrs.end() || itS == src.aggPtrs.end() ||
+                itD->second.size() != itS->second.size())
+                return false;
+            for (auto &[off, pd] : itD->second) {
+                auto ps = itS->second.find(off);
+                if (ps == itS->second.end())
+                    return false;
+                pd = z3::ite(c, ps->second, pd).simplify();
+            }
+            return true;
+        };
+        for (auto &phi : end->phis()) {
+            if (!mergePhiPtrs(cond, frame(), yes.frames.back(), &phi)) {
+                s = std::move(orig);
+                return false;
+            }
+        }
         s.guard = guard;
         s.mem.merge(cond, yes.mem);
         for (auto &phi : end->phis()) {
@@ -770,6 +801,25 @@ class Machine {
                 continue;
             }
             merged->guard = merged->guard || s.guard;
+            for (auto &phi : end->phis()) {
+                auto itM = merged->frames.back().aggPtrs.find(&phi);
+                auto itC = frame().aggPtrs.find(&phi);
+                if (itM == merged->frames.back().aggPtrs.end() && itC == frame().aggPtrs.end())
+                    continue;
+                if (itM == merged->frames.back().aggPtrs.end() || itC == frame().aggPtrs.end() ||
+                    itM->second.size() != itC->second.size()) {
+                    s = std::move(before);
+                    return false;
+                }
+                for (auto &[off, pm] : itM->second) {
+                    auto pcIt = itC->second.find(off);
+                    if (pcIt == itC->second.end()) {
+                        s = std::move(before);
+                        return false;
+                    }
+                    pm = z3::ite(when, pcIt->second, pm).simplify();
+                }
+            }
             merged->mem.merge(when,s.mem);
             for (auto &phi : end->phis()) {
                 auto &prior = merged->frames.back().values.at(&phi);
@@ -845,6 +895,24 @@ class Machine {
                         [](const expr &a,const expr &b) { return z3::eq(a,b); }) ||
             !compatibleMemory(other))
             return;
+        // 集約ポインタ由来が両側で一致しない場合はループ出口合流を行わない。
+        for (const auto &[v, slots] : frame().aggPtrs) {
+            auto it = prior.aggPtrs.find(v);
+            if (it == prior.aggPtrs.end() || it->second.size() != slots.size())
+                return;
+            for (const auto &[off, _] : slots)
+                if (!it->second.count(off))
+                    return;
+        }
+        for (const auto &[v, _] : prior.aggPtrs)
+            if (!frame().aggPtrs.count(v))
+                return;
+        for (auto &[v, slots] : frame().aggPtrs) {
+            auto &pslots = prior.aggPtrs.at(v);
+            for (auto &[off, p] : slots)
+                if (!z3::eq(pslots.at(off), p))
+                    p = z3::ite(other.guard, pslots.at(off), p).simplify();
+        }
         // 出口のphiはenterで評価済み。片側だけで定義された命令は出口を支配しない。
         auto &values = frame().values;
         for (auto it=values.begin(); it!=values.end();) {
@@ -994,7 +1062,7 @@ class Machine {
         for (auto &a : entry->args()) {
             if (a.hasByValAttr()) {
                 auto *ty = a.getParamByValType();
-                need(ty && ty->isSized(), "unsupported byval entry argument");
+                need(ty && ty->isSized() && !hasPointer(hasPointer, ty), "unsupported byval entry argument");
                 auto sz = sizeOf(ty);
                 need(sz > 0 && sz <= UINT32_MAX, "invalid byval entry size");
                 unsigned align = std::max<unsigned>(1, a.getParamAlign().valueOrOne().value());
@@ -1099,7 +1167,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
              call.getArgOperand(1)->getType()->isIntegerTy() && width(a[1]) <= 64,
              "ok predicate signature");
         auto n = resize(a[1], 64);
-        auto ok = s.mem.valid(a[0], n, 1, name == "__CPROVER_w_ok");
+        auto ok = s.mem.objectValid(a[0], n, name == "__CPROVER_w_ok");
         ret(resize(bit(ok), bits(call.getType())));
     } else if (name == "__CPROVER_OBJECT_SIZE") {
         need(a.size() == 1 && call.getArgOperand(0)->getType()->isPointerTy(), "object size signature");
@@ -1175,11 +1243,25 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
                                              : ctx.fpa_rounding_mode();
         ret(fpBits(z3::expr(ctx, Z3_mk_fpa_round_to_integral(ctx, rm, fp(a.at(0))))));
     } else if (f.getIntrinsicID() == Intrinsic::minnum || f.getIntrinsicID() == Intrinsic::maxnum) {
+        auto isSNaN = [&](const expr &bitsVal) {
+            unsigned w = width(bitsVal);
+            if (w == 32) {
+                auto exp = bitsVal.extract(30, 23);
+                auto frac = bitsVal.extract(22, 0);
+                return exp == bv(0xff, 8) && frac != 0 && bitsVal.extract(22, 22) == 0;
+            }
+            auto exp = bitsVal.extract(62, 52);
+            auto frac = bitsVal.extract(51, 0);
+            return exp == bv(0x7ff, 11) && frac != 0 && bitsVal.extract(51, 51) == 0;
+        };
         auto x = fp(a.at(0)), y = fp(a.at(1));
         auto r = f.getIntrinsicID() == Intrinsic::minnum
                      ? z3::expr(ctx, Z3_mk_fpa_min(ctx, x, y))
                      : z3::expr(ctx, Z3_mk_fpa_max(ctx, x, y));
-        ret(fpBits(r));
+        auto snan = isSNaN(a[0]) || isSNaN(a[1]);
+        unsigned w = width(a[0]);
+        auto qnan = w == 32 ? bv(0x7fc00000u, 32) : bv(0x7ff8000000000000ULL, 64);
+        ret(z3::ite(snan, qnan, fpBits(r)).simplify());
     } else if (f.getIntrinsicID() == Intrinsic::bswap || f.getIntrinsicID() == Intrinsic::bitreverse ||
                f.getIntrinsicID() == Intrinsic::ctpop || f.getIntrinsicID() == Intrinsic::ctlz ||
                f.getIntrinsicID() == Intrinsic::cttz || f.getIntrinsicID() == Intrinsic::fshl ||
@@ -1188,7 +1270,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
                f.getIntrinsicID() == Intrinsic::umax || f.getIntrinsicID() == Intrinsic::umin ||
                f.getIntrinsicID() == Intrinsic::uadd_sat || f.getIntrinsicID() == Intrinsic::usub_sat ||
                f.getIntrinsicID() == Intrinsic::sadd_sat || f.getIntrinsicID() == Intrinsic::ssub_sat) {
-        ret(bitIntrinsic(f.getIntrinsicID(), a, [&](auto cond, auto why) { check(cond, why); }));
+        ret(bitIntrinsic(f.getIntrinsicID(), a, [&](auto cond, auto why) { check(cond, why); }, !call.use_empty()));
     } else if (f.getIntrinsicID() == Intrinsic::expect) {
         ret(a.at(0));
     } else if (rawName == "\01__tmc.row" || rawName == "__tmc.row") {
@@ -1261,7 +1343,9 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             access(a[0], n, false, true, false);
         s.mem.transfer(a[0], bv(0, 8), n, true);
     } else if (name == "bcmp") {
-        ret(scan(call, "memcmp", a));
+        auto cmp = scan(call, "memcmp", a);
+        auto nonZero = fresh("bcmp", 32) | bv(1, 32);
+        ret(z3::ite(cmp == 0, bv(0, 32), nonZero).simplify());
     } else if (name == "memcpy" || name == "memmove" || name == "memset" || isa<MemIntrinsic>(&call) ||
                name == "__memcpy_chk" || name == "__memmove_chk" || name == "__memset_chk") {
         bool fortified = name.ends_with("_chk");
@@ -1390,6 +1474,7 @@ bool Machine::execute(bool inArm) {
         need(width(value) == w, "store width");
         if (valTy->isAggregateType()) {
             need(!inst->isAtomic(), "atomic aggregate");
+            (void)bits(valTy);
             auto totalSize = sizeOf(valTy);
             check(s.mem.valid(p, totalSize, inst->getAlign().value(), true), "invalid write");
             if (s.threads.workers.size() > 1 && !visibility.privateSlot(inst->getPointerOperand()))
@@ -1452,6 +1537,7 @@ bool Machine::execute(bool inArm) {
         auto p = arg(0);
         if (valTy->isAggregateType()) {
             need(!inst->isAtomic(), "atomic aggregate");
+            (void)bits(valTy);
             auto totalSize = sizeOf(valTy);
             check(s.mem.valid(p, totalSize, inst->getAlign().value(), false), "invalid read");
             if (s.threads.workers.size() > 1 && !visibility.privateSlot(inst->getPointerOperand()))
@@ -1674,7 +1760,21 @@ bool Machine::execute(bool inArm) {
                 frame().aggPtrs.insert_or_assign(current, std::move(sub));
             else
                 frame().aggPtrs.erase(current);
+        } else {
+            frame().aggPtrs.erase(current);
         }
+        bool anyUndef = false;
+        if (isa<UndefValue>(inst->getAggregateOperand())) {
+            anyUndef = true;
+        } else if (auto it = frame().undefBits.find(inst->getAggregateOperand()); it != frame().undefBits.end()) {
+            for (unsigned i = bitOff; i < bitOff + fw && i < it->second.size(); ++i)
+                if (it->second[i])
+                    anyUndef = true;
+        }
+        if (anyUndef)
+            frame().undefValues.insert(current);
+        else
+            frame().undefValues.erase(current);
         output(arg(0).extract(bitOff + fw - 1, bitOff).simplify());
     } else if (auto *inst = dyn_cast<InsertValueInst>(current)) {
         auto [bitOff, fieldTy] = aggregateSlice(inst->getType(), inst->getIndices());
@@ -1701,6 +1801,20 @@ bool Machine::execute(bool inArm) {
             frame().aggPtrs.insert_or_assign(current, std::move(nextPtrs));
         else
             frame().aggPtrs.erase(current);
+        std::vector<bool> mask(total, false);
+        if (isa<UndefValue>(inst->getAggregateOperand()))
+            mask.assign(total, true);
+        else if (auto it = frame().undefBits.find(inst->getAggregateOperand()); it != frame().undefBits.end())
+            mask = it->second;
+        bool insUndef = isa<UndefValue>(inst->getInsertedValueOperand()) ||
+                        frame().undefValues.count(inst->getInsertedValueOperand());
+        for (unsigned i = bitOff; i < bitOff + fw; ++i)
+            mask[i] = insUndef;
+        if (std::any_of(mask.begin(), mask.end(), [](bool b) { return b; }))
+            frame().undefBits.insert_or_assign(current, std::move(mask));
+        else
+            frame().undefBits.erase(current);
+        frame().undefValues.erase(current);
         output(res.simplify());
     } else if (auto *inst = dyn_cast<CallInst>(current)) {
         auto *f = inst->getCalledFunction();
