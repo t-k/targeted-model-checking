@@ -1,0 +1,4 @@
+Pattern: forward, reverse, even, branch
+Value: index, copy, add
+Read: selected, all
+Result: valid, invalid

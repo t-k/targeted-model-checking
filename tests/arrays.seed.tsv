@@ -1,0 +1,5 @@
+Pattern	Value	Read	Result
+forward	index	selected	valid
+reverse	copy	all	valid
+even	add	all	invalid
+branch	copy	selected	invalid
