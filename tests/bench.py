@@ -30,7 +30,7 @@ def measure(label, commands, expected, reused=False):
         lines = results[0].stdout.splitlines()
         for entry in entries:
             verdict = "FAIL" if entry == "bit" and expected[-1] == 10 else "PASS"
-            if label == "warm":
+            if label.endswith("warm") or (label == "edit" and entry=="multiply"):
                 verdict = "HIT"
             assert f"{verdict} {entry}" in lines, (label, lines)
         if reused:
@@ -47,11 +47,15 @@ for _ in range(5):
                    "--unwinding-assertions", "--slice-formula", "--trace"] for f in entries]
         incremental = [[tmc, "bench.c", *entries]]
         measure("direct", direct, [0, 0])
+        legacy = [[tmc, "--engine", "cbmc", "bench.c", *entries]]
+        measure("cbmc-cold", legacy, [0])
+        measure("cbmc-warm", legacy, [0])
         measure("cold", incremental, [0])
         measure("warm", incremental, [0])
         case.write_text(source.replace("MASK", "3u"))
         measure("direct-edit", direct, [0, 10])
-        measure("edit", incremental, [10], reused=True)
+        measure("cbmc-edit", legacy, [10], reused=True)
+        measure("edit", incremental, [10])
 
 print("median seconds (5 runs)   wall     cpu")
 for label, pairs in samples.items():

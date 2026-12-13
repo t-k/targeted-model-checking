@@ -1,0 +1,5 @@
+Intervals	Solver	Property
+no	cbmc	correct
+yes	smt	correct
+yes	cbmc	invariant
+no	smt	wrong
