@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-arm64:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain (llvm, z3, openssl)
+        run: |
+          brew update
+          if brew info llvm@22 >/dev/null 2>&1; then
+            brew install llvm@22 z3 openssl@3
+            echo "LLVM_ROOT=$(brew --prefix llvm@22)" >> "$GITHUB_ENV"
+          else
+            brew install llvm z3 openssl@3
+            echo "LLVM_ROOT=$(brew --prefix llvm)" >> "$GITHUB_ENV"
+          fi
+          echo "PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
+          echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Build and run core unit tests and independent engine smoke tests
+        env:
+          CXX: /usr/bin/clang++
+          CC: /usr/bin/clang
+        run: |
+          export CPPFLAGS="-I${PREFIX}/include -I${OPENSSL_PREFIX}/include"
+          export LDLIBS="-L${PREFIX}/lib -L${OPENSSL_PREFIX}/lib -lcrypto"
+          make -j4 PREFIX="$PREFIX" LLVM_ROOT="$LLVM_ROOT" \
+            all kernel build/pulse_cache build/pal_parser build/budget \
+            build/group build/trip build/array build/grid \
+            build/stack build/linear build/quotient build/ir_loop \
+            build/batch build/range build/returns build/forward \
+            build/cond build/race build/atomic build/ir_float
+          for bin in build/kernel build/pulse_cache build/pal_parser build/budget \
+                     build/group build/trip build/array build/grid \
+                     build/stack build/linear build/quotient build/ir_loop \
+                     build/batch build/range build/returns build/forward \
+                     build/cond build/race build/atomic build/ir_float; do
+            echo "Running $bin"
+            "$bin"
+          done
+          ./tmc --version
+          ./tmc --engine independent --stats --timeout-ms 30000 examples/memory.c valid
+          ./tmc --engine independent --stats --unit src/reuse.c --unwind 9 tests/kernel.c
+          ./tmc --engine native --stats --induct examples/induction.c count
+          ./tmc --engine independent --stats --induct examples/arrays.c copy series
+          ./tmc --engine independent --stats --induct examples/grid.c transpose
+          ./tmc --engine independent --stats --induct examples/ir_loop.c check
+          set +e
+          ./tmc --engine independent examples/memory.c invalid
+          rc=$?
+          set -e
+          test "$rc" -eq 10

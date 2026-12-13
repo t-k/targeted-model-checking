@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain (llvm, z3, openssl)
+        run: |
+          brew update
+          if brew info llvm@22 >/dev/null 2>&1; then
+            brew install llvm@22 z3 openssl@3
+            echo "LLVM_ROOT=$(brew --prefix llvm@22)" >> "$GITHUB_ENV"
+          else
+            brew install llvm z3 openssl@3
+            echo "LLVM_ROOT=$(brew --prefix llvm)" >> "$GITHUB_ENV"
+          fi
+          echo "PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
+          echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Build, verify version, package, and smoke-test tarball
+        env:
+          TAG: ${{ github.ref_name }}
+          CXX: /usr/bin/clang++
+          CC: /usr/bin/clang
+        run: |
+          export CPPFLAGS="-I${PREFIX}/include -I${OPENSSL_PREFIX}/include"
+          export LDLIBS="-L${PREFIX}/lib -L${OPENSSL_PREFIX}/lib -lcrypto"
+          make -j4 PREFIX="$PREFIX" LLVM_ROOT="$LLVM_ROOT" all
+          ver="$(./tmc --version)"
+          echo "built: $ver"
+          expected="tmc ${TAG#v}"
+          if [ "$ver" != "$expected" ]; then
+            echo "version mismatch: expected '$expected', got '$ver'" >&2
+            exit 1
+          fi
+          pkg="targeted-model-checking-${TAG}-macos-arm64"
+          mkdir -p "dist/${pkg}/build"
+          cp tmc "dist/${pkg}/tmc"
+          cp build/tmc build/tmc-ir build/tmc-clang build/tmc-sat build/tmc-prove "dist/${pkg}/build/"
+          if [ -f build/libtmc-clang.dylib ]; then
+            cp build/libtmc-clang.dylib "dist/${pkg}/build/"
+          fi
+          cp -R examples "dist/${pkg}/"
+          cp README.md LICENSE CHANGELOG.md "dist/${pkg}/"
+          tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"
+
+          smoke="$(mktemp -d)"
+          tar -C "$smoke" -xzf "dist/${pkg}.tar.gz"
+          "$smoke/${pkg}/tmc" --version | grep -qx "$expected"
+          "$smoke/${pkg}/tmc" --engine independent "$smoke/${pkg}/examples/memory.c" valid
+          rm -rf "$smoke"
+
+      - name: Upload release tarball
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: release-macos-arm64
+          path: dist/*.tar.gz
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Download release tarballs
+        uses: actions/download-artifact@v4.3.0
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd artifacts
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          cd ..
+          python3 -c '
+          import os, re
+          tag = os.environ["TAG"].lstrip("v")
+          txt = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(tag)}\].*?(?=^## \[|\Z)", txt, re.M | re.S)
+          notes = m.group(0).strip() if m else f"Release v{tag}"
+          open("release-notes.md", "w", encoding="utf-8").write(notes + "\n")
+          '
+          gh release create "$TAG" artifacts/*.tar.gz artifacts/SHA256SUMS \
+            --title "Targeted Model Checking $TAG" \
+            --notes-file release-notes.md

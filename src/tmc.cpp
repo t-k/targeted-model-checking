@@ -53,7 +53,10 @@ static int worker(int argc, char **argv) try {
             throw runtime_error("cannot execute cbmc");
         } else if (option == "--unwind" && i < argc)
             bound = argv[i++];
-        else {
+        else if (option == "--version") {
+            std::cout << "tmc 0.1.0\n";
+            return 0;
+        } else {
             usage();
             return option == "--help" ? 0 : 2;
         }
