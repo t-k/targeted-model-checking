@@ -168,3 +168,29 @@ with tempfile.TemporaryDirectory() as temp:
     q=run(args,cwd=work,capture_output=True,timeout=15,env=dict(os.environ,TMC_CLANG="serial"))
     assert q.stdout==b"HIT check\n" and b"clang workers=1" in q.stderr,q
 print("Parallel compilation, SDK failures and ordered cache reuse passed")
+
+if sdk:
+    with tempfile.TemporaryDirectory() as temp:
+        work=Path(temp)
+        source=work/"stdin.c"
+        source.write_text('#include <stdint.h>\nvoid check(uint32_t x){__CPROVER_assert(x==x,"sdk");}')
+        args=[bin_dir/"tmc","--engine","llvm","--stats",source,"check"]
+        p=run(args,cwd=work,capture_output=True,timeout=15,preexec_fn=lambda:os.close(0),
+              env=dict(os.environ,TMC_CLANG="batch"))
+        assert p.returncode==0 and p.stdout==b"PASS check\n" and b"parallel sdk" in p.stderr,p
+        assert not list((work/".tmc").glob("tmp.*"))
+    print("SDK pipe with closed standard input passed")
+
+# 名前付きパイプの読み込みを待たせ、翻訳が完了する前に時間上限に到達させる。
+with tempfile.TemporaryDirectory() as temp:
+    work=Path(temp)
+    src=work/"first.c"
+    src.write_text('void check(void){}')
+    os.mkfifo(work/"pending.h")
+    blocked=work/"blocked.c"
+    blocked.write_text('#include "pending.h"\n')
+    args=[bin_dir/"tmc","--engine","llvm","--timeout-ms","500","--stats","--unit",blocked,src,"check"]
+    p=run(args,cwd=work,capture_output=True,timeout=10,env=dict(os.environ,TMC_CLANG="batch"))
+    assert p.returncode==124 and b"UNKNOWN timeout" in p.stderr and not p.stdout,p
+    assert b"clang workers=2" in p.stderr and not list((work/".tmc").iterdir()),p
+print("Interrupted parallel translation left no cache entries")
