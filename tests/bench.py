@@ -61,3 +61,30 @@ print("median seconds (5 runs)   wall     cpu")
 for label, pairs in samples.items():
     wall, cpu = map(statistics.median, zip(*pairs))
     print(f"{label:23} {wall:7.4f} {cpu:7.4f}")
+
+# 両者が同じ反復数を検査できる例で、展開と帰納要約の費用を比べる。
+for _ in range(5):
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        branches = "".join(f"if(x & {1<<i}u){{s+=1u;}}" for i in range(32))
+        (work/"stress.c").write_text(
+            'void steps(unsigned x){unsigned s=x; for(unsigned i=0;i<64u;i++){s++;}'
+            '__CPROVER_assert(s==x+64u,"steps");}\n'
+            'void paths(unsigned x){unsigned s=0u;' + branches +
+            '__CPROVER_assert(s<=32u,"paths");}\n')
+        for name in ["steps", "paths"]:
+            for mode in ["cbmc", "native"]:
+                cmd = (["cbmc", "stress.c", "--unwind", "65", "--unwinding-assertions",
+                        "--slice-formula", "--function", name] if mode=="cbmc" else
+                       [tmc, "--engine", "native", "--induct", "--stats", "stress.c", name])
+                start = time.perf_counter()
+                result = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=30)
+                elapsed = time.perf_counter() - start
+                assert result.returncode == 0, result
+                if mode=="native":
+                    assert "PASS " + name in result.stdout
+                    assert ("induction=1" if name=="steps" else "joins=32") in result.stderr
+                samples.setdefault((name, mode), []).append(elapsed)
+for name in ["steps", "paths"]:
+    print(name, *(f"{mode}={statistics.median(samples[name, mode]):.5f}s"
+                   for mode in ["cbmc", "native"]))

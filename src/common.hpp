@@ -12,9 +12,9 @@
 #include <vector>
 
 namespace fs = std::filesystem;
+using std::runtime_error;
 using std::string;
 using std::string_view;
-using std::runtime_error;
 
 inline string digest(string_view data) {
     unsigned char bytes[SHA256_DIGEST_LENGTH];
@@ -40,16 +40,20 @@ inline string read_file(const fs::path &path) {
 struct Temp {
     fs::path path;
     explicit Temp(const fs::path &dir, const string &suffix = "") {
-        auto scratch=getenv("TMC_TEMP");
-        fs::path base=(scratch && dir==".tmc") ? fs::path(scratch) : dir;
+        auto scratch = getenv("TMC_TEMP");
+        fs::path base = (scratch && dir == ".tmc") ? fs::path(scratch) : dir;
         string name = (base / ("tmp.XXXXXX" + suffix)).string();
         int fd = mkstemps(name.data(), static_cast<int>(suffix.size()));
-        if (fd < 0) throw runtime_error("mkstemps: " + name);
+        if (fd < 0)
+            throw runtime_error("mkstemps: " + name);
         close(fd);
         path = name;
     }
     Temp(const Temp &) = delete;
-    ~Temp() { if (!path.empty()) unlink(path.c_str()); }
+    ~Temp() {
+        if (!path.empty())
+            unlink(path.c_str());
+    }
     void write(string_view data) {
         std::ofstream out(path, std::ios::binary);
         out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -67,12 +71,14 @@ inline void publish(const fs::path &dest, string_view data) {
 }
 
 inline fs::path program(const string &name) {
-    if (!getenv("PATH")) throw runtime_error("PATH");
+    if (!getenv("PATH"))
+        throw runtime_error("PATH");
     string paths = string(getenv("PATH")) + ":";
     size_t start = 0;
     for (size_t i = 0; i < paths.size(); ++i) {
-        if (paths[i] != ':') continue;
-        fs::path p = fs::path(paths.substr(start, i-start)) / name;
+        if (paths[i] != ':')
+            continue;
+        fs::path p = fs::path(paths.substr(start, i - start)) / name;
         if (access(p.c_str(), X_OK) == 0 && fs::is_regular_file(p))
             return fs::canonical(p);
         start = i + 1;
@@ -82,18 +88,22 @@ inline fs::path program(const string &name) {
 
 inline int run(const std::vector<string> &args, const fs::path &output) {
     std::vector<char *> argv;
-    for (auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+    for (auto &a : args)
+        argv.push_back(const_cast<char *>(a.c_str()));
     argv.push_back(nullptr);
     std::cout.flush();
     auto pid = fork();
-    if (pid < 0) throw runtime_error("fork");
+    if (pid < 0)
+        throw runtime_error("fork");
     if (!pid) {
-        if (!freopen(output.c_str(), "wb", stdout)) _exit(126);
+        if (!freopen(output.c_str(), "wb", stdout))
+            _exit(126);
         execv(argv[0], argv.data());
         _exit(127);
     }
     int status;
     while (waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR) throw runtime_error("waitpid");
+        if (errno != EINTR)
+            throw runtime_error("waitpid");
     return WIFEXITED(status) ? WEXITSTATUS(status) : 125;
 }

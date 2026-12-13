@@ -98,3 +98,12 @@ void invalid(int32_t a, int32_t b) { __CPROVER_assert(largest(a,b) == b, "b"); }
     assert "PROVED" in verify("valid")
     assert "PAL HIT" in verify("invalid", 10)
 print("PAL multiple widths and arities passed")
+
+with TemporaryDirectory() as tmp:
+    caller = Path(tmp)/"multiple.c"
+    caller.write_text((root/"examples/pal_caller.c").read_text())
+    p = run([root/"build/tmc", "--full", "--pal", root/"examples/scale.c",
+             "--pal", root/"examples/pal_mix.c", caller, "check_mix"],
+            cwd=tmp, text=True, capture_output=True)
+    assert p.returncode==0, p
+print("PAL joint linking passed")

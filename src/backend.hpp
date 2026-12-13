@@ -3,7 +3,7 @@
 #include <memory>
 
 struct Backend {
-    bool intervals=false, contracts=false, smt=false, full=false;
+    bool intervals = false, contracts = false, smt = false, full = false;
     std::vector<string> flags;
     std::vector<fs::path> units;
     std::vector<std::unique_ptr<Temp>> files;
@@ -15,80 +15,94 @@ struct Backend {
     bool required() const { return needs_goto() || smt || !units.empty() || !flags.empty(); }
 
     void prepare(const fs::path &src, const string &library, const fs::path &bin, const string &bound) {
-        cbmc=program("cbmc");
-        units.insert(units.begin(),src);
-        for (const auto &path:units) {
-            if (path.extension()!=".c") throw runtime_error("expected .c input");
-            auto file=std::make_unique<Temp>(".tmc",".i");
-            std::vector<string> cmd{cbmc,"--verbosity","0","--preprocess"};
-            cmd.insert(cmd.end(),flags.begin(),flags.end());
+        cbmc = program("cbmc");
+        units.insert(units.begin(), src);
+        for (const auto &path : units) {
+            if (path.extension() != ".c")
+                throw runtime_error("expected .c input");
+            auto file = std::make_unique<Temp>(".tmc", ".i");
+            std::vector<string> cmd{cbmc, "--verbosity", "0", "--preprocess"};
+            cmd.insert(cmd.end(), flags.begin(), flags.end());
             cmd.push_back(fs::absolute(path));
-            if (run(cmd,file->path)) throw runtime_error("preprocessing failed");
-            auto data=read_file(file->path);
-            if (data.empty() || data[0]!='#') throw runtime_error("unexpected preprocessor output");
-            identity+=digest(data);
+            if (run(cmd, file->path))
+                throw runtime_error("preprocessing failed");
+            auto data = read_file(file->path);
+            if (data.empty() || data[0] != '#')
+                throw runtime_error("unexpected preprocessor output");
+            identity += digest(data);
             inputs.push_back(file->path);
             files.push_back(std::move(file));
         }
         if (!library.empty()) {
-            auto file=std::make_unique<Temp>(".tmc",".i");
+            auto file = std::make_unique<Temp>(".tmc", ".i");
             file->write(library);
             inputs.push_back(file->path);
             files.push_back(std::move(file));
         }
-        if (full) return;
-        identity+=digest(library)+digest(bound)+digest(read_file(cbmc));
+        if (full)
+            return;
+        identity += digest(library) + digest(bound) + digest(read_file(cbmc));
         if (needs_goto()) {
-            compiler=program("goto-cc");
-            instrument=program("goto-instrument");
-            identity+=digest(read_file(compiler))+digest(read_file(instrument));
-            identity+=intervals?"interval":"plain";
-            identity+=contracts?"contracts":"bounded";
+            compiler = program("goto-cc");
+            instrument = program("goto-instrument");
+            identity += digest(read_file(compiler)) + digest(read_file(instrument));
+            identity += intervals ? "interval" : "plain";
+            identity += contracts ? "contracts" : "bounded";
         }
         if (smt) {
-            identity+="smt"+digest(read_file(program("z3")));
+            identity += "smt" + digest(read_file(program("z3")));
         } else {
-            sat=bin/"tmc-sat";
-            identity+="sat"+digest(read_file(sat))+digest(read_file(program("cadical")));
+            sat = bin / "tmc-sat";
+            identity += "sat" + digest(read_file(sat)) + digest(read_file(program("cadical")));
         }
     }
 
-    std::vector<string> transform(const string &entry,const fs::path &log) {
-        if (!needs_goto()) return inputs;
-        auto stage=[&](std::vector<string> cmd) {
-            auto file=std::make_unique<Temp>(".tmc",".goto");
+    std::vector<string> transform(const string &entry, const fs::path &log) {
+        if (!needs_goto())
+            return inputs;
+        auto stage = [&](std::vector<string> cmd) {
+            auto file = std::make_unique<Temp>(".tmc", ".goto");
             cmd.push_back(file->path);
-            if (run(cmd,log)) {
-                std::cerr<<read_file(log);
+            if (run(cmd, log)) {
+                std::cerr << read_file(log);
                 throw runtime_error("GOTO transformation failed");
             }
-            auto result=file->path;
+            auto result = file->path;
             files.push_back(std::move(file));
             return result;
         };
-        std::vector<string> cc{compiler,"--function",entry};
-        cc.insert(cc.end(),inputs.begin(),inputs.end());
+        std::vector<string> cc{compiler, "--function", entry};
+        cc.insert(cc.end(), inputs.begin(), inputs.end());
         cc.push_back("-o");
-        auto ir=stage(cc);
-        if (contracts) ir=stage({instrument,"--apply-loop-contracts",ir});
-        if (intervals) ir=stage({instrument,"--interval-analysis",ir});
+        auto ir = stage(cc);
+        if (contracts)
+            ir = stage({instrument, "--apply-loop-contracts", ir});
+        if (intervals)
+            ir = stage({instrument, "--interval-analysis", ir});
         return {ir};
     }
 
-    int verify(const string &entry,const string &bound,const fs::path &log) {
-        std::vector<string> cmd{cbmc,"--function",entry,"--unwind",bound,
-                                "--unwinding-assertions","--slice-formula","--trace"};
-        auto retained=files.size();
-        auto args=transform(entry,log);
-        cmd.insert(cmd.end(),args.begin(),args.end());
+    int verify(const string &entry, const string &bound, const fs::path &log) {
+        std::vector<string> cmd{cbmc,
+                                "--function",
+                                entry,
+                                "--unwind",
+                                bound,
+                                "--unwinding-assertions",
+                                "--slice-formula",
+                                "--trace"};
+        auto retained = files.size();
+        auto args = transform(entry, log);
+        cmd.insert(cmd.end(), args.begin(), args.end());
         if (smt) {
-            cmd.insert(cmd.end(),{"--incremental-smt2-solver","z3 -in -smt2"});
+            cmd.insert(cmd.end(), {"--incremental-smt2-solver", "z3 -in -smt2"});
         } else if (!full) {
-            auto slot=fs::absolute(units.front()).string()+":"+entry;
-            if (setenv("TMC_SLOT",slot.c_str(),1)) throw runtime_error("setenv");
-            cmd.insert(cmd.end(),{"--external-sat-solver",sat});
+            auto slot = fs::absolute(units.front()).string() + ":" + entry;
+            if (setenv("TMC_SLOT", slot.c_str(), 1))
+                throw runtime_error("setenv");
+            cmd.insert(cmd.end(), {"--external-sat-solver", sat});
         }
-        int rc=run(cmd,log);
+        int rc = run(cmd, log);
         files.resize(retained);
         return rc;
     }

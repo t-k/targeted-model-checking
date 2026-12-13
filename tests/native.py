@@ -68,3 +68,23 @@ with tempfile.TemporaryDirectory() as work:
                               env={"PATH": "/nonexistent"}, capture_output=True)
     assert no_tools.returncode == 0, no_tools
 print("Native solver, interval, branch, loop and impact checks passed")
+
+with tempfile.TemporaryDirectory() as work:
+    case = Path(work)/"sample.c"
+    check('int main(void){/* 境界 */ unsigned a=1u; // test\n'
+          '__CPROVER_assert(a==1u,"one"); return 0;}', entry="main")
+    check(body('__CPROVER_assert(y==0u || x/y<=x,"guard");'))
+    check(body('__CPROVER_assert(y!=0u && x/y<=x,"not total");'), 10)
+    check(body('__CPROVER_assert(y!=0u || x/y<=x,"divide");'), 10)
+    check(body('unsigned s=0; for(unsigned i=0;i<3u;i++){s=s+y;}'
+               '__CPROVER_assert(s==3u*y,"sum");'))
+    check(body('unsigned s=0; for(unsigned i=0;i<3u;i++){s++;}'
+               '__CPROVER_assert(s==3u,"count");'))
+    check(body('unsigned s=0; for(unsigned i=0;i<3u;i++){s=s+i;}'
+               '__CPROVER_assert(s==3u,"changing delta");'), 124, direct=False)
+    check(body('unsigned a=x; if(y<1u){a=1u;} else {a=2u;}'
+               '__CPROVER_assert(a>=1u && a<=2u,"join");'))
+    check(body('unsigned a=x; if(y<1u){a=1u;} else {a=2u;}'
+               '__CPROVER_assert(a==1u,"join");'), 10)
+    check(body('unsigned z=0; __CPROVER_assert(x==x,"a"); /*'), 124, direct=False)
+print("Native syntax and short-circuit checks passed")

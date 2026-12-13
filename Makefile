@@ -29,10 +29,13 @@ build/simd: tests/simd.cpp src/simd.hpp build/reuse.o
 	$(CXX) $(CXXFLAGS) -Isrc $< build/reuse.o -o $@
 
 test: all kernel build/simd
-	build/simd
+	pict tests/simd.pict /e:tests/simd.seed.tsv > build/simd.tsv
+	pict-check tests/simd.pict tests/simd.seed.tsv build/simd.tsv
+	build/simd build/simd.tsv
 	pict tests/native.pict /e:tests/native.seed.tsv > build/native.tsv
 	pict-check tests/native.pict tests/native.seed.tsv build/native.tsv
 	python3 tests/native.py
+	python3 tests/differential.py
 	python3 tests/budget.py
 	pict tests/backend.pict /e:tests/backend.seed.tsv > build/backend.tsv
 	pict-check tests/backend.pict tests/backend.seed.tsv build/backend.tsv
@@ -44,13 +47,15 @@ test: all kernel build/simd
 LEAN ?= $(HOME)/.elan/bin/lean +leanprover/lean4:v4.36.0
 proof: all | build
 	$(LEAN) proof/Simd.lean
+	$(LEAN) proof/Induction.lean
 	tla2tools -metadir build/budget-states proof/Budget.tla
 	tla2tools -metadir build/states proof/Cache.tla
 	cbmc src/reuse.c tests/kernel.c --unwind 9 --unwinding-assertions
 	sh proof/verify.sh
 	python3 tests/contracts.py
 
-bench: all
+bench: all build/simd
+	build/simd --bench
 	python3 tests/bench.py
 
 TMFSTAR ?= tmfstar
@@ -62,3 +67,14 @@ mutation: | build
 sanitize: | build
 	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all tests/kernel.c src/reuse.c -o build/kernel-san
 	build/kernel-san
+
+.PHONY: bench-stress
+bench-stress: all
+	python3 tests/stress.py
+
+.PHONY: sanitize-simd
+sanitize: sanitize-simd
+sanitize-simd: | build
+	$(CC) -O1 -g -fsanitize=address,undefined -c src/reuse.c -o build/reuse-san.o
+	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc tests/simd.cpp build/reuse-san.o -o build/simd-san
+	build/simd-san
