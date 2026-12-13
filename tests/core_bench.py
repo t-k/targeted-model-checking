@@ -56,3 +56,32 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text('void check(unsigned n){unsigned a[256];for(unsigned i=0;i<256;i++){'
                     'a[i]=n+i;__CPROVER_assert(a[i]==n+i,"same");}}')
     compare("access", ["--unwind", "257", path, "check"], 0, "llvm")
+
+    if "--scale" in sys.argv[2:]:
+        prefix += "".join(f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10,16))
+        for limit, result in [(48,0), (47,10)]:
+            path.write_text(prefix+f'__CPROVER_assert(sum<={limit},"many");}}')
+            commands = [[binary, "--engine", "llvm", "--timeout-ms", "25000", "--stats", path, "check"]
+                        for binary in (before,after)]
+            commands.append(["cbmc",path,"--function","check","--unwind","8",
+                             "--unwinding-assertions","--slice-formula","--trace"])
+            samples = [[],[],[]]
+            output = None
+            for i in range(3):
+                for j in (i,(i+1)%3,(i+2)%3):
+                    with tempfile.TemporaryDirectory() as work:
+                        start, used = time.perf_counter(), cpu()
+                        p = subprocess.run(commands[j], cwd=work, capture_output=True, text=True, timeout=30)
+                        samples[j].append(((time.perf_counter()-start)*1000, (cpu()-used)*1000))
+                        assert p.returncode == result, p
+                        if j == 2:
+                            assert ("4294967295u" if result else "VERIFICATION SUCCESSFUL") in p.stdout, p
+                        else:
+                            assert ("n.0 = #xffffffff" if result else "PASS") in p.stdout, p
+                            assert "paths=1 " in p.stderr and "exits=48 " in p.stderr, p
+                            if output is None:
+                                output = p.stdout
+                            assert output == p.stdout, p
+            for label, rows in zip(("before","after","cbmc"),samples):
+                wall, used = map(statistics.median, zip(*rows))
+                print(f"limit={limit} {label} wall={wall:.2f}ms cpu={used:.2f}ms", flush=True)

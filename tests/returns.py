@@ -190,3 +190,10 @@ check('void check(unsigned long long x){__CPROVER_assert((x>>63)==0,"top");}', 1
 check('void check(unsigned x){unsigned y=(x&7)+4294967294u;__CPROVER_assert(y>0,"wrap");}',10)
 check('void check(unsigned x){unsigned y=(x&7)+4294967294u;__CPROVER_assert((y&3)<=3,"mask");}')
 print("Signed, unsigned and equality interval cases passed")
+
+# 32ビットすべてを独立な2ビットの反復数に分け、唯一の最大値と照合する。
+full = sequence + "".join(f'for(unsigned j=0;j<((n>>{2*i})&3);++j)sum++;' for i in range(10,16))
+for limit, status in [(48,0),(47,10)]:
+    stats = check(full+f'__CPROVER_assert(sum<={limit},"many");}}', status, witness="n.0 = #xffffffff")
+    assert "paths=1 " in stats and "exits=48 " in stats and "queries=96 " in stats, stats
+print("All 32 input bits covered by 16 loop exits")

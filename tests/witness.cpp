@@ -40,6 +40,22 @@ int main(int argc, char **argv) {
     assert(!ir::endpointModel(both, {{"x",x}}));
     auto big = c.bv_const("big",128);
     assert(!ir::endpointModel(big == 0, {{"big",big}}));
+    auto over = c.bv_const("over",65);
+    assert(!ir::endpointModel(over == 0, {{"over",over}}));
+    std::map<std::string,z3::expr> vars;
+    for (unsigned i=0;i<9;++i) {
+        auto name = "v" + std::to_string(i);
+        vars.emplace(name,c.bv_const(name.c_str(),32));
+        assert(bool(ir::endpointModel(vars.begin()->second == 0,vars)) == (i < 8));
+    }
+    // 同じ比較を共有する。論理積の辺4094本と比較の辺2本で上限になる。
+    z3::expr_vector terms(c);
+    auto zero = x == 0;
+    for (unsigned i=0;i<4094;++i)
+        terms.push_back(zero);
+    assert(ir::endpointModel(z3::mk_and(terms), {{"x",x}}));
+    terms.push_back(zero);
+    assert(!ir::endpointModel(z3::mk_and(terms), {{"x",x}}));
     assert(rows);
     std::cout << "Endpoint witnesses passed " << rows << " rows\n";
 }

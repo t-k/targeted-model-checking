@@ -5,18 +5,24 @@ set -eu
 sdk=$(xcrun --show-sdk-path)
 resource=$(/usr/bin/clang++ -print-resource-dir)
 export LLVM_ROOT PREFIX
-for name in ir_cache ir_float ir_math atomic race cond trip array grid range batch ir_loop; do
+for name in ir_cache ir_float ir_math atomic race cond trip array grid range batch ir_loop witness; do
     export name
     case "$name" in
-        atomic|race|cond|range|batch) header=ir_$name ;;
+        atomic|race|cond|range|batch|witness) header=ir_$name ;;
         *) header=$name ;;
     esac
+    test_cmd='cd build && "./${name}_mut"'
+    if [ "$name" = witness ]; then
+        pict tests/witness.pict /e:tests/witness.seed.tsv >build/witness.tsv
+        pict-check tests/witness.pict tests/witness.seed.tsv build/witness.tsv
+        test_cmd='cd build && "./${name}_mut" witness.tsv'
+    fi
     profile=targeted
     # 逆元の更新演算も変異させる。
     if [ "$name" = ir_loop ]; then profile=full; fi
     tmtc analyze --mutators "$profile" --format text -j 3 \
         --build-cmd 'mkdir -p build && "$CXX" -std=c++17 -O1 -Isrc -isystem "$PREFIX/include" -isystem "$LLVM_ROOT/include" -L"$PREFIX/lib" -L"$LLVM_ROOT/lib" -Wl,-rpath,"$LLVM_ROOT/lib" "tests/$name.cpp" -lz3 -lcrypto -lLLVM-22 -o "build/${name}_mut"' \
-        --test-cmd 'cd build && "./${name}_mut"' \
+        --test-cmd "$test_cmd" \
         --parse-arg -xc++ --parse-arg -std=c++17 \
         --parse-arg "-I$LLVM_ROOT/include" --parse-arg "-I$PREFIX/include" \
         --parse-arg -isysroot --parse-arg "$sdk" --parse-arg -nostdinc \
