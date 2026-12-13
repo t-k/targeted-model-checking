@@ -1,0 +1,5 @@
+Position: before, start, odd, inside, end, beyond
+Width: zero, byte, word, large
+Align: one, two, four, eight
+Action: read, write
+State: active, readonly, released, forked

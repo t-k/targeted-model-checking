@@ -1,0 +1,71 @@
+#include "ir_memory.hpp"
+#include <cassert>
+#include <fstream>
+#include <iostream>
+#include <map>
+
+int main(int argc,char **argv) {
+    assert(argc==2);
+    std::ifstream input(argv[1]);
+    std::string pos,bytes,align,action,state,header;
+    std::getline(input,header);
+    const std::map<std::string,unsigned> offsets{{"before",3},{"start",4},{"odd",5},{"inside",8},{"end",12},{"beyond",13}};
+    const std::map<std::string,unsigned> widths{{"zero",0},{"byte",1},{"word",4},{"large",UINT32_MAX}};
+    const std::map<std::string,unsigned> aligns{{"one",1},{"two",2},{"four",4},{"eight",8}};
+    z3::context c;
+    auto word=[&](unsigned x) { return c.bv_val(x,32); };
+    auto address=[&](unsigned id,unsigned lo,unsigned hi,unsigned off) {
+        return z3::concat(z3::concat(word(hi),word(lo)),z3::concat(word(id),word(off))).simplify();
+    };
+    unsigned rows=0;
+    while (input>>pos>>bytes>>align>>action>>state) {
+        ir::Memory mem;
+        auto base=mem.allocate(c.bv_val(16,64),ir::Storage::Heap,4);
+        auto off=offsets.at(pos), n=widths.at(bytes), a=aligns.at(align);
+        bool write=action=="write";
+        auto p=address(1,4,12,off);
+        bool fits=off>=4 && uint64_t(off)+n<=12 && a<=4 && off%a==0;
+        assert(mem.valid(p,n,a,write).is_true()==fits);
+        auto original=mem;
+        if (state=="readonly")
+            mem.object(base).readonly=true;
+        else if (state!="active")
+            mem.release(base);
+        bool expected=fits && (state=="active" || (state=="readonly" && !write));
+        auto concrete=mem.valid(p,n,a,write);
+        assert(concrete.is_true()==expected && concrete.is_false()!=expected);
+        auto width=c.bv_const("width",64);
+        z3::solver solver(c);
+        solver.add(width==c.bv_val(n,64));
+        solver.add(mem.valid(p,width,a,write)!=concrete);
+        assert(solver.check()==z3::unsat);
+        assert(original.valid(p,n,a,write).is_true()==fits);
+        ++rows;
+    }
+    assert(rows);
+    ir::Memory mem;
+    auto base=mem.allocate(c.bv_val(UINT32_MAX,64),ir::Storage::Stack,8);
+    assert(mem.valid(base,UINT32_MAX,1,false).is_true());
+    assert(mem.valid(address(1,0,UINT32_MAX,UINT32_MAX),1,1,false).is_false());
+    assert(mem.valid(address(1,0,UINT32_MAX,UINT32_MAX),0,1,false).is_true());
+    assert(mem.valid(base,c.bv_val(UINT64_MAX,64),1,false).is_false());
+    assert(mem.valid(address(0,0,8,0),1,1,false).is_false());
+    auto next=address(2,0,32,0);
+    assert(mem.valid(next,1,1,false).is_false());
+    auto size=c.bv_const("size",64);
+    mem.allocate(size,ir::Storage::Heap,1);
+    z3::solver solver(c);
+    solver.add(mem.valid(next,1,1,false)!=(size!=0));
+    assert(solver.check()==z3::unsat);
+    auto copy=mem;
+    auto choice=c.bool_const("choice");
+    mem.release(z3::ite(choice,base,next));
+    z3::solver branch(c);
+    branch.add(mem.valid(base,1,1,false)!=(!choice));
+    assert(branch.check()==z3::unsat);
+    for (unsigned i=0;i<1024;++i) {
+        auto p=address(1,i,i+4,i+1);
+        assert(copy.valid(p,3,1,false).is_true() && copy.valid(p,4,1,false).is_false());
+    }
+    std::cout<<"Concrete and symbolic access checks passed "<<rows<<" rows\n";
+}

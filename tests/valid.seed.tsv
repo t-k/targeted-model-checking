@@ -1,0 +1,11 @@
+Position	Width	Align	Action	State
+start	word	four	write	active
+end	zero	one	read	active
+end	byte	one	read	active
+inside	word	four	write	readonly
+odd	byte	two	read	active
+start	byte	one	write	forked
+before	zero	one	read	active
+start	large	one	read	active
+start	byte	one	read	released
+start	word	eight	read	active
