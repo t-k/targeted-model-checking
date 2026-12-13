@@ -1,0 +1,3 @@
+Units: one, two, many
+Input: ordinary, macro, include
+Verdict: pass, fail, unknown
