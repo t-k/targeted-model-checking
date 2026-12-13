@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+if [ "$(uname -s)" = Darwin ]; then
+    PATH="/usr/bin:/opt/homebrew/bin:$PATH"
+    export PATH
+fi
+root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+exec "$root/build/tmc" "$@"

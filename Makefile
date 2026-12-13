@@ -38,3 +38,13 @@ proof: all | build
 
 bench: all
 	python3 tests/bench.py
+
+TMFSTAR ?= tmfstar
+.PHONY: mutation sanitize
+mutation: | build
+	tmtc analyze --build-cmd 'mkdir -p build && "$$CC" -O1 tests/kernel.c src/reuse.c -o build/kernel-mut' --test-cmd 'build/kernel-mut' --format text -j 3 src/reuse.c
+	$(TMFSTAR) analyze --proof-only -j 2 --format text proof/Reuse.fst
+
+sanitize: | build
+	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all tests/kernel.c src/reuse.c -o build/kernel-san
+	build/kernel-san
