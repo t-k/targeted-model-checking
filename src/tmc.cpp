@@ -94,9 +94,7 @@ static int worker(int argc, char **argv) try {
         return 124;
     }
     bool attemptIR = irEnabled || (engine=="auto" && !full && !backend.needs_goto());
-    string library;
-    for(auto &module:modules)
-        library+=contract(module,full,self.parent_path(),attemptIR)+"\n";
+    auto library=pal_contract::library(modules,full,self.parent_path(),attemptIR,stats);
     int status=0;
     if(attemptIR) {
         if(induct || stats) std::cerr<<(induct ? "llvm: induction with bounded fallback, unwind=" : "llvm: bounded verification, unwind=")<<bound<<'\n';
