@@ -44,6 +44,7 @@ struct Frame {
 
 struct State {
     Threads<Frame> threads;
+    bool reschedule = false;
     Memory mem;
     std::vector<Frame> frames;
     expr guard;
@@ -416,6 +417,15 @@ class Machine {
         resume(first);
     }
     bool schedule();
+    void access(const expr &p, uint64_t n, bool read, bool write, bool atomic) {
+        auto &t = s.threads;
+        if (t.workers.size()==1 || !n)
+            return;
+        auto at = concrete(resize(p,64));
+        need(t.races.history.size()<16384,"access history budget");
+        bool safe = t.races.access(t.workers[t.active].clock,t.active,at,n,read,write,atomic);
+        check(ctx.bool_val(safe),"data race");
+    }
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
     bool execute();
@@ -442,6 +452,11 @@ class Machine {
             ++paths;
             try {
                 for (;;) {
+                    if (s.reschedule) {
+                        s.reschedule = false;
+                        if (!schedule())
+                            break;
+                    }
                     auto *pc = frame().pc;
                     bool running = execute();
                     if (!running && s.threads.active == 0) {
@@ -563,6 +578,12 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
                           z3::ule(resize(src, 64) + n, resize(dest, 64)),
                       "overlapping memcpy");
         }
+        if (s.threads.workers.size()>1) {
+            auto size = concrete(n);
+            if (!fill)
+                access(src,size,true,false,false);
+            access(dest,size,false,true,false);
+        }
         s.mem.transfer(dest, src, n, fill);
         if (!call.getType()->isVoidTy())
             ret(dest);
@@ -617,13 +638,37 @@ bool Machine::execute() {
         check(s.mem.valid(p,n,align.value(),true), "invalid atomic update");
         auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); });
         if (rmw) {
+            access(p,n,true,true,true);
             s.mem.write(p,update(rmw->getOperation(),old,value),pointer);
             output(old);
         } else {
             auto equal = pointer ? resize(old,64)==resize(value,64) : old==value;
             auto success = cas->isWeak() ? equal && fresh("cas",1)!=0 : equal;
-            s.mem.write(p,z3::ite(success,arg(2),old),pointer);
-            output(z3::concat(bit(success),old));
+            if (s.threads.workers.size()==1) {
+                s.mem.write(p,z3::ite(success,arg(2),old),pointer);
+                output(z3::concat(bit(success),old));
+            } else {
+                // 失敗した比較交換は読取りのみ。成功経路だけが書込みを公開する。
+                auto accept = (s.guard && success).simplify();
+                auto reject = (s.guard && !success).simplify();
+                bool canWrite = possible(accept);
+                if (possible(reject)) {
+                    auto before = s;
+                    s.guard = reject;
+                    access(p,n,true,false,true);
+                    output(z3::concat(bv(0,1),old));
+                    if (!canWrite)
+                        return true;
+                    need(pending.size()<2048,"path budget");
+                    s.reschedule = true;
+                    pending.push_back(std::move(s));
+                    s = std::move(before);
+                }
+                s.guard = accept;
+                access(p,n,true,true,true);
+                s.mem.write(p,arg(2),pointer);
+                output(z3::concat(bv(1,1),old));
+            }
         }
     } else if (auto *inst = dyn_cast<StoreInst>(current)) {
         need(!inst->isVolatile(), "volatile store");
@@ -635,6 +680,8 @@ bool Machine::execute() {
         bool pointer = inst->getValueOperand()->getType()->isPointerTy();
         check(s.mem.valid(p, pointer ? 8 : (w + 7) / 8, inst->getAlign().value(), true),
               "invalid write");
+        if (s.threads.workers.size()>1 && !privateSlot(inst->getPointerOperand()))
+            access(p,pointer ? 8 : (w+7)/8,false,true,inst->isAtomic());
         s.mem.write(p, value, pointer);
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
         need(!inst->isVolatile(), "volatile load");
@@ -644,6 +691,8 @@ bool Machine::execute() {
         auto w = bits(inst->getType()), n = pointer ? 8 : (w + 7) / 8;
         auto p = arg(0);
         check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
+        if (s.threads.workers.size()>1 && !privateSlot(inst->getPointerOperand()))
+            access(p,n,true,false,inst->isAtomic());
         output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w));
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));

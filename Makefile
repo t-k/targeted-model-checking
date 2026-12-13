@@ -54,6 +54,8 @@ proof: all | build
 	$(LEAN) proof/Induction.lean
 	$(LEAN) proof/Memory.lean
 	$(LEAN) proof/Floating.lean
+	$(LEAN) proof/Threads.lean
+	tla2tools -metadir build/threads-states proof/Threads.tla
 	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/compile-states proof/Compile.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
@@ -93,8 +95,11 @@ LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/tmc-ir: src/ir.cpp src/ir_threads.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/tmc-ir: src/ir.cpp src/ir_threads.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
+
+build/race: tests/race.cpp src/ir_race.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
 build/atomic: tests/atomic.cpp src/ir_atomic.hpp src/ir_memory.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
@@ -109,7 +114,8 @@ build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
 .PHONY: test-ir
-test-ir: all build/atomic build/ir_math build/ir_cache build/ir_float
+test-ir: all build/race build/atomic build/ir_math build/ir_cache build/ir_float
+	build/race
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache

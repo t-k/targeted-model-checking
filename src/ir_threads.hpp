@@ -1,4 +1,5 @@
 #pragma once
+#include "ir_race.hpp"
 #include <llvm/IR/IntrinsicInst.h>
 #include <map>
 #include <optional>
@@ -52,13 +53,16 @@ template<class Frame> struct Threads {
         std::optional<unsigned> joining;
         std::optional<uint64_t> locking;
         bool joined = false;
+        Clock clock;
     };
     struct Lock {
         std::optional<unsigned> owner;
         bool destroyed = false;
+        Clock released;
     };
     std::vector<Worker> workers{1};
     std::map<uint64_t,Lock> locks;
+    Races races;
     unsigned active = 0;
     std::vector<unsigned> trace;
     bool ready(unsigned id) const {

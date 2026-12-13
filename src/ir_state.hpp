@@ -38,11 +38,27 @@ class Seen {
             put(o.alignment);
             put(o.readonly);
         }
+        auto clock = [&](const Clock &c) {
+            for (unsigned i=0;i<t.workers.size();++i)
+                put(c.stamps[i]);
+        };
+        put(t.workers.size());
+        put(t.races.history.size());
+        for (auto &[access,time] : t.races.history) {
+            auto [lo,hi,worker,writing,atomic] = access;
+            put(lo); put(hi); put(worker); put(writing); put(atomic); put(time);
+        }
+        put(t.races.released.size());
+        for (auto &[region,released] : t.races.released) {
+            put(region.first); put(region.second);
+            clock(released);
+        }
         put(t.locks.size());
         for (auto &[address,lock] : t.locks) {
             put(address);
             put(lock.owner.value_or(UINT32_MAX));
             put(lock.destroyed);
+            clock(lock.released);
         }
         put(t.workers.size());
         for (unsigned i=0;i<t.workers.size();++i) {
@@ -50,6 +66,7 @@ class Seen {
             put(w.joining.value_or(UINT32_MAX));
             put(w.locking.value_or(UINT64_MAX));
             put(w.joined);
+            clock(w.clock);
             put(w.result.has_value());
             if (w.result)
                 term(*w.result);

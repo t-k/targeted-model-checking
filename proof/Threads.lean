@@ -1,0 +1,33 @@
+namespace Tmc.Threads
+
+-- 実行可能な後続状態の集合が同一なら、一度検査した残りの深さの結果を再利用できる。
+def safe {State : Type} (step : State → State → Prop) (ok : State → Prop) :
+    Nat → State → Prop
+  | 0, s => ok s
+  | n+1, s => ok s ∧ ∀ t, step s t → safe step ok n t
+
+theorem reuse {State Key : Type} (step : State → State → Prop) (ok : State → Prop)
+    (key : State → Key)
+    (same : ∀ a b, key a = key b → (ok a ↔ ok b))
+    (next : ∀ a b t, key a = key b → step b t → ∃ u, step a u ∧ key u = key t)
+    (depth : Nat) (a b : State) (eq : key a = key b) :
+    safe step ok depth a → safe step ok depth b := by
+  induction depth generalizing a b with
+  | zero => exact (same a b eq).mp
+  | succ n ih =>
+    intro h
+    refine ⟨(same a b eq).mp h.1, ?_⟩
+    intro t ht
+    obtain ⟨u, hu, he⟩ := next a b t eq ht
+    exact ih u t he (h.2 u hu)
+
+-- 不可分な加算の結果はワーカーの順序に依存しない。
+theorem commute (v a b modulus : Nat) :
+    ((v + a) % modulus + b) % modulus = ((v + b) % modulus + a) % modulus := by
+  rw [Nat.mod_add_mod, Nat.mod_add_mod, Nat.add_right_comm]
+
+-- 同期で受け取った時刻を取り込むと、両方の履歴が保存される。
+theorem acquire (before published : Nat) :
+    before ≤ max before published ∧ published ≤ max before published := by omega
+
+end Tmc.Threads

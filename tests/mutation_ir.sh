@@ -5,8 +5,12 @@ set -eu
 sdk=$(xcrun --show-sdk-path)
 resource=$(/usr/bin/clang++ -print-resource-dir)
 export LLVM_ROOT PREFIX
-for name in ir_cache ir_float ir_math; do
+for name in ir_cache ir_float ir_math atomic race; do
     export name
+    case "$name" in
+        atomic|race) header=ir_$name ;;
+        *) header=$name ;;
+    esac
     tmtc analyze --format text -j 3 \
         --build-cmd 'mkdir -p build && "$CXX" -std=c++17 -O1 -Isrc -isystem "$PREFIX/include" -isystem "$LLVM_ROOT/include" -L"$PREFIX/lib" -L"$LLVM_ROOT/lib" -Wl,-rpath,"$LLVM_ROOT/lib" "tests/$name.cpp" -lz3 -lcrypto -lLLVM-22 -o "build/${name}_mut"' \
         --test-cmd 'cd build && "./${name}_mut"' \
@@ -15,5 +19,5 @@ for name in ir_cache ir_float ir_math; do
         --parse-arg -isysroot --parse-arg "$sdk" --parse-arg -nostdinc \
         --parse-arg -isystem --parse-arg "$sdk/usr/include/c++/v1" \
         --parse-arg -isystem --parse-arg "$resource/include" \
-        --parse-arg -isystem --parse-arg "$sdk/usr/include" "src/$name.hpp"
+        --parse-arg -isystem --parse-arg "$sdk/usr/include" "src/$header.hpp"
 done

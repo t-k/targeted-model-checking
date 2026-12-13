@@ -100,3 +100,30 @@ void check(void){pthread_mutex_unlock(&m);}""",10)
 check(header+"""void *f(void *x){return 0;}
 void check(void){pthread_t t; pthread_create(&t,0,f,0);pthread_join(t,0);pthread_join(t,0);}""",10)
 print("Thread scheduling, join and mutex checks passed")
+
+plain = header + "unsigned shared; "
+spawn = "pthread_t t;pthread_create(&t,0,worker,0);"
+wait = "pthread_join(t,0);"
+for child, parent, status in [
+    ("shared=3;", "shared=4;", 10),
+    ("shared=3;", "unsigned x=shared;", 10),
+    ("unsigned x=shared;", "shared=4;", 10),
+    ("unsigned x=shared;", "unsigned y=shared;", 0),
+    ("shared=3;", "", 0)
+]:
+    source = plain+"void *worker(void *p){"+child+"return p;}void check(void){"+spawn+parent+wait+"}"
+    out = check(source,status)
+    if status:
+        assert "data race" in out,out
+publish = plain+"""atomic_uint ready;
+void *worker(void *p){shared=42;atomic_store(&ready,1);return p;}
+void check(void){"""+spawn+"""
+if(atomic_load(&ready)){__CPROVER_assert(shared==42,"visible");}
+"""+wait+"}"
+check(publish)
+check(publish.replace("if(atomic_load(&ready))","if(!atomic_load(&ready))").replace("shared==42","shared<=42"),10)
+check(plain+"void *worker(void *p){*(unsigned char *)&shared=1;return p;}void check(void){"+
+      spawn+"shared=5;"+wait+"}",10)
+check(plain+"void *worker(void *p){shared=7;return p;}void check(void){shared=5;"+
+      spawn+wait+'__CPROVER_assert(shared==7,"joined");}')
+print("Thread synchronization and data races passed")

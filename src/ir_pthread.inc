@@ -37,7 +37,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     if (name == "pthread_create") {
         need(a.size()==4 && width(a[0])==128 && width(a[3])==128 && concrete(a[1])==0,
              "thread attributes");
-        need(workers.size()<32,"thread budget");
+        need(workers.size()<Clock::capacity,"thread budget");
         Function *target = nullptr;
         for (auto *f : targets)
             if ((a[2]==code.at(f)).simplify().is_true())
@@ -46,9 +46,11 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
              target->getReturnType()->isPointerTy(),"thread entry");
         check(s.mem.valid(a[0],8,8,true),"thread handle");
         auto handle = bv(base+workers.size(), pointerHandles ? 128 : 64);
+        access(a[0],8,false,true,false);
         s.mem.write(a[0],handle,pointerHandles);
         ok();
         workers.emplace_back();
+        workers.back().clock = workers[id].clock;
         workers.back().paused.swap(s.frames);
         push(target,nullptr,{a[3]});
         workers.back().paused.swap(s.frames);
@@ -66,8 +68,10 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             frame().pc = &call;
             return;
         }
+        workers[id].clock.acquire(w.clock);
         if (concrete(a[1].extract(63,0))!=0) {
             check(s.mem.valid(a[1],8,8,true),"join output");
+            access(a[1],8,false,true,false);
             s.mem.write(a[1],*w.result,true);
         }
         w.joined = true;
@@ -99,9 +103,11 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             frame().pc=&call;
             return;
         }
+        workers[id].clock.acquire(lock.released);
         lock.owner=id;
     } else if (name=="pthread_mutex_unlock") {
         check(ctx.bool_val(lock.owner==id),"mutex not owned");
+        lock.released=workers[id].clock;
         lock.owner.reset();
     } else if (name=="pthread_mutex_destroy") {
         check(ctx.bool_val(!lock.owner),"destroying locked mutex");
