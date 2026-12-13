@@ -124,3 +124,27 @@ for label, body, counter in [
                 assert counter in p.stderr,p
             samples.append((elapsed,after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
     print(label+" wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))),flush=True)
+
+# 同じ共有値へ二つのワーカーが書き込む。合流前のバイナリでも同じ成功を要求する。
+samples = []
+for _ in range(5):
+    with tempfile.TemporaryDirectory() as work:
+        case = Path(work)/"pair.c"
+        case.write_text("""#include <pthread.h>
+#include <stdatomic.h>
+atomic_uint count;
+void *worker(void *p){atomic_fetch_add(&count,1);return p;}
+void check(void){pthread_t t0;pthread_create(&t0,0,worker,0);pthread_t t1;pthread_create(&t1,0,worker,0);pthread_join(t0,0);pthread_join(t1,0);__CPROVER_assert(count==2,"counter");}
+""")
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        start = time.perf_counter()
+        p = subprocess.run([tmc, "--engine", "independent", "--stats", "--timeout-ms", "15000",
+                            case, "check"], cwd=work, capture_output=True, text=True)
+        elapsed = time.perf_counter()-start
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        assert p.returncode == 0 and "PASS check" in p.stdout,p
+        if len(sys.argv)==1:
+            assert "revisits=" in p.stderr and "revisits=0" not in p.stderr,p
+        samples.append((elapsed,after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+print(p.stderr.strip())
+print("threads wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))

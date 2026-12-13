@@ -15,6 +15,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     Temp decl(".tmc", ".h"), log(".tmc");
     decl.write("#line 1 \"<tmc.h>\"\n"
                "void __CPROVER_assert(_Bool, const char *);\n"
+               "void __CPROVER_atomic_begin(void);\n"
+               "void __CPROVER_atomic_end(void);\n"
                "void __CPROVER_assume(_Bool);\n");
 
     auto clang = fs::path(LLVM_ROOT) / "bin/clang";

@@ -43,6 +43,8 @@ class Seen {
                 put(c.stamps[i]);
         };
         put(t.workers.size());
+        put(t.atomicOwner.value_or(UINT32_MAX));
+        clock(t.closed);
         put(t.races.history.size());
         for (auto &[access,time] : t.races.history) {
             auto [lo,hi,worker,writing,atomic] = access;

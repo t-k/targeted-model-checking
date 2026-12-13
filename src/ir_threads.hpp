@@ -63,11 +63,13 @@ template<class Frame> struct Threads {
     std::vector<Worker> workers{1};
     std::map<uint64_t,Lock> locks;
     Races races;
+    std::optional<unsigned> atomicOwner;
+    Clock closed;
     unsigned active = 0;
     std::vector<unsigned> trace;
     bool ready(unsigned id) const {
         auto &w = workers.at(id);
-        return !w.result && (!w.joining || workers.at(*w.joining).result) &&
+        return (!atomicOwner || atomicOwner==id) && !w.result && (!w.joining || workers.at(*w.joining).result) &&
                (!w.locking || !locks.at(*w.locking).owner);
     }
     void select(unsigned id, std::vector<Frame> &frames) {

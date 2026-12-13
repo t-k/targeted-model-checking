@@ -32,7 +32,26 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     auto &workers = threads.workers;
     auto id = threads.active;
     constexpr uint64_t base = uint64_t(1)<<62;
+    if (name=="pthread_self") {
+        need(a.empty() && bits(call.getType())==(pointerHandles ? 128u : 64u),"self signature");
+        bind(&call,bv(base+id,bits(call.getType())));
+        return;
+    }
+    if (name=="pthread_exit") {
+        need(id && a.size()==1 && width(a[0])==128,"thread exit");
+        for (auto &fr : s.frames)
+            for (auto &p : fr.locals)
+                s.mem.release(p);
+        s.frames.clear();
+        workers[id].result=a[0];
+        return;
+    }
     need(call.getType()->isIntegerTy(32),"pthread return type");
+    if (name=="pthread_equal") {
+        need(a.size()==2 && width(a[0])==width(a[1]),"equal signature");
+        bind(&call,resize(bit(a[0]==a[1]),32));
+        return;
+    }
     auto ok = [&]{ bind(&call,bv(0,32)); };
     if (name == "pthread_create") {
         need(a.size()==4 && width(a[0])==128 && width(a[3])==128 && concrete(a[1])==0,
@@ -97,8 +116,12 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     }
     auto &lock = locks.at(key);
     check(ctx.bool_val(!lock.destroyed),"destroyed mutex");
-    if (name=="pthread_mutex_lock") {
+    if (name=="pthread_mutex_lock" || name=="pthread_mutex_trylock") {
         if (lock.owner) {
+            if (name=="pthread_mutex_trylock") {
+                bind(&call,bv(EBUSY,32));
+                return;
+            }
             workers[id].locking=key;
             frame().pc=&call;
             return;

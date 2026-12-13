@@ -127,3 +127,29 @@ check(plain+"void *worker(void *p){*(unsigned char *)&shared=1;return p;}void ch
 check(plain+"void *worker(void *p){shared=7;return p;}void check(void){shared=5;"+
       spawn+wait+'__CPROVER_assert(shared==7,"joined");}')
 print("Thread synchronization and data races passed")
+
+check(header+"""void *worker(void *x){
+pthread_exit(x);}
+void check(void){int x;void *r;pthread_t t;
+pthread_create(&t,0,worker,&x);
+__CPROVER_assert(!pthread_equal(t,pthread_self()),"identity");
+pthread_join(t,&r);__CPROVER_assert(r==&x,"exit");}""")
+check(header+"""pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;
+void check(void){pthread_mutex_lock(&m);
+__CPROVER_assert(pthread_mutex_trylock(&m)!=0,"busy");pthread_mutex_unlock(&m);
+__CPROVER_assert(pthread_mutex_trylock(&m)==0,"acquired");pthread_mutex_unlock(&m);}""")
+check(header+"""atomic_uint n;void *worker(void *x){unsigned expect=0;
+atomic_compare_exchange_strong(&n,&expect,1);return x;}
+void check(void){"""+spawn+"""unsigned expect=0;
+atomic_compare_exchange_strong(&n,&expect,2);"""+wait+"""
+__CPROVER_assert(n==1 || n==2,"cas");}""")
+check(header+"""atomic_uint n;void *worker(void *x){unsigned expect=0;
+atomic_compare_exchange_weak(&n,&expect,1);return x;}
+void check(void){"""+spawn+wait+'__CPROVER_assert(n==1,"weak");}',10)
+check(plain+'void *worker(void *p){__CPROVER_atomic_begin();shared++;__CPROVER_atomic_end();return p;}'
+      'void check(void){'+spawn+'worker(0);'+wait+'__CPROVER_assert(shared==2,"section");}')
+check("void check(void){__CPROVER_atomic_begin();}",10)
+check("void check(void){__CPROVER_atomic_end();}",10)
+check("int i;void run(void){i++;}void check(void){__CPROVER_ASYNC_1: run();"
+      '__CPROVER_assert(i==1,"unsupported");}',124)
+print("Thread identity, exit, trylock, CAS and atomic sections passed")

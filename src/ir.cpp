@@ -285,6 +285,9 @@ class Machine {
                 ++depth;
         check(ctx.bool_val(depth < bound), "recursion bound");
         if (!loops.count(f)) {
+            // 非同期ラベルが通常の基本ブロックに翻訳されたまま、逐次実行で合格させない。
+            for (auto &block : *f)
+                need(!block.getName().starts_with("__CPROVER_ASYNC_"), "asynchronous label");
             DominatorTree tree(*f);
             loops.emplace(f, std::make_unique<LoopInfo>(tree));
         }
@@ -459,6 +462,8 @@ class Machine {
                     }
                     auto *pc = frame().pc;
                     bool running = execute();
+                    if (!running)
+                        check(ctx.bool_val(s.threads.atomicOwner!=s.threads.active),"unclosed atomic section");
                     if (!running && s.threads.active == 0) {
                         for (size_t i=1; i<s.threads.workers.size(); ++i)
                             need(s.threads.workers[i].result.has_value(),"entry returned with live threads");
@@ -498,7 +503,19 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(width(e) == bits(call.getType()), "return width");
         bind(&call, e);
     };
-    if (name == "__CPROVER_assert") {
+    if (name == "__CPROVER_atomic_begin" || name == "__CPROVER_atomic_end") {
+        auto &t = s.threads;
+        auto &clock = t.workers[t.active].clock;
+        if (name=="__CPROVER_atomic_begin") {
+            need(!t.atomicOwner,"nested atomic section");
+            clock.acquire(t.closed);
+            t.atomicOwner=t.active;
+        } else {
+            check(ctx.bool_val(t.atomicOwner==t.active),"unmatched atomic end");
+            t.closed=clock;
+            t.atomicOwner.reset();
+        }
+    } else if (name == "__CPROVER_assert") {
         need(a.size() == 2, "assert signature");
         check(a[0] != 0, "assertion");
     } else if (name == "__CPROVER_assume") {
@@ -783,9 +800,11 @@ bool Machine::execute() {
             arguments.push_back(eval(a));
         if (!f)
             dispatch(*inst, arguments);
-        else if (f->isDeclaration())
+        else if (f->isDeclaration()) {
             external(*inst, *f, arguments);
-        else
+            if (s.frames.empty())
+                return false;
+        } else
             push(f, inst, arguments);
     } else if (auto *inst = dyn_cast<ReturnInst>(current)) {
         auto *dest = frame().caller;
