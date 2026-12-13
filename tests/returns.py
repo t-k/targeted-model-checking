@@ -1,0 +1,65 @@
+"""関数からの複数の復帰を合流しても、戻り値と呼出し先の更新が一致することを確かめる。"""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+tmc = Path(os.environ.get("TMC_IR_TEST", root/"build/tmc")).resolve()
+
+
+def check(source, expected=0, reference=True):
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work)/"returns.c"
+        path.write_text(source)
+        p = subprocess.run([tmc, "--engine", "llvm", "--stats", "--timeout-ms", "10000",
+                            path, "check"], cwd=work, text=True, capture_output=True,
+                           env=dict(os.environ, PATH="/usr/bin:/bin"))
+        assert p.returncode == expected, (source, p)
+        if expected == 10:
+            assert "Trace for check" in p.stdout, p
+        if reference:
+            other = subprocess.run(["cbmc", path, "--function", "check", "--unwind", "8",
+                                    "--unwinding-assertions", "--slice-formula"], cwd=work,
+                                   text=True, capture_output=True, timeout=20)
+            assert other.returncode == expected, (source, other.stdout[-600:])
+        return p.stderr
+
+
+rows = (root/"build/returns.tsv").read_text().splitlines()[1:]
+for row in rows:
+    flow, effect, expect = row.split()
+    start = {"early": "if(x){", "switch": "switch(x){case 1:",
+             "loop": "for(unsigned i=0;i<x;i++){"}[flow]
+    left, right, read = {
+        "value": ("return 5;", "return 9;", "r"),
+        "store": ("*a=5;return 0;", "*a=9;return 0;", "a+r"),
+        "pointer": ("*p=a;return 0;", "*p=b;return 0;", "*p+r"),
+    }[effect]
+    code = f"""unsigned f(unsigned x,unsigned *a,unsigned *b,unsigned **p){{
+    {start}{left}}}{right}}}
+    void check(unsigned n){{unsigned a=5,b=9,*p=&b;unsigned x=n&1u;
+    unsigned r=f(x,&a,&b,&p);
+    __CPROVER_assert(({read})==(x?{6 if expect=='leftBad' else 5}:{8 if expect=='rightBad' else 9}),"result");}}"""
+    stats = check(code, 0 if expect == "right" else 10)
+    if flow in ("switch", "loop"):
+        assert re.search(r"returns=[1-9]", stats), stats
+print("Return differential cases passed", len(rows))
+
+helper = "unsigned f(unsigned x){switch(x){case 1:return 7;default:return 4;}}"
+check(helper + 'void check(unsigned x){unsigned y=f(x&1u);unsigned z=f((x&1u)^1u);'
+      '__CPROVER_assert(y+z==11,"separate");}')
+check('void f(unsigned x,unsigned *p){switch(x){case 1:*p=7;return;default:*p=2;}}'
+      'void check(unsigned x){unsigned y=0;f(x,&y);__CPROVER_assert(y==(x==1?7:2),"void");}')
+check('unsigned f(unsigned x){switch(x){case 1:__CPROVER_assume(0);return 1;default:return 2;}}'
+      'void check(unsigned x){unsigned y=f(x);__CPROVER_assert(y==2 && x!=1,"pruned");}')
+check('unsigned f(unsigned x){switch(x){case 1:__CPROVER_assert(0,"inside");return 1;default:return 2;}}'
+      'void check(unsigned x){f(x);}',10)
+check('unsigned f(unsigned x){switch(x){case 1:return 1;default:__CPROVER_assume(0);return 2;}}'
+      'void check(unsigned x){unsigned y=f(x);__CPROVER_assert(y==2,"parked");}',10)
+calls = "".join(f"s+=f((x>>{i})&1u);" for i in range(20))
+stats = check(helper + 'void check(unsigned x){unsigned s=0;' + calls +
+              '__CPROVER_assert(s>=80 && s<=140,"range");}', reference=False)
+assert "returns=20" in stats and int(re.search(r"steps=(\d+)", stats)[1]) < 1000, stats
+print("Repeated calls and parked returns passed")

@@ -1,0 +1,5 @@
+Flow	Effect	Expect
+early	value	right
+switch	store	leftBad
+loop	pointer	rightBad
+loop	store	right

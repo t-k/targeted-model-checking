@@ -1,0 +1,3 @@
+Flow: early, switch, loop
+Effect: value, store, pointer
+Expect: right, leftBad, rightBad
