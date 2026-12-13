@@ -78,7 +78,8 @@ core-check: all | build
 	sh proof/extract.sh check
 	cbmc -Isrc tests/core.c --function main
 	cbmc -Isrc tests/core.c --function check_receipt
-	build/tmc --engine independent -Isrc tests/core.c main check_receipt
+	cbmc -Isrc tests/core.c --function check_access
+	build/tmc --engine independent -Isrc tests/core.c main check_receipt check_access
 
 proof: all core-check | build
 	$(LEAN) proof/Simd.lean
@@ -185,7 +186,10 @@ build/batch: tests/batch.cpp src/ir_batch.hpp | build
 build/ir_loop: tests/ir_loop.cpp src/ir_loop.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-test-ir: all build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+build/valid: tests/valid.cpp src/ir_memory.hpp src/ir_forward.hpp src/generated/TmcCore.h | build
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
+
+test-ir: all build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
 	build/ir_loop
 	build/batch
 	build/range
@@ -196,10 +200,11 @@ test-ir: all build/ir_loop build/batch build/range build/returns build/forward b
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range clang ir_loop stride; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range clang ir_loop stride valid; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
+	build/valid build/valid.tsv
 	build/ir_math build/math.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" PREFIX="$(PREFIX)" python3 tests/ir_driver.py build/driver.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/clang.py
@@ -240,6 +245,10 @@ sanitize-ir: build/tmc
 	pict-check tests/ir_loop.pict tests/ir_loop.seed.tsv build/ir_loop.tsv
 	pict tests/stride.pict /e:tests/stride.seed.tsv >build/stride.tsv
 	pict-check tests/stride.pict tests/stride.seed.tsv build/stride.tsv
+	pict tests/valid.pict /e:tests/valid.seed.tsv >build/valid.tsv
+	pict-check tests/valid.pict tests/valid.seed.tsv build/valid.tsv
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) tests/valid.cpp $(IR_LIBS) -o build/san-ir/valid
+	build/san-ir/valid build/valid.tsv
 	cp build/tmc build/san-ir/
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) -c src/ir.cpp -o build/san-ir/ir.o
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir_main.cpp build/san-ir/ir.o $(IR_LIBS) -o build/san-ir/tmc-ir

@@ -1,5 +1,7 @@
 #pragma once
 #include "ir_forward.hpp"
+#include <array>
+#include <memory>
 #include <optional>
 #include <z3++.h>
 #include <cstdint>
@@ -53,14 +55,35 @@ class Memory {
     static z3::expr id(const z3::expr &p) { return p.extract(63, 32).simplify(); }
     static z3::expr offset(const z3::expr &p) { return p.extract(31, 0).simplify(); }
 
+    // 分岐間で共有するのは不変なアドレスの分解結果だけ。式を保持し、IDの再利用を防ぐ。
+    struct Decoded {
+        z3::expr term;
+        uint64_t upper, lower;
+    };
+    using Addresses = std::array<std::optional<Decoded>, 64>;
+    std::shared_ptr<Addresses> addresses = std::make_shared<Addresses>();
+    const Decoded &decode(const z3::expr &p) const {
+        auto &slot = (*addresses)[p.id() % addresses->size()];
+        if (!slot || !z3::eq(slot->term, p))
+            slot = Decoded{p, concrete(p.extract(127, 64)), concrete(p.extract(63, 0))};
+        return *slot;
+    }
+    bool numberOf(const z3::expr &p, uint64_t &number) const {
+        if (p.is_numeral() && width(p) == 128) {
+            number = decode(p).lower >> 32;
+            return true;
+        }
+        return id(p).is_numeral_u64(number);
+    }
+
     template <class F> void each(const z3::expr &p, F f) const {
-        auto obj = id(p);
         uint64_t number;
-        if (obj.is_numeral_u64(number)) {
+        if (numberOf(p, number)) {
             if (number && number <= objects.size())
                 f(number - 1, p.ctx().bool_val(true));
             return;
         }
+        auto obj = id(p);
         for (unsigned i = 0; i < objects.size(); ++i)
             f(i, obj == p.ctx().bv_val(i + 1, 32));
     }
@@ -99,7 +122,10 @@ class Memory {
                                         ctx.array_sort(address, ctx.bv_sort(8)));
         auto end = resize(size, 32);
         auto tags = z3::const_array(address, ctx.bv_val(0, 132));
-        objects.push_back({resize(size, 64), ctx.bool_val(true), data, tags, kind, alignment, false});
+        auto extent = resize(size, 64);
+        if (size.is_numeral() && width(size) != 64)
+            extent = extent.simplify();
+        objects.push_back({extent, ctx.bool_val(true), data, tags, kind, alignment, false});
         return z3::concat(end, ctx.bv_val(uint64_t(objects.size()) << 32, 96)).simplify();
     }
     Object &object(const z3::expr &base) {
@@ -108,6 +134,18 @@ class Memory {
         return objects.at((n >> 32) - 1);
     }
     z3::expr valid(const z3::expr &p, unsigned bytes, unsigned align, bool write) const {
+        if (p.is_numeral() && width(p) == 128) {
+            const auto &addr = decode(p);
+            auto number = addr.lower >> 32;
+            if (!number || number > objects.size())
+                return p.ctx().bool_val(false);
+            const auto &o = objects[number - 1];
+            uint64_t size;
+            if ((o.live.is_true() || o.live.is_false()) && o.size.is_numeral_u64(size))
+                return p.ctx().bool_val(TmcCore_access(
+                    uint32_t(addr.lower), uint32_t(addr.upper), uint32_t(addr.upper >> 32),
+                    bytes, size, align, o.alignment, o.live.is_true(), write, o.readonly));
+        }
         return valid(p, p.ctx().bv_val(bytes, 64), align, write);
     }
     z3::expr valid(const z3::expr &p, const z3::expr &bytes, unsigned align, bool write) const {
@@ -179,7 +217,7 @@ class Memory {
     template <class Limit>
     z3::expr load(const z3::expr &p, unsigned n, bool pointer, Limit limit, unsigned *hits=nullptr) const {
         uint64_t number;
-        if (id(p).is_numeral_u64(number) && number && number<=objects.size()) {
+        if (numberOf(p, number) && number && number<=objects.size()) {
             auto &last=objects[number-1].last;
             if (last && canForward(z3::eq(last->address,p),last->count,n,last->pointer,pointer)) {
                 if (hits)

@@ -48,3 +48,6 @@ with tempfile.TemporaryDirectory() as tmp:
     for limit, result in [(30,0), (29,10)]:
         path.write_text(prefix+f'__CPROVER_assert(sum<={limit},"many");}}')
         compare(f"limit={limit}", [path,"check"], result)
+    path.write_text('void check(unsigned n){unsigned a[256];for(unsigned i=0;i<256;i++){'
+                    'a[i]=n+i;__CPROVER_assert(a[i]==n+i,"same");}}')
+    compare("access", ["--unwind", "257", path, "check"], 0)

@@ -27,7 +27,7 @@ void check_access(void) {
     uint64_t size;
     bool live,write,readonly;
     uint64_t end=(uint64_t)off+width;
-    bool valid=live & !(write & readonly) & (off>=lo) & (end<=hi) & (end<=size)
-        & (align<=available) & ((align<=1) | ((off & (align-1))==0));
+    bool valid=live && !(write && readonly) && (off>=lo) && (end<=hi) && (end<=size)
+        && (align<=available) && ((align<=1) || ((off & (align-1))==0));
     assert(TmcCore_access(off,lo,hi,width,size,align,available,live,write,readonly)==valid);
 }

@@ -40,6 +40,28 @@ static inline uint32_t TmcCore_receipt(bool pass, bool hit, bool known, bool com
   return pass == hit ? 0U : hit ? known ? 1U : 0U : commit ? 2U : 1U;
 }
 
+static inline bool
+TmcCore_access(
+  uint32_t off,
+  uint32_t lo,
+  uint32_t hi,
+  uint32_t width,
+  uint64_t size,
+  uint32_t align,
+  uint32_t available,
+  bool live,
+  bool write,
+  bool readonly
+)
+{
+  uint64_t finish = (uint64_t)off + (uint64_t)width;
+  bool aligned = align <= 1U || (off & align - 1U) == 0U;
+  return
+    live && !(write && readonly) && lo <= off && finish <= (uint64_t)hi && finish <= size &&
+      align <= available
+    && aligned;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

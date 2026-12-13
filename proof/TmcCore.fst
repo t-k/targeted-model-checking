@@ -32,3 +32,19 @@ let receipt (pass hit known commit:bool)
   if pass = hit then 0ul
   else if hit then (if known then 1ul else 0ul)
   else if commit then 2ul else 1ul
+
+// 幅0の位置は領域の末尾を許す。位置と幅の和は64ビットで計算する。
+let access (off lo hi width:W.t) (size:U.t) (align available:W.t)
+           (live write readonly:bool)
+  : Tot (r:bool{r <==>
+      live /\ ~(write /\ readonly) /\ W.v lo <= W.v off /\
+      W.v off + W.v width <= W.v hi /\ W.v off + W.v width <= U.v size /\
+      W.v align <= W.v available /\
+      (if W.v align <= 1 then True else FStar.UInt.logand #32 (W.v off) (W.v align - 1) = 0)}) =
+  let wide = FStar.Int.Cast.uint32_to_uint64 in
+  let finish = U.add (wide off) (wide width) in
+  let aligned = if W.lte align 1ul then true
+                else W.eq (W.logand off (W.sub align 1ul)) 0ul in
+  live && not (write && readonly) && W.lte lo off &&
+  U.lte finish (wide hi) && U.lte finish size &&
+  W.lte align available && aligned
