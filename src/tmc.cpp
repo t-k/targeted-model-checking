@@ -1,18 +1,20 @@
-#include "common.hpp"
+#include "contract.hpp"
 #include <algorithm>
 #include <cctype>
 
 static void usage() {
-    std::cerr << "usage: tmc [--full] [--unwind N] FILE.c [FUNCTION ...]\n";
+    std::cerr << "usage: tmc [--full] [--pal MODULE.c] [--unwind N] FILE.c [FUNCTION ...]\n";
 }
 
 int main(int argc, char **argv) try {
     bool full = false;
+    fs::path module;
     string bound = "8";
     int i = 1;
     while (i < argc && argv[i][0] == '-') {
         string option = argv[i++];
         if (option == "--full") full = true;
+        else if (option == "--pal" && i < argc) module = argv[i++];
         else if (option == "--unwind" && i < argc) bound = argv[i++];
         else { usage(); return option == "--help" ? 0 : 2; }
     }
@@ -38,14 +40,20 @@ int main(int argc, char **argv) try {
     string data = read_file(snapshot.path);
     if (data.empty() || data[0] != '#') throw runtime_error("unexpected preprocessor output");
 
+    auto self = string(argv[0]).find('/') == string::npos ? program(argv[0]) : fs::canonical(argv[0]);
+    Temp linked(".tmc", ".i");
+    string library;
+    if (!module.empty()) {
+        library = contract(module, full, self.parent_path());
+        linked.write(library);
+    }
     string base;
     fs::path sat;
     if (!full) {
-        auto self = string(argv[0]).find('/') == string::npos ? program(argv[0]) : fs::canonical(argv[0]);
         sat = self.parent_path() / "tmc-sat";
         base = "tmc1" + digest(read_file(self)) + digest(read_file(cbmc)) +
                digest(read_file(sat)) + digest(read_file(program("cadical"))) +
-               digest(data) + digest(bound);
+               digest(data) + digest(library) + digest(bound);
     }
 
     int status = 0;
@@ -59,6 +67,7 @@ int main(int argc, char **argv) try {
         }
         std::vector<string> cmd{cbmc, snapshot.path, "--function", entry, "--unwind", bound,
                                 "--unwinding-assertions", "--slice-formula", "--trace"};
+        if (!module.empty()) cmd.push_back(linked.path);
         if (!full) {
             if (setenv("TMC_SLOT", (fs::absolute(src).string() + ":" + entry).c_str(), 1))
                 throw runtime_error("setenv");
