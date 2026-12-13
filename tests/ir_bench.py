@@ -165,4 +165,20 @@ for count in (8, 20):
             times.append(time.perf_counter()-start)
             assert p.returncode == 0 and "PASS check" in p.stdout, p
             assert f"returns={count} " in p.stderr and "ranges=2 " in p.stderr, p
+            if len(times) == 3:
+                reference(f"calls={count}", [source])
     print(f"calls={count} wall={statistics.median(times):.5f}s", p.stderr.splitlines()[-1])
+
+# 全20回が7を返す組み合わせだけが違反する。合流した式からも具体的な反例を取得する。
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work)/"late.c"
+    calls = "".join(f"s+=f((x>>{i})&1u);" for i in range(20))
+    source.write_text("unsigned f(unsigned x){switch(x){case 1:return 7;default:return 4;}}"
+                      "void check(unsigned x){unsigned s=0;" + calls +
+                      '__CPROVER_assert(s<140,"upper");}')
+    for command, trace in (([tmc, "--engine", "llvm", "--stats", source, "check"], "Trace for check"),
+                           (["cbmc", source, "--function", "check", "--unwind", "8",
+                             "--unwinding-assertions", "--slice-formula"], "VERIFICATION FAILED")):
+        p = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=30)
+        assert p.returncode == 10 and trace in p.stdout, p
+    print("Counterexample after 20 calls confirmed")
