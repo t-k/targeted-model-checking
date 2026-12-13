@@ -93,7 +93,7 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_prefix
 	cbmc -Isrc tests/core.c --function check_tail --z3
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
-	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_prefix check_tail
+	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_prefix check_tail
 
 .PHONY: pal-cache
 build/tmc-prepare-pal: tools/prepare_pal.py | build
@@ -112,6 +112,7 @@ proof: all core-check pal-cache | build
 	tla2tools -metadir build/returns-states proof/Returns.tla
 	tla2tools -metadir build/scan-states proof/Scan.tla
 	tla2tools -metadir build/switch-states proof/Switch.tla
+	tla2tools -metadir build/armcall-states proof/ArmCall.tla
 	tla2tools -metadir build/direct-switch-states proof/DirectSwitch.tla
 	tla2tools -metadir build/batch-states proof/Batch.tla
 	tla2tools -metadir build/grid-states proof/Grid.tla
@@ -291,6 +292,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	python3 tests/returns.py
 	python3 tests/scan.py
 	python3 tests/switch.py
+	python3 tests/armcall.py
 	python3 tests/flex.py
 	python3 tests/resize.py
 	python3 tests/ir.py
@@ -332,6 +334,8 @@ sanitize-ir: build/tmc
 	pict-check tests/firstbyte.pict tests/firstbyte.seed.tsv build/firstbyte.tsv
 	pict tests/scan.pict /e:tests/scan.seed.tsv >build/scan.tsv
 	pict-check tests/scan.pict tests/scan.seed.tsv build/scan.tsv
+	pict tests/armcall.pict /e:tests/armcall.seed.tsv >build/armcall.tsv
+	pict-check tests/armcall.pict tests/armcall.seed.tsv build/armcall.tsv
 	pict tests/switch.pict /e:tests/switch.seed.tsv >build/switch.tsv
 	pict-check tests/switch.pict tests/switch.seed.tsv build/switch.tsv
 	pict tests/returns.pict /e:tests/returns.seed.tsv >build/returns.tsv
@@ -369,6 +373,7 @@ sanitize-ir: build/tmc
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/returns.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/scan.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/switch.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/armcall.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

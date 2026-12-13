@@ -1,0 +1,3 @@
+Shape: branch, switch
+Call: assert, assume, both
+Result: valid, inside, after

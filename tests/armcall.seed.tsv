@@ -1,0 +1,7 @@
+Shape	Call	Result
+branch	assert	valid
+branch	assume	after
+switch	both	valid
+switch	assert	inside
+branch	both	inside
+switch	assume	after

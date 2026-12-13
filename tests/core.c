@@ -62,6 +62,15 @@ void check_arm(void) {
     assert(action==((loop && !header && !back) ? (end ? 2 : (straight && !effect)) : 0));
 }
 
+void check_arm_call(void) {
+    uint8_t flags;
+    uint64_t arity;
+    bool declared=(flags&1)!=0,bundles=(flags&2)!=0;
+    bool assertion=(flags&4)!=0,assumption=(flags&8)!=0;
+    bool accepted=TmcCore_armCall(declared,bundles,assertion,assumption,arity);
+    assert(accepted==(declared && !bundles && ((assertion && arity==2) || (assumption && arity==1))));
+}
+
 void check_calls(void) {
     uint64_t a,b,w,p,q;
     uint32_t n,m;
@@ -85,6 +94,7 @@ int main(void) {
     check_stop();
     check_widen();
     check_arm();
+    check_arm_call();
     check_calls();
     check_disjoint();
 }
