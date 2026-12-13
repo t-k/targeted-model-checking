@@ -39,7 +39,8 @@ class Linear {
             throw Skip{};
         auto kind=x.decl().decl_kind();
         auto w=x.is_bv()?x.get_sort().bv_size():0;
-        if (w>128 || x.num_args()>remaining)
+        // LLVMが128ビットの演算を検査する際に付ける1ビットも扱う。
+        if (w>129 || x.num_args()>remaining)
             throw Skip{};
         remaining-=x.num_args();
         auto arg=[&](unsigned i){return translate(x.arg(i),depth+1);};

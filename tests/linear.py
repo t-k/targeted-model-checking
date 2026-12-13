@@ -37,6 +37,6 @@ void check(T x,T y,T z,T limit){{
                 assert 0<=tried-saved<=4,(row,r)
                 if result=="fail":
                     assert "Trace for check" in r.stdout,(row,r)
-                if prop=="offset" and width=="32" and result=="pass":
+                if result=="pass" and (prop,width) in {("offset","32"),("separate","64")}:
                     assert re.search(r"linear=[1-9]",r.stderr),r
 print("Linear checks passed",len(rows))

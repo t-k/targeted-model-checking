@@ -37,7 +37,9 @@ int main(int argc, char **argv) {
     auto two=(a+minus*b)==(a+minus*c);
     assert(ir::linearCandidate(two));
     auto small=a.extract(30,0);
-    assert(!ir::linearCandidate(small+small*2==small+small*3));
+    auto scaled=[](z3::expr v) { return v+2*v==v+3*v; };
+    assert(!ir::linearCandidate(scaled(small)));
+    assert(ir::linearCandidate(scaled(a)));
     z3::expr_vector edge(ctx);
     edge.push_back(two);
     // 根、等号、2個の加算と最初の加算の引数をたどった時点で512要素。
@@ -57,7 +59,11 @@ int main(int argc, char **argv) {
     assert(ir::linearUnsat((a*b)!=(a*b)));
     assert(!ir::linearUnsat(z3::forall(a,a!=a)));
     assert(!ir::linearUnsat(ctx.int_const("i")==0));
-    assert(!ir::linearUnsat(ctx.bv_const("wide",129)==0));
+    auto extended=ctx.bv_const("extended",129);
+    auto beyond=ctx.bv_const("beyond",130);
+    assert(ir::linearUnsat(extended!=extended));
+    assert(!ir::linearUnsat(beyond!=beyond));
+    assert(ir::linearUnsat(extended*ctx.bv_val(-1,129)!=-extended));
     auto wide=z3::zext(x,64);
     assert(ir::linearUnsat(wide*ctx.bv_val(-1,128)!=-wide));
     auto deep=a;
