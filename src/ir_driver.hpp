@@ -1,0 +1,86 @@
+#pragma once
+#include "common.hpp"
+#include <memory>
+#include <z3.h>
+
+namespace ir {
+
+// パスの異なる一時ヘッダがデバッグ情報を変えないよう、宣言の出所を固定する。
+inline int drive(const std::vector<fs::path> &sources, const std::vector<string> &flags,
+                 const std::vector<string> &entries, const string &bound, bool stats, const fs::path &bin) {
+    if (sources.empty() || entries.empty())
+        return 2;
+    fs::create_directories(".tmc");
+    Temp decl(".tmc", ".h"), log(".tmc");
+    decl.write("#line 1 \"<tmc.h>\"\n"
+               "void __CPROVER_assert(_Bool, const char *);\n"
+               "void __CPROVER_assume(_Bool);\n");
+
+    auto clang = fs::path(LLVM_ROOT) / "bin/clang";
+    auto engine = bin / "tmc-ir";
+    // 寿命マーカーを得るためにO1のフロントエンドを使い、LLVMの最適化パスは無効にする。
+    std::vector<string> options{clang, "-emit-llvm", "-c", "-O1", "-Xclang", "-disable-llvm-passes",
+                                "-fno-builtin", "-fno-discard-value-names", "-gline-tables-only",
+                                "-fsanitize=array-bounds,signed-integer-overflow,shift,integer-divide-by-zero",
+                                "-fsanitize-trap=all", "-include", fs::absolute(decl.path)};
+#ifdef __APPLE__
+    if (run({"/usr/bin/xcrun", "--show-sdk-path"}, log.path))
+        throw runtime_error("cannot locate macOS SDK");
+    auto sdk = read_file(log.path);
+    while (!sdk.empty() && (sdk.back() == '\n' || sdk.back() == '\r'))
+        sdk.pop_back();
+    if (sdk.empty())
+        throw runtime_error("missing macOS SDK path");
+    options.insert(options.end(), {"-isysroot", sdk});
+#endif
+    options.insert(options.end(), flags.begin(), flags.end());
+
+    // 各翻訳単位を一度だけコンパイルし、照合したビットコードそのものを全入口で共有する。
+    std::vector<std::unique_ptr<Temp>> bitcode;
+    string identity = "tmc-ir-v1" + digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(bound);
+    for (auto &source : sources) {
+        auto bc = std::make_unique<Temp>(".tmc", ".bc");
+        auto cmd = options;
+        cmd.insert(cmd.end(), {"-o", bc->path, "-x", "c", fs::absolute(source)});
+        if (run(cmd, log.path)) {
+            std::cerr << "tmc: clang failed for " << source << '\n';
+            return 2;
+        }
+        auto data = read_file(bc->path);
+        // Darwinではビットコードの先頭にLLVMのラッパーヘッダが付く。
+        if (data.compare(0, 4, "BC\xc0\xde") != 0 && data.compare(0, 4, "\xde\xc0\x17\x0b") != 0)
+            throw runtime_error("missing LLVM bitcode");
+        identity += digest(data);
+        bitcode.push_back(std::move(bc));
+    }
+
+    int status = 0;
+    for (auto &entry : entries) {
+        auto key = digest(identity + digest(entry));
+        auto file = fs::path(".tmc") / (key + ".ir");
+        auto marker = digest("pass:" + key);
+        if (fs::exists(file) && read_file(file) == marker) {
+            std::cout << "HIT " << entry << '\n';
+            continue;
+        }
+        std::vector<string> cmd{engine, bound, stats ? "1" : "0", entry};
+        for (auto &bc : bitcode)
+            cmd.push_back(bc->path);
+        int rc = run(cmd, log.path);
+        string report = read_file(log.path);
+        if (rc == 0 && report == "PASS " + entry + "\n") {
+            publish(file, marker);
+        } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
+            if (!status)
+                status = 10;
+        } else if (rc == 124) {
+            status = 124;
+        } else {
+            std::cerr << "tmc-ir: error checking " << entry << " (exit " << rc << ")\n" << report;
+            return 2;
+        }
+        std::cout << report;
+    }
+    return status;
+}
+} // namespace ir

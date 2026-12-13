@@ -28,7 +28,7 @@ import sys
 _, bound, stats, entry, *files = sys.argv
 assert len(files)==2 and bound in ("8","9") and stats=="1"
 for path in files:
-    assert Path(path).read_bytes()[:4] == b"BC\\xc0\\xde"
+    assert Path(path).read_bytes()[:4] in (b"BC\\xc0\\xde", bytes.fromhex("dec0170b"))
 with open("runs","a") as log:
     print(entry, file=log)
 if entry=="fail":
@@ -74,7 +74,7 @@ void pass(int x) {
         drive(outcome, code=rc)
         before = (work/"runs").read_text().count("\n")
         if edit=="header":
-            header.write_text("#define VALUE 321\n")
+            header.write_text(f"#define VALUE {321+i}\n")
         if edit=="unit":
             unit.write_text("int helper(void){return 1;}\n")
         output = drive(outcome, code=rc, bound="9" if limit=="changed" else "8")
