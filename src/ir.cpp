@@ -134,7 +134,7 @@ class Machine {
             return;
         auto goal = s.guard && !condition;
         std::optional<z3::model> candidate;
-        if (exits + returns >= 8 && why == "assertion")
+        if (exits + returns + joins >= 8 && why == "assertion")
             candidate = endpointModel(goal,inputs);
         if (!candidate && !possible(goal, true))
             return;
@@ -527,6 +527,103 @@ class Machine {
         ++joins;
         return true;
     }
+    using Edges = std::vector<std::pair<expr, const BasicBlock *>>;
+
+    // UBSanの異常終了だけが別の出口の場合、継続条件を検査してから通常の辺に進む。
+    static const CallInst *trap(const BasicBlock *block) {
+        if (block->size()!=2 || !isa<UnreachableInst>(block->getTerminator()))
+            return nullptr;
+        auto *call = dyn_cast<CallInst>(&block->front());
+        return call && call->getIntrinsicID()==Intrinsic::ubsantrap &&
+               isa<ConstantInt>(call->getArgOperand(0)) ? call : nullptr;
+    }
+    static const BasicBlock *continuation(const BasicBlock *block) {
+        auto *br = dyn_cast<BranchInst>(block->getTerminator());
+        if (!br)
+            return nullptr;
+        if (br->isUnconditional() || trap(br->getSuccessor(1)))
+            return br->getSuccessor(0);
+        return trap(br->getSuccessor(0)) ? br->getSuccessor(1) : nullptr;
+    }
+    static bool guarded(const BasicBlock *block) {
+        auto *br = dyn_cast<BranchInst>(block->getTerminator());
+        return br && br->isConditional() && continuation(block);
+    }
+    // 最初の腕に沿って合流候補を並べ、他の腕が最初に交わる位置の最大値を取る。
+    const BasicBlock *commonEnd(const BasicBlock *from,const Edges &edges) {
+        auto &info = *loops.at(frame().function);
+        auto *loop = info.getLoopFor(from);
+        auto action = [&](const BasicBlock *block,bool end,const BasicBlock *next) {
+            bool hazard = !end && llvm::any_of(*block, [](const Instruction &i) {
+                return isa<CallBase,AllocaInst,FenceInst>(i) || i.isAtomic() || i.isVolatile();
+            });
+            return TmcCore_arm(info.getLoopFor(block)==loop,info.isLoopHeader(block),
+                               block==from,end,next!=nullptr,hazard);
+        };
+        std::unordered_map<const BasicBlock *,size_t> chain;
+        auto *end = edges.front().second;
+        for (auto *block = end; block && action(block,true,nullptr)==2;) {
+            if (!chain.emplace(block,chain.size()).second)
+                return nullptr;
+            auto *next = continuation(block);
+            if (action(block,false,next)!=1)
+                break;
+            block = next;
+        }
+        if (chain.empty())
+            return nullptr;
+        for (size_t i=1; i<edges.size(); ++i) {
+            auto *block = edges[i].second;
+            for (size_t n=0; ; ++n) {
+                auto found = chain.find(block);
+                if (found!=chain.end()) {
+                    if (found->second>chain.at(end))
+                        end = block;
+                    break;
+                }
+                auto *next = continuation(block);
+                if (n>=frame().function->size() || action(block,false,next)!=1)
+                    return nullptr;
+                block = next;
+            }
+        }
+        return end;
+    }
+    bool joinArms(const BasicBlock *from, const Edges &edges) {
+        if (!combineReturns || s.threads.workers.size()!=1 || sampling || writes)
+            return false;
+        auto *end = commonEnd(from,edges);
+        if (!end)
+            return false;
+        // 復帰値を読むだけの出口は呼出し側の合流に任せる。
+        if (frame().caller && isa<ReturnInst>(end->getTerminator()) &&
+            llvm::all_of(*end, [](const Instruction &i) { return isa<PHINode,LoadInst,ReturnInst>(i); }))
+            return false;
+        // 値が一致する腕は一つ。検査時には元の経路条件を加え、合流後にだけ外す。
+        auto before = s;
+        std::optional<State> merged;
+        for (auto &[when,start] : edges) {
+            if (merged)
+                s = before;
+            s.guard = (before.guard && when).simplify();
+            enter(start,from);
+            while (frame().pc->getParent()!=end)
+                need(execute(true),"unexpected return during arm");
+            if (!merged) {
+                merged.emplace(std::move(s));
+                continue;
+            }
+            merged->mem.merge(when,s.mem);
+            for (auto &phi : end->phis()) {
+                auto &prior = merged->frames.back().values.at(&phi);
+                prior = z3::ite(when,frame().values.at(&phi),prior).simplify();
+            }
+            ++joins;
+        }
+        s = std::move(*merged);
+        s.guard = before.guard;
+        return true;
+    }
     // 分岐と間接呼び出しで共通の探索順・経路上限を使う。
     template<class Transition>
     void forkPath(std::optional<State> &first, const expr &condition, Transition transition) {
@@ -684,7 +781,7 @@ class Machine {
     }
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
-    bool execute();
+    bool execute(bool inArm = false);
 
   public:
     Machine(const DataLayout &dl, unsigned b, bool verbose, bool induction)
@@ -909,7 +1006,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         throw std::domain_error("external: " + name.str());
 }
 
-bool Machine::execute() {
+bool Machine::execute(bool inArm) {
     need(++steps <= 250000, "instruction budget");
     current = frame().pc;
     need(current, "missing terminator");
@@ -1144,25 +1241,58 @@ bool Machine::execute() {
             enter(inst->getSuccessor(0), inst->getParent());
         else {
             auto cond = (eval(inst->getCondition()) != 0).simplify();
+            if (inArm) {
+                auto *next = continuation(inst->getParent());
+                bool positive = next==inst->getSuccessor(0);
+                auto *failure = trap(inst->getSuccessor(positive ? 1 : 0));
+                need(next && failure,"invalid arm guard");
+                auto code = cast<ConstantInt>(failure->getArgOperand(0))->getZExtValue();
+                check(positive ? cond : !cond,"undefined behavior (UBSan " + std::to_string(code) + ")");
+                enter(next,inst->getParent());
+                return true;
+            }
             if (induct && s.threads.workers.size()==1 && summarize(*inst))
                 return true;
             // 現在の経路をそのまま進める場合は再照会も状態のコピーも不要。
             if (cond.is_true() || cond.is_false())
                 takeEdge(inst->getSuccessor(cond.is_true() ? 0 : 1), inst->getParent());
-            else if (s.threads.workers.size()>1 || !join(*inst, cond))
-                choose({{cond, inst->getSuccessor(0)}, {!cond, inst->getSuccessor(1)}});
+            else if (s.threads.workers.size()>1 || !join(*inst, cond)) {
+                auto *yes = inst->getSuccessor(0), *no = inst->getSuccessor(1);
+                Edges edges{{cond,yes},{!cond,no}};
+                if ((!guarded(yes) && !guarded(no)) || !joinArms(inst->getParent(),edges))
+                    choose(edges);
+            }
         }
     } else if (auto *inst = dyn_cast<SwitchInst>(current)) {
         auto value = eval(inst->getCondition());
-        std::vector<std::pair<expr, const BasicBlock *>> edges;
+        Edges edges;
+        std::unordered_map<const BasicBlock *,size_t> index;
+        auto add = [&](const expr &when,const BasicBlock *dest) {
+            if (when.is_false())
+                return;
+            auto [it,fresh] = index.emplace(dest,edges.size());
+            if (fresh)
+                edges.emplace_back(when,dest);
+            else
+                edges[it->second].first = edges[it->second].first || when;
+        };
         auto rest = ctx.bool_val(true);
         for (auto &c : inst->cases()) {
-            auto match = value == eval(c.getCaseValue());
-            edges.emplace_back(match, c.getCaseSuccessor());
-            rest = rest && !match;
+            auto match = (value == eval(c.getCaseValue())).simplify();
+            if (match.is_true()) {
+                takeEdge(c.getCaseSuccessor(),inst->getParent());
+                return true;
+            }
+            if (!match.is_false()) {
+                add(match,c.getCaseSuccessor());
+                rest = rest && !match;
+            }
         }
-        edges.emplace_back(rest, inst->getDefaultDest());
-        choose(edges);
+        add(rest.simplify(),inst->getDefaultDest());
+        if (edges.size()==1)
+            takeEdge(edges.front().second,inst->getParent());
+        else if (!joinArms(inst->getParent(),edges))
+            choose(edges);
     } else
         throw std::domain_error("instruction: " + string(current->getOpcodeName()));
     return true;

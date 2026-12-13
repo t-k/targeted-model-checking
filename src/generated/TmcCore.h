@@ -78,6 +78,12 @@ static inline uint32_t TmcCore_tail(uint32_t available, uint32_t stride)
   return stride == 0U ? 0U : available - available % stride;
 }
 
+static inline uint32_t
+TmcCore_arm(bool same_loop, bool header, bool back, bool at_end, bool straight, bool hazard)
+{
+  return !same_loop || header || back ? 0U : at_end ? 2U : straight && !hazard ? 1U : 0U;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

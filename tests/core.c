@@ -8,6 +8,9 @@ int main(void) {
     uint64_t a,b,w,p,q;
     uint32_t n,m;
     bool same,store,load;
+    bool loop,header,back,end,straight,effect;
+    uint32_t action=TmcCore_arm(loop,header,back,end,straight,effect);
+    assert(action==((loop && !header && !back) ? (end ? 2 : (straight && !effect)) : 0));
     assert(TmcCore_combine(a,b,w,p,q)==(a!=0 && a==b && w==1 && p==q));
     assert(TmcCore_later(n,m,p)==(!p && n<m));
     assert(TmcCore_forward(same,n,m,store,load)==(same && n==m && store==load));

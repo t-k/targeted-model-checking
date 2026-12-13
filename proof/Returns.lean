@@ -54,3 +54,23 @@ theorem forward {S V : Type} (read : S → V) (a b : S) (p : Prop) [Decidable p]
   split <;> rfl
 
 end Tmc.Returns
+
+namespace Tmc.Switch
+
+-- 宛先を共有するラベルをまとめた後、任意の順で各腕の結果を選んでも同じ状態を得る。
+def merge {S : Type} (run : Nat → S) (actual : Nat) (initial : S) : List Nat → S
+  | [] => initial
+  | a :: rest => if actual = a then run a else merge run actual initial rest
+
+theorem selected {S : Type} (run : Nat → S) (actual : Nat) (initial : S)
+    (arms : List Nat) (covered : actual ∈ arms) :
+    merge run actual initial arms = run actual := by
+  induction arms with
+  | nil => simp at covered
+  | cons a rest ih =>
+    by_cases h : actual = a
+    · simp [merge, h]
+    · simp only [List.mem_cons, h, false_or] at covered
+      simp [merge, h, ih covered]
+
+end Tmc.Switch

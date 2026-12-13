@@ -90,3 +90,22 @@ for limit in (48,47):
     if limit==47:
         assert "#xffffffff" in out,out
     print("16 switches",limit,stats,flush=True)
+
+for index,result in (("x",10),("x-2",0)):
+    stats,out,_ = check('void check(unsigned x){unsigned a[2]={0};switch(x){case 2:a['+index+']=1;break;'
+                      'case 3:a[0]=1;break;}__CPROVER_assert(x!=2||a[0]==1,"bounds");}',result)
+    if result==0:
+        assert stats["paths"]==1 and stats["joins"]==3,stats
+    else:
+        assert "UBSan 18" in out and "#x00000002" in out,out
+print("Guarded switch bounds passed")
+
+stats,_,_ = check('void check(unsigned x){unsigned a[2]={0};switch(x){case 2:a[x-2]=1;break;'
+                  'case 3:a[0]=1;break;}__CPROVER_assert(a[0]==(unsigned)(x-2u<=1u),"all");}')
+assert stats["paths"]==1 and stats["joins"]==2,stats
+for bound,result in ((2,0),(3,10)):
+    stats,_,_ = check('void check(unsigned x){unsigned a[2]={1,1};'
+                      f'__CPROVER_assert(x>={bound}||a[x],"short");}}',result)
+    if result==0:
+        assert stats["paths"]==1 and stats["joins"]>=1,stats
+print("Short circuit and guarded array reads passed")

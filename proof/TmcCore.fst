@@ -74,3 +74,13 @@ let tail (available stride:W.t)
        else W.v r = W.v available - W.v available % W.v stride)}) =
   if W.eq stride 0ul then 0ul
   else W.sub available (W.rem available stride)
+
+// 分岐から合流点までの各ブロックを検査する。合流点自身は合流後に一度だけ実行する。
+let arm (same_loop header back at_end straight hazard:bool)
+  : Tot (r:W.t{W.v r <= 2 /\
+    (W.v r = 1 <==> same_loop /\ ~header /\ ~back /\ ~at_end /\ straight /\ ~hazard) /\
+    (W.v r = 2 <==> same_loop /\ ~header /\ ~back /\ at_end)}) =
+  if not same_loop || header || back then 0ul
+  else if at_end then 2ul
+  else if straight && not hazard then 1ul
+  else 0ul

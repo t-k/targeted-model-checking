@@ -96,6 +96,7 @@ proof: all core-check | build
 	$(LEAN) proof/Grid.lean
 	$(LEAN) proof/Returns.lean
 	tla2tools -metadir build/returns-states proof/Returns.tla
+	tla2tools -metadir build/switch-states proof/Switch.tla
 	tla2tools -metadir build/batch-states proof/Batch.tla
 	tla2tools -metadir build/grid-states proof/Grid.tla
 	$(LEAN) proof/Array.lean
@@ -211,7 +212,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -222,6 +223,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/clang.py
 	python3 tests/ir_loop.py
 	python3 tests/returns.py
+	python3 tests/switch.py
 	python3 tests/flex.py
 	python3 tests/resize.py
 	python3 tests/ir.py
@@ -247,6 +249,8 @@ sanitize-ir: build/tmc
 	pict-check tests/cond.pict tests/cond.seed.tsv build/cond.tsv
 	pict tests/forward.pict /e:tests/forward.seed.tsv >build/forward.tsv
 	pict-check tests/forward.pict tests/forward.seed.tsv build/forward.tsv
+	pict tests/switch.pict /e:tests/switch.seed.tsv >build/switch.tsv
+	pict-check tests/switch.pict tests/switch.seed.tsv build/switch.tsv
 	pict tests/returns.pict /e:tests/returns.seed.tsv >build/returns.tsv
 	pict-check tests/returns.pict tests/returns.seed.tsv build/returns.tsv
 	pict tests/exits.pict /e:tests/exits.seed.tsv >build/exits.tsv
@@ -280,6 +284,7 @@ sanitize-ir: build/tmc
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/clang.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir_loop.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/returns.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/switch.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py
