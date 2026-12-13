@@ -49,3 +49,14 @@ for kind in ("symbolic","million"):
         assert result.returncode==0 and "PASS series" in result.stdout, result
         assert "induction=2" in result.stderr and "quadratic=1" in result.stderr,result
         print(kind,"PASS",f"{elapsed:.4f}s",result.stderr.strip())
+
+# 書込み先の逆算、未更新の領域、前の要素への依存を空の作業ディレクトリで検査する。
+with tempfile.TemporaryDirectory() as work:
+    start=time.perf_counter()
+    result=subprocess.run([tmc,"--timeout-ms","30000","--engine","independent","--induct",
+                           "--stats",root/"examples/arrays.c","copy","series"],
+                          cwd=work,capture_output=True,text=True)
+    elapsed=time.perf_counter()-start
+    assert result.returncode==0 and "PASS copy" in result.stdout and "PASS series" in result.stdout,result
+    assert "arrays=2" in result.stderr and "prefixes=1" in result.stderr,result
+    print("arrays PASS",f"{elapsed:.4f}s",result.stderr.strip())
