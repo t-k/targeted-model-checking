@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/native_array.inc src/array.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -31,14 +31,21 @@ build/simd: tests/simd.cpp src/simd.hpp build/reuse.o
 build/group: tests/group.cpp src/budget.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
+build/array: tests/array.cpp src/array.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
 build/trip: tests/trip.cpp src/trip.hpp | build
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Isrc $< -L$(PREFIX)/lib -lz3 -o $@
 
-test: all kernel build/simd test-ir build/group build/trip
+test: all kernel build/simd test-ir build/group build/trip build/array
 	build/trip
+	build/array
+	pict tests/arrays.pict /e:tests/arrays.seed.tsv >build/arrays.tsv
+	pict-check tests/arrays.pict tests/arrays.seed.tsv build/arrays.tsv
 	pict tests/loops.pict /e:tests/loops.seed.tsv >build/loops.tsv
 	pict-check tests/loops.pict tests/loops.seed.tsv build/loops.tsv
 	python3 tests/loops.py
+	python3 tests/arrays.py
 	build/group
 	pict tests/simd.pict /e:tests/simd.seed.tsv > build/simd.tsv
 	pict-check tests/simd.pict tests/simd.seed.tsv build/simd.tsv
@@ -59,6 +66,8 @@ LEAN ?= $(HOME)/.elan/bin/lean +leanprover/lean4:v4.36.0
 proof: all | build
 	$(LEAN) proof/Simd.lean
 	$(LEAN) proof/Induction.lean
+	$(LEAN) proof/Array.lean
+	tla2tools -metadir build/array-states proof/Array.tla
 	$(LEAN) proof/Memory.lean
 	$(LEAN) proof/Floating.lean
 	$(LEAN) proof/Threads.lean
@@ -180,7 +189,10 @@ mutation-ir: | build
 .PHONY: sanitize-loops
 sanitize: sanitize-loops
 sanitize-loops: | build
+	pict tests/arrays.pict /e:tests/arrays.seed.tsv >build/arrays.tsv
+	pict-check tests/arrays.pict tests/arrays.seed.tsv build/arrays.tsv
 	pict tests/loops.pict /e:tests/loops.seed.tsv >build/loops.tsv
 	pict-check tests/loops.pict tests/loops.seed.tsv build/loops.tsv
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DLLVM_ROOT='"$(LLVM_ROOT)"' src/tmc.cpp $(LDLIBS) -lz3 -o build/tmc-san
 	TMC_NATIVE_TEST=build/tmc-san python3 tests/loops.py
+	TMC_NATIVE_TEST=build/tmc-san python3 tests/arrays.py

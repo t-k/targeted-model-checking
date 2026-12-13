@@ -1,6 +1,7 @@
 #pragma once
 #include "common.hpp"
 #include "trip.hpp"
+#include "array.hpp"
 #include <z3++.h>
 #include <algorithm>
 #include <map>
@@ -128,13 +129,45 @@ inline Range arithmetic(const string &op, Range a, Range b) {
 struct Report {
     string name, key, trace;
     bool hit = false;
-    unsigned queries = 0, intervals = 0, joins = 0, loops = 0, quadratic = 0, simplified = 0;
+    unsigned queries = 0, intervals = 0, joins = 0, loops = 0, quadratic = 0, arrays = 0, simplified = 0;
 };
 
 class Executor : public Cursor {
     z3::context &ctx;
     std::optional<z3::solver> solver;
     State vars;
+    // 各配列を、任意の位置@slotにある値を返す式で保持する。
+    struct Array {
+        uint32_t length;
+        z3::expr element;
+    };
+    using Arrays=std::map<string,Array>;
+    Arrays arrays;
+    struct Access {
+        string name;
+        z3::expr index, guard;
+        std::optional<z3::expr> value;
+    };
+    struct Events {
+        std::vector<Access> accesses;
+        bool nested=false;
+    };
+    Events *recording=nullptr;
+    unsigned loopLevel=0;
+    z3::expr slot() { return ctx.bv_const("@slot",32); }
+    z3::expr replace(z3::expr e,const z3::expr &from,const z3::expr &to) {
+        z3::expr_vector src(ctx),dest(ctx);
+        src.push_back(from);
+        dest.push_back(to);
+        return e.substitute(src,dest).simplify();
+    }
+    void declareArray(const string &name);
+    Value subscript(const string &name,unsigned depth);
+    Value load(const string &name,const z3::expr &at);
+    void store(const string &name,const z3::expr &at,const z3::expr &value);
+    template<class Prove>
+    Arrays summarize(Arrays initial,const Events &,const z3::expr &k,Prove prove);
+
     std::vector<string> parameters;
     z3::expr path;
     Report &report;
@@ -284,6 +317,8 @@ class Executor : public Cursor {
             require(n <= (u ? UINT32_MAX : static_cast<unsigned>(INT32_MAX)));
             return {bv(n), {n, n}, u};
         }
+        if (arrays.count(t))
+            return load(t,subscript(t,depth).bits);
         require(vars.count(t));
         return vars.at(t);
     }
@@ -322,15 +357,20 @@ class Executor : public Cursor {
         auto test = expression().bits != bv(0);
         expect(")");
         auto before = vars;
+        auto saved = arrays;
         auto outer = path;
         path = outer && test;
         block(depth + 1);
+        auto taken = arrays;
+        arrays = saved;
         auto yes = vars;
         vars = before;
         path = outer && !test;
         if (take("else"))
             block(depth + 1);
         path = outer;
+        for (auto &[name,a]:arrays)
+            a.element=z3::ite(test,taken.at(name).element,a.element).simplify();
         for (auto &[name, v] : vars) {
             auto &a = yes.at(name);
             if (!z3::eq(a.bits, v.bits))
@@ -382,7 +422,12 @@ class Executor : public Cursor {
                 require(depth == 0);
                 take("int");
                 auto name = id();
-                require(!vars.count(name));
+                require(!vars.count(name) && !arrays.count(name));
+                if (take("[")) {
+                    declareArray(name);
+                    expect(";");
+                    continue;
+                }
                 expect("=");
                 auto value = expression();
                 value.uns = true;
@@ -391,19 +436,25 @@ class Executor : public Cursor {
                 bool prefix = peek() == "++" || peek() == "--";
                 auto inc = prefix ? next() : string();
                 auto name = id();
-                require(vars.count(name));
+                std::optional<z3::expr> at;
+                if (arrays.count(name))
+                    at=subscript(name,0).bits;
+                else
+                    require(vars.count(name));
+                auto read=[&]{return at ? load(name,*at) : vars.at(name);};
                 auto op = prefix ? inc : next();
-                if (op == "++" || op == "--") {
-                    vars.at(name) = binary(op == "++" ? "+" : "-", vars.at(name), Value{bv(1), {1, 1}});
-                    expect(";");
-                    continue;
-                }
-                require(op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=");
-                auto value = expression();
-                if (op != "=")
-                    value = binary(op.substr(0, 1), vars.at(name), value);
-                value.uns = true;
-                vars.at(name) = value;
+                auto value = [&]() -> Value {
+                    if (op=="++" || op=="--")
+                        return binary(op=="++" ? "+" : "-",read(),Value{bv(1),{1,1}});
+                    require(op=="=" || op=="+=" || op=="-=" || op=="*=" || op=="/=");
+                    auto rhs=expression();
+                    return op=="=" ? rhs : binary(op.substr(0,1),read(),rhs);
+                }();
+                value.uns=true;
+                if (at)
+                    store(name,*at,value.bits);
+                else
+                    vars.at(name)=value;
             }
             expect(";");
         }
@@ -439,16 +490,22 @@ class Executor : public Cursor {
     }
 };
 
+#include "native_array.inc"
+
 // 最初の2回は候補の生成にだけ使う。任意のkで本文を再実行して保存性を確認する。
 inline void Executor::loop(bool counted, unsigned depth) {
     require(++loopWork <= 4096);
+    if (recording)
+        recording->nested=true;
+    ++loopLevel;
+    auto saved=arrays;
     expect("(");
     string index;
     if (counted) {
         expect("unsigned");
         take("int");
         index = id();
-        require(!vars.count(index));
+        require(!vars.count(index) && !arrays.count(index));
         expect("=");
         auto start = expression();
         start.uns = true;
@@ -463,6 +520,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
     require(cmp == "<" || cmp == "<=" || cmp == ">" || cmp == ">=" || cmp == "!=");
     auto limitName = peek();
     require(limitName != index && limitName != "(" && limitName != "~");
+    require(!arrays.count(limitName));
     auto limit = atom(0).bits;
     auto start = vars.at(index).bits;
     bool up = cmp == "<" || cmp == "<=";
@@ -493,7 +551,9 @@ inline void Executor::loop(bool counted, unsigned depth) {
     auto outer = path;
     auto run = [&] {
         pos = body;
+        arrays=saved;
         block(depth + 1);
+        arrays=saved;
     };
     auto normal = [&](const z3::expr &e) {
         z3::params p(ctx);
@@ -522,6 +582,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
     run();
     path = outer;
     if (entered.is_false() || !report.trace.empty()) {
+        --loopLevel;
         vars = initial;
         if (counted)
             vars.erase(index);
@@ -597,16 +658,31 @@ inline void Executor::loop(bool counted, unsigned depth) {
             prove(normal(v.bits - nextState.at(name).bits) == bv(0));
     probe = wasProbe;
 
+    auto finalArrays=saved;
     if (!probe) {
         if (!induct)
             verify(z3::ult(n, bv(unwind)), "unwinding assertion");
         path = outer && z3::ult(k, n);
-        vars = stateAt(k, quadratic ? triangle(k) : bv(0));
+        auto current=stateAt(k,quadratic ? triangle(k) : bv(0));
+        if (!saved.empty() && loopLevel==1) {
+            // 実際の反復範囲で依存関係を先に確認し、成立した場合だけ反例を報告する。
+            Events events;
+            recording=&events;
+            probe=true;
+            vars=current;
+            run();
+            probe=false;
+            recording=nullptr;
+            finalArrays=summarize(saved,events,k,prove);
+        }
+        vars=std::move(current);
         run();
         path = outer;
         ++report.loops;
         report.quadratic += quadratic;
     }
+    arrays=std::move(finalArrays);
+    --loopLevel;
     vars = stateAt(n, quadratic ? triangle(n) : bv(0));
     if (counted)
         vars.erase(index);
@@ -673,7 +749,7 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
         if (stats)
             std::cerr << "native " << name << " queries=" << r.queries << " interval=" << r.intervals
                       << " simplified=" << r.simplified << " joins=" << r.joins
-                      << " induction=" << r.loops << " quadratic=" << r.quadratic << '\n';
+                      << " induction=" << r.loops << " quadratic=" << r.quadratic << " arrays=" << r.arrays << '\n';
     }
     return status;
 }
