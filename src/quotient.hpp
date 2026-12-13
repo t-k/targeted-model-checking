@@ -39,9 +39,8 @@ inline z3::expr reduceQuotient(z3::expr goal, unsigned budget=512) {
     std::unordered_set<unsigned> seen;
     std::optional<z3::expr> comparison;
     bool product=false;
-    while (!pending.empty()) {
-        auto node=pending.back();
-        pending.pop_back();
+    for (size_t cursor=0; cursor<pending.size(); ++cursor) {
+        auto node=pending.at(cursor);
         if (!seen.insert(node.id()).second || !node.is_app())
             continue;
         auto kind=node.decl().decl_kind();
