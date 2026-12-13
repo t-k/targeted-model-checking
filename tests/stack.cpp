@@ -11,6 +11,8 @@ static void inspect(const std::string &body,bool saveOK,bool slotOK,bool loadOK)
         "declare ptr @llvm.stacksave.p0()\n"
         "declare void @llvm.stackrestore.p0(ptr)\n"
         "declare void @sink(ptr)\n"
+        "declare ptr @llvm.threadlocal.address.p0(ptr)\n"
+        "declare i64 @llvm.objectsize.i64.p0(ptr,i1,i1,i1)\n"
         "define void @f(ptr %other) {\n"
         "%slot = alloca ptr\n"
         "%mark = call ptr @llvm.stacksave.p0()\n"+body+"\nret void\n}",diagnostic,context);
@@ -25,6 +27,7 @@ static void inspect(const std::string &body,bool saveOK,bool slotOK,bool loadOK)
         }
         if (i.getName()=="slot") assert(ir::privateStackSlot(&i)==slotOK);
         if (i.getName()=="v") assert(ir::savedStackValue(&i)==loadOK);
+        if (i.getName()=="othercall") assert(!ir::savedStackValue(&i));
         if (i.getName()=="bad") assert(!ir::privateStackSlot(&i));
     }
 }
@@ -45,12 +48,21 @@ int main() {
     inspect("%bad = alloca i64\nstore ptr %mark, ptr %bad",false,false,false);
     inspect("%bad = alloca ptr, i64 undef\nstore ptr %mark, ptr %bad",false,false,false);
     inspect(load+"call void @llvm.stackrestore.p0(ptr %v)",true,false,false);
+    inspect("%othercall = call i64 @llvm.objectsize.i64.p0(ptr %mark,i1 false,i1 false,i1 false)",false,false,false);
+    inspect("%othercall = call ptr @llvm.threadlocal.address.p0(ptr %other)\nstore ptr %othercall, ptr %slot",true,false,false);
+    inspect("store ptr %mark, ptr %mark",false,false,false);
     for (uint64_t count=0;count<8;++count) {
         for (uint64_t mark=0;mark<=10;++mark) {
             std::vector<unsigned> local,released;
             for (unsigned i=0;i<count;++i) local.push_back(i*2+1);
             auto saved=local;
-            auto ok=ir::restoreStack(local,mark,[&](unsigned i){released.push_back(i);});
+            auto token=mark;
+            if (mark>1 && mark<=count+1) token|=uint64_t(saved.at(mark-2)+1)<<32;
+            if (mark==count+1) assert(ir::stackToken(local)==token);
+            auto ok=ir::restoreStack(local,token,[&](unsigned i){
+                assert(released.size()<count);
+                released.push_back(i);
+            });
             assert(ok==(mark>0 && mark<=count+1));
             auto keep=ok?mark-1:count;
             assert(local.size()==keep && released.size()==count-keep);
@@ -59,6 +71,14 @@ int main() {
         }
     }
     std::vector<unsigned> outer{1,3}, child{1};
+    auto stale=ir::stackToken(outer);
+    outer.back()=4;
+    outer.push_back(5);
+    for (uint64_t token: {stale,uint64_t(0x100000001),uint64_t(2)}) {
+        assert(!ir::restoreStack(outer,token,[](unsigned){assert(false);}));
+        assert((outer==std::vector<unsigned>{1,4,5}));
+    }
+    outer.pop_back();
     auto copied=outer;
     assert(ir::restoreStack(copied,1,[](unsigned){}));
     assert(copied.empty() && outer.size()==2 && child.size()==1);

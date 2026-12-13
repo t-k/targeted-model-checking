@@ -46,7 +46,7 @@ for row in rows:
         body="{"+work+"p=a;}"
     tail="A(outer[n-1]==42);"+("A(*p==7);" if outcome=="expired" else "")+"}"
     check(head+init+body+tail,0 if outcome=="valid" else 10,
-          "invalid read" if outcome=="expired" else "",outcome!="expired")
+          "invalid read" if outcome=="expired" else "")
 print("Stack scopes passed",len(rows))
 
 check("void check(int n){__CPROVER_assume(n<=0); int a[n];}",10,"UBSan",False)
@@ -74,3 +74,33 @@ check("""void check(unsigned n){__CPROVER_assume(n>0&&n<4);unsigned a[n];a[0]=n;
 for(unsigned i=0;i<3;i++){unsigned b[n];b[0]=i;if(i==0)continue;if(i==2)break;A(b[0]==i);}
 A(a[0]==n);}""")
 print("Multidimensional arrays, recursion and loop exits passed")
+
+def raw(body,code,reason):
+    llvm=Path(os.environ.get("LLVM_ROOT","/opt/homebrew/opt/llvm@22"))
+    with tempfile.TemporaryDirectory() as tmp:
+        bc=Path(tmp)/"test.bc"
+        source="""declare ptr @llvm.stacksave.p0()
+declare void @llvm.stackrestore.p0(ptr)
+declare void @llvm.lifetime.start.p0(ptr)
+declare void @llvm.lifetime.end.p0(ptr)
+define void @check() {
+entry: br label %body
+body:
+%empty = call ptr @llvm.stacksave.p0()
+%x = alloca i32
+"""+body+"\nret void\n}"
+        subprocess.run([llvm/"bin/llvm-as","-o",bc],input=source,text=True,check=True)
+        p=subprocess.run([tmc.with_name("tmc-ir"),"8","0","check",bc],cwd=tmp,
+                         text=True,capture_output=True,timeout=15)
+        assert p.returncode==code and reason in p.stdout,(body,p.stdout,p.stderr)
+
+raw("""call void @llvm.lifetime.end.p0(ptr %x)
+call void @llvm.lifetime.start.p0(ptr %x)
+call void @llvm.stackrestore.p0(ptr %empty)
+%v = load i32, ptr %x""",10,"invalid read")
+raw("""%inner = call ptr @llvm.stacksave.p0()
+call void @llvm.stackrestore.p0(ptr %empty)
+%y = alloca i64
+call void @llvm.stackrestore.p0(ptr %inner)""",124,"invalid stack depth")
+raw("%v = ptrtoint ptr %empty to i64",124,"observable stack save")
+print("Stack token identity and lifetime restart passed")

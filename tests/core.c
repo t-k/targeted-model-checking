@@ -73,7 +73,9 @@ void check_arm_call(void) {
 }
 
 void check_stack(void) {
-    uint64_t mark,current;
+    uint64_t mark,current,stamp,top;
+    assert(TmcCore_stackMatches(mark,stamp,top)==
+           (mark==0 ? stamp==0 : top!=UINT64_MAX && stamp==top+1));
     uint64_t depth=TmcCore_stackDepth(mark,current);
     assert((depth!=UINT64_MAX)==(mark!=0 && mark-1<=current));
     if (depth!=UINT64_MAX) {
