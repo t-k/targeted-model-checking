@@ -72,6 +72,17 @@ void check_arm_call(void) {
     assert(accepted==(declared && !bundles && (((assertion || overflow) && arity==2) || (assumption && arity==1))));
 }
 
+void check_quotient(void) {
+    uint8_t flags;
+    uint32_t threshold,q;
+    bool left=(flags&1)!=0, strict=(flags&2)!=0;
+    bool step=TmcCore_quotientStep(left,strict);
+    uint64_t lower=(uint64_t)threshold+step;
+    bool expected=left ? (strict ? q<threshold : q<=threshold)
+                       : (strict ? threshold<q : threshold<=q);
+    assert(expected==(left ? lower>q : lower<=q));
+}
+
 void check_calls(void) {
     uint64_t a,b,w,p,q;
     uint32_t n,m;
@@ -96,6 +107,7 @@ int main(void) {
     check_widen();
     check_arm();
     check_arm_call();
+    check_quotient();
     check_calls();
     check_disjoint();
 }

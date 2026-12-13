@@ -1,0 +1,4 @@
+Op: lt,le,gt,ge
+Side: left,right
+Input: low,max,zero
+Engine: native,llvm

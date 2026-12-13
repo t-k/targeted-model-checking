@@ -1,0 +1,7 @@
+Op	Side	Input	Engine
+le	right	low	llvm
+le	right	low	native
+lt	right	max	llvm
+ge	left	max	native
+gt	left	zero	llvm
+lt	left	zero	native
