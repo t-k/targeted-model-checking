@@ -2,6 +2,7 @@
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 root=Path(__file__).resolve().parents[1]
@@ -49,7 +50,7 @@ print("Array differential cases passed",len(rows),flush=True)
 check('unsigned a[4]={1,2};a[2]=x; if(y){a[1]++;}else{++a[0];}'
       '__CPROVER_assert(a[2]==x && a[3]==0 && a[1]==2u+(y!=0u),"branch");')
 check('unsigned a[4];a[x%4u]=y;__CPROVER_assert(a[x%4u]==y,"index");')
-check('unsigned a[4];__CPROVER_assert(a[0]==0,"unconstrained");',10)
+assert "@array.a" in check('unsigned a[4];__CPROVER_assert(a[0]==0,"unconstrained");',10)
 check('unsigned a[2]={0};__CPROVER_assert(x>=2u || a[x]==0,"guard");')
 for case in ['a[x]=1u;','__CPROVER_assert(a[x]==a[x],"access");','a[4]++;',
              'for(unsigned i=0;i<=4;i++){a[i]=i;}']:
@@ -57,9 +58,9 @@ for case in ['a[x]=1u;','__CPROVER_assert(a[x]==a[x],"access");','a[4]++;',
 check('unsigned a[4]={0};for(unsigned i=0;i<4;++i){a[i]=x;a[i]+=i;'
       '__CPROVER_assert(a[i]==x+i,"same");}__CPROVER_assert(a[3]==x+3u,"last");')
 check('unsigned a[4]={0};for(unsigned i=1;i<4;++i){a[i]=a[i-1u]+1u;}'
-      '__CPROVER_assert(a[3]==1u,"dependency");',124,False)
+      '__CPROVER_assert(a[3]==1u,"dependency");',10)
 check('unsigned a[4]={0};for(unsigned i=1;i<4;++i){a[i]=a[i-1u]+1u;'
-      '__CPROVER_assert(a[i]==i,"dependency");}',124,False)
+      '__CPROVER_assert(a[i]==i,"dependency");}')
 check('unsigned a[4]={0};for(unsigned i=0;i<4;++i){a[i%2u]=i;}',124,False)
 check('unsigned a[4]={0};for(unsigned i=0;i<3;++i){a[i]=i;a[i+1u]=i;}',124,False)
 check('unsigned a[4]={0};for(unsigned i=0;i<0;++i){a[i]=1;}__CPROVER_assert(a[0]==0,"empty");')
@@ -76,3 +77,33 @@ check('unsigned a[4]={0};for(unsigned i=0;i<4;i++){a[i]=x;'
       '__CPROVER_assert(i!=3u || a[i]!=x,"late");}',10)
 check('unsigned a[4]={0};while(x<4u){a[x]=x;++x;}__CPROVER_assert(x>=4u,"end");')
 print("Array bounds, in-place updates, dependences and large ranges passed")
+# 正順と逆順のCBMC照合は独立した作業ディレクトリで実行する。
+with ThreadPoolExecutor(max_workers=2) as pool:
+    list(pool.map(check,[
+        'unsigned a[8]={0};a[0]=x;for(unsigned i=1;i<8;++i){a[i]=a[i-1u]+y;}'
+      '__CPROVER_assert(a[7]==x+7u*y,"dependent");',
+        'unsigned a[8]={0};a[7]=x;for(unsigned i=7;i>0;--i){a[i-1u]=a[i]-y;}'
+      '__CPROVER_assert(a[0]==x-7u*y,"reverse");',
+    ]))
+check('unsigned a[1000000]={0};a[0]=x;for(unsigned i=1;i<1000000;++i){a[i]=a[i-1u]+1u;}'
+      '__CPROVER_assert(a[999999u]==x+999999u,"prefix");',reference=False)
+check('unsigned a[8]={0};for(unsigned i=1;i<8;i++){a[i]=a[i-1u]+1u;'
+      '__CPROVER_assert(a[i]<7u,"late");}',10)
+check('unsigned a[8]={0};for(unsigned i=1;i<8;i++){a[i]=a[i-1u]+1u+(i==5u);}'
+      '__CPROVER_assert(a[7]==7u,"unstable");',124,False)
+check('unsigned a[8]={0};for(unsigned i=1;i<8;i++){if(a[i-1u]==0){a[i]=1;}}'
+      '__CPROVER_assert(a[2]==1,"guard changes");',124,False)
+check('unsigned a[8]={0};unsigned s=0;for(unsigned i=1;i<8;i++){s+=a[i-1u];a[i]=i;}'
+      '__CPROVER_assert(s==0,"scalar affected");',124,False)
+print("Dependent array prefixes passed")
+check('unsigned a[5]={0};for(unsigned i=1;i<4;++i){a[i+a[i-1u]]=1u;}'
+      '__CPROVER_assert(a[2]==1u,"index changed");',124,False)
+check('unsigned a[10]={0};for(unsigned i=0;i<4;++i){a[i*i]=i;}',124,False)
+with tempfile.TemporaryDirectory() as work:
+    path=Path(work)/"cache.c"
+    args=[tmc,"--engine","native","--induct",path,"f"]
+    for n,code,status in [(4,0,"PASS"),(4,0,"HIT"),(3,10,"FAIL")]:
+        path.write_text('void f(void){unsigned a[4]={0};for(unsigned i=0;i<'+str(n)+
+                        'u;++i){a[i]=i;}__CPROVER_assert(a[3]==3,"after edit");}')
+        p=subprocess.run(args,cwd=work,capture_output=True,text=True)
+        assert p.returncode==code and status in p.stdout,p
