@@ -43,6 +43,24 @@ def compare(name, args, expected, engine="independent"):
 root = Path(__file__).resolve().parents[1]
 before = Path(sys.argv[1]).resolve()
 after = root/"build/tmc"
+if "--flex" in sys.argv[2:]:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"tail.c"
+        path.write_text("""#include <stdlib.h>
+struct Row { unsigned a, b, c; };
+struct F { unsigned len; struct Row v[]; };
+void check(unsigned n) {
+    struct F *p = malloc(sizeof *p + 256 * sizeof(struct Row));
+    __CPROVER_assume(p != 0);
+    for (unsigned i = 0; i < 256; i++) {
+        p->v[i].a = n + i;
+        __CPROVER_assert(p->v[i].a == n + i, "same");
+    }
+    free(p);
+}""")
+        compare("flex", ["--unwind", "257", path, "check"], 0, "llvm")
+    sys.exit(0)
+
 compare("kernel", ["--unit", root/"src/reuse.c", "-D__CPROVER__", "--unwind", "9",
                    root/"tests/kernel.c", "main"], 0)
 compare("induct", ["--induct", root/"examples/ir_loop.c", "check"], 0)
