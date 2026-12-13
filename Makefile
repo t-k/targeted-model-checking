@@ -90,7 +90,7 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_prefix
 	cbmc -Isrc tests/core.c --function check_tail --z3
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
-	build/tmc --engine independent -Isrc tests/core.c check_order check_midpoint check_stop check_widen check_arm check_calls check_disjoint check_receipt check_access check_interval check_prefix check_tail
+	build/tmc --engine independent -Isrc tests/core.c check_acquire check_order check_midpoint check_stop check_widen check_arm check_calls check_disjoint check_receipt check_access check_interval check_prefix check_tail
 
 proof: all core-check | build
 	$(LEAN) proof/Simd.lean
@@ -114,6 +114,7 @@ proof: all core-check | build
 	tla2tools -metadir build/loop-states proof/Loop.tla
 	tla2tools -metadir build/threads-states proof/Threads.tla
 	tla2tools -metadir build/threadscan-states proof/ThreadScan.tla
+	tla2tools -metadir build/publication-states proof/Publication.tla
 	tla2tools -metadir build/forward-states proof/Forward.tla
 	tla2tools -metadir build/condition-states proof/Condition.tla
 	tla2tools -metadir build/memory-states proof/Memory.tla

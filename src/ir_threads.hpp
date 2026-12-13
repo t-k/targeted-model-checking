@@ -69,9 +69,14 @@ template<class Frame> struct Threads {
     struct Range {
         z3::expr start, end;
         unsigned worker, stamp;
-        bool write;
+        bool write, atomic;
+    };
+    struct Release {
+        z3::expr start, end, live;
+        Clock clock;
     };
     std::vector<Range> ranges;
+    std::vector<Release> releases;
     std::optional<unsigned> atomicOwner;
     Clock closed;
     unsigned active = 0;

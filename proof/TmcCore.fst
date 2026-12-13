@@ -111,3 +111,10 @@ let unordered (same writing other_write atomic other_atomic:bool) (stamp observe
   : Tot (r:bool{r <==> ~same /\ (writing \/ other_write) /\ ~(atomic /\ other_atomic) /\
                          W.v observed < W.v stamp}) =
   not same && (writing || other_write) && not (atomic && other_atomic) && W.lt observed stamp
+
+// 成分ごとの最大値が変わる場合に限って、取得の有無で時計が分岐する。
+let advances (observed published:W.t)
+  : Tot (r:bool{(r <==> W.v observed < W.v published) /\
+      (let next = if r then W.v published else W.v observed in
+       W.v observed <= next /\ W.v published <= next)}) =
+  W.lt observed published

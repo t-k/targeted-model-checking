@@ -82,4 +82,20 @@ for count in (2, 65536):
                 setup=f"i=x%{count}; j=(x>>16)%{count};",count=count)
     paths.append(int(re.search(r" paths=(\d+)",out)[1]))
 assert paths[0]==paths[1], paths
+
+# 二つの公開が同じアドレスのときは、最後の公開に対応する時刻を取得する。
+check("atomic_store(&flag[i],1); payload=7; atomic_store(&flag[j],2);",
+      "if(atomic_load(&flag[i])==2) A(payload==7);",setup="i=x&1; j=(x>>1)&1;")
+check("payload=7; atomic_store(&flag[i],1); atomic_store(&flag[0],2);",
+      "if(atomic_load(&flag[1])) A(payload==7);",setup=setup)
+check("payload=7; atomic_store(&flag[0],1); atomic_store(&flag[i],2);",
+      "if(atomic_load(&flag[0])) A(payload==7);",setup=setup)
+check("atomic_store(&flag[i],1); payload=7; atomic_store(&flag[1-i],2);",
+      "if(atomic_load(&flag[i])==1) A(payload==7);",True,setup)
+# 2番目の公開を読むには、最初の公開と不一致だった経路で命令を再開する必要がある。
+out = check("atomic_store(&flag[0],1); atomic_store(&flag[1],2);",
+            "unsigned v=atomic_load(&flag[i]); A(v!=2);",setup=setup,error="assertion")
+assert int(re.search(r" acquireSplits=(\d+)",out)[1]) > 0, out
+check("payload=7; atomic_store(&flag[0],1);",
+      "atomic_store(&flag[i],2); if(atomic_load(&flag[0])==1) A(payload==7);",setup=setup)
 print("Symbolic publication and acquisition passed",paths)

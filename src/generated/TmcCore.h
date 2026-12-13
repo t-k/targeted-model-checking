@@ -114,6 +114,11 @@ TmcCore_unordered(
   return !same && (writing || other_write) && !(atomic && other_atomic) && observed < stamp;
 }
 
+static inline bool TmcCore_advances(uint32_t observed, uint32_t published)
+{
+  return observed < published;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

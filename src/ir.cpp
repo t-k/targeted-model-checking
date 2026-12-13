@@ -89,7 +89,7 @@ class Machine {
     uint64_t calls = 0, returns = 0, ranges = 0;
     bool pointerHandles = false, combineReturns = true;
     Seen seen;
-    unsigned alternatives = 0, revisits = 0;
+    unsigned alternatives = 0, revisits = 0, acquireSplits = 0;
     uint64_t scanBytes = 0, scanSummaries = 0;
     unsigned forwarded = 0, fixedCount = 0, roundTrips = 0;
     struct ExactConversion {
@@ -795,6 +795,7 @@ class Machine {
         pending.pop_back();
     }
     bool schedule();
+    void acquireAt(const expr &p, uint64_t size);
     void access(const expr &p, const expr &size, bool read, bool write, bool atomic);
     void access(const expr &p, uint64_t n, bool read, bool write, bool atomic) {
         if (s.threads.workers.size() > 1 && n)
@@ -868,7 +869,7 @@ class Machine {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                       << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
-                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
+                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
     }
 };
 
@@ -1076,6 +1077,7 @@ bool Machine::execute(bool inArm) {
         unsigned n = pointer ? 8 : bits(ty)/8;
         auto align = rmw ? rmw->getAlign() : cas->getAlign();
         check(s.mem.valid(p,n,align.value(),true), "invalid atomic update");
+        acquireAt(p,n);
         auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); },&forwarded);
         if (rmw) {
             access(p,n,true,true,true);
@@ -1133,8 +1135,11 @@ bool Machine::execute(bool inArm) {
         auto w = bits(inst->getType()), n = pointer ? 8 : (w + 7) / 8;
         auto p = arg(0);
         check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
-        if (s.threads.workers.size()>1 && !privateSlot(inst->getPointerOperand()))
+        if (s.threads.workers.size()>1 && !privateSlot(inst->getPointerOperand())) {
+            if (inst->isAtomic())
+                acquireAt(p,n);
             access(p,n,true,false,inst->isAtomic());
+        }
         output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w));
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));

@@ -59,3 +59,17 @@ theorem Tmc.Threads.residue (d : Nat) (hd : 0 < d) (p : Nat → Prop) :
     exact ⟨x % d, Nat.mod_lt x hd, h⟩
   · rintro ⟨x, lt, h⟩
     exact ⟨x, by rwa [Nat.mod_eq_of_lt lt]⟩
+
+-- 新しい公開でどの成分も進まない場合は、取得の有無で経路を分ける必要がない。
+theorem Tmc.Threads.skipAcquire {α : Type} (now published : α → Nat)
+    (seen : ∀ i, published i ≤ now i) :
+    (fun i => max (now i) (published i)) = now := by
+  funext i
+  have bound := seen i
+  omega
+
+-- 一致側の実行と不一致側の再開で、元の経路条件の入力を重複なく網羅する。
+theorem Tmc.Threads.replay (guard hit : Prop) :
+    ((guard ∧ hit) ∨ (guard ∧ ¬ hit) ↔ guard) ∧
+    ¬ ((guard ∧ hit) ∧ (guard ∧ ¬ hit)) := by
+  by_cases h : hit <;> simp [h]

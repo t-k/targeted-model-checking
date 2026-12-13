@@ -4,6 +4,13 @@
 #include "generated/TmcCore.h"
 
 // 移行前の実装を参照式として残し、抽出された関数と全入力で比較する。
+void check_acquire(void) {
+    uint32_t observed,published;
+    bool change=TmcCore_advances(observed,published);
+    assert(change==(published>observed));
+    assert((change ? published : observed)==(observed>published ? observed : published));
+}
+
 void check_order(void) {
     uint32_t n,m;
     bool same;
@@ -56,6 +63,7 @@ void check_disjoint(void) {
 }
 
 int main(void) {
+    check_acquire();
     check_order();
     check_midpoint();
     check_stop();

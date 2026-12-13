@@ -53,7 +53,12 @@ class Seen {
         put(t.ranges.size());
         for (const auto &r : t.ranges) {
             term(r.start); term(r.end);
-            put(r.worker); put(r.stamp); put(r.write);
+            put(r.worker); put(r.stamp); put(r.write); put(r.atomic);
+        }
+        put(t.releases.size());
+        for (const auto &r : t.releases) {
+            term(r.start); term(r.end); term(r.live);
+            clock(r.clock);
         }
         put(t.races.released.size());
         for (auto &[region,released] : t.races.released) {
