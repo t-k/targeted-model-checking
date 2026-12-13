@@ -366,15 +366,22 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
             cond = extra.empty() ? "1" : "(" + extra + ")";
         }
         std::string resVar = "__tmc_q_" + std::to_string(serial++);
+        std::string idxVar = "__tmc_qi_" + std::to_string(serial++);
         std::string cmpOp = hiInclusive ? "<=" : "<";
+        bool isUnsigned = q.type.find("unsigned") != std::string::npos || q.type == "size_t" ||
+                          q.type.find("uint") != std::string::npos;
+        std::string wideTy = isUnsigned ? "unsigned long long" : "long long";
+        // Iterate in a wider integer type so out-of-range bounds cannot truncate and create false matches.
+        std::string bindCheck = q.type + " " + q.var + " = (" + q.type + ")" + idxVar + "; " +
+                                "if ((" + wideTy + ")" + q.var + " != " + idxVar + ") continue; ";
         if (q.isForall) {
-            return "({ _Bool " + resVar + " = 1; for (" + q.type + " " + q.var + " = (" + lo + "); " +
-                   q.var + " " + cmpOp + " (" + hi + "); ++" + q.var + ") { if (!(" + cond + ")) { " +
-                   resVar + " = 0; break; } } " + resVar + "; })";
+            return "({ _Bool " + resVar + " = 1; for (" + wideTy + " " + idxVar + " = (" + wideTy + ")(" + lo + "); " +
+                   idxVar + " " + cmpOp + " (" + wideTy + ")(" + hi + "); ++" + idxVar + ") { " + bindCheck +
+                   "if (!(" + cond + ")) { " + resVar + " = 0; break; } } " + resVar + "; })";
         }
-        return "({ _Bool " + resVar + " = 0; for (" + q.type + " " + q.var + " = (" + lo + "); " +
-               q.var + " " + cmpOp + " (" + hi + "); ++" + q.var + ") { if (" + cond + ") { " +
-               resVar + " = 1; break; } } " + resVar + "; })";
+        return "({ _Bool " + resVar + " = 0; for (" + wideTy + " " + idxVar + " = (" + wideTy + ")(" + lo + "); " +
+               idxVar + " " + cmpOp + " (" + wideTy + ")(" + hi + "); ++" + idxVar + ") { " + bindCheck +
+               "if (" + cond + ") { " + resVar + " = 1; break; } } " + resVar + "; })";
     };
 
     {
@@ -520,41 +527,51 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
                                     if (k) invExpr += " && ";
                                     invExpr += invs[k];
                                 }
-                                std::string havocStmts, allowStmts;
+                                std::string capStmts, havocStmts, allowStmts;
+                                // Capture assign target pointers and sizes once before havoc so havoc and assigns checking match identically.
                                 for (auto &target : assigns) {
+                                    std::string pVar = "__tmc_ap_" + std::to_string(serial++);
+                                    std::string nVar = "__tmc_an_" + std::to_string(serial++);
                                     if (target.rfind("__CPROVER_object_upto(", 0) == 0 && target.back() == ')') {
                                         auto inner = splitTopLevelCommas(target.substr(22, target.size() - 23));
                                         if (inner.size() == 2) {
-                                            havocStmts += "__CPROVER_havoc_slice(" + inner[0] + ", " + inner[1] + "); ";
-                                            allowStmts += "__tmc_assigns_allow(" + inner[0] + ", " + inner[1] + "); ";
+                                            capStmts += "void *" + pVar + " = (void *)(" + inner[0] + "); "
+                                                        "unsigned long " + nVar + " = (unsigned long)(" + inner[1] + "); ";
+                                            havocStmts += "__CPROVER_havoc_slice(" + pVar + ", " + nVar + "); ";
+                                            allowStmts += "__tmc_assigns_allow(" + pVar + ", " + nVar + "); ";
                                         }
                                     } else if (target.rfind("__CPROVER_object_whole(", 0) == 0 && target.back() == ')') {
                                         auto ptr = trim(target.substr(23, target.size() - 24));
-                                        havocStmts += "__CPROVER_havoc_object(" + ptr + "); ";
-                                        allowStmts += "__tmc_assigns_allow(" + ptr + ", __CPROVER_OBJECT_SIZE(" + ptr + ")); ";
+                                        capStmts += "void *" + pVar + " = (void *)(" + ptr + "); "
+                                                    "unsigned long " + nVar + " = __CPROVER_OBJECT_SIZE(" + pVar + "); ";
+                                        havocStmts += "__CPROVER_havoc_object(" + pVar + "); ";
+                                        allowStmts += "__tmc_assigns_allow(" + pVar + ", " + nVar + "); ";
                                     } else {
-                                        havocStmts += "__CPROVER_havoc_slice(&(" + target + "), sizeof(" + target + ")); ";
-                                        allowStmts += "__tmc_assigns_allow(&(" + target + "), sizeof(" + target + ")); ";
+                                        capStmts += "void *" + pVar + " = (void *)&(" + target + "); "
+                                                    "unsigned long " + nVar + " = sizeof(" + target + "); ";
+                                        havocStmts += "__CPROVER_havoc_slice(" + pVar + ", " + nVar + "); ";
+                                        allowStmts += "__tmc_assigns_allow(" + pVar + ", " + nVar + "); ";
                                     }
                                 }
-                                std::string decBefore, decAfter;
+                                std::string decDecl, decSet, decAfter;
                                 for (size_t k = 0; k < decs.size(); ++k) {
                                     std::string dv = "__tmc_dec_" + std::to_string(serial++);
-                                    decBefore += "unsigned long long " + dv + " = (unsigned long long)(" + decs[k] + "); ";
+                                    decDecl += "unsigned long long " + dv + " = 0; ";
+                                    allowStmts += "__tmc_assigns_allow(&" + dv + ", sizeof(" + dv + ")); ";
+                                    decSet += dv + " = (unsigned long long)(" + decs[k] + "); ";
                                     decAfter += "__CPROVER_assert((unsigned long long)(" + decs[k] + ") < " + dv + ", \"loop decreases\"); ";
                                 }
                                 next += "{ __CPROVER_assert((" + invExpr + "), \"loop invariant base\"); " +
-                                        havocStmts +
+                                        capStmts + decDecl + havocStmts +
                                         "__CPROVER_assume((" + invExpr + ")); " +
+                                        "__tmc_assigns_begin(); " + allowStmts +
                                         "if (" + cond + ") { " +
-                                        decBefore +
-                                        "__tmc_assigns_begin(); " +
-                                        allowStmts +
+                                        decSet +
                                         "{ " + body + " } " +
                                         "__tmc_assigns_end(); " +
                                         "__CPROVER_assert((" + invExpr + "), \"loop invariant step\"); " +
                                         decAfter +
-                                        "__CPROVER_assume(0); } }";
+                                        "__CPROVER_assume(0); } else { __tmc_assigns_end(); } }";
                                 changed = true;
                                 i = bodyEnd + 1;
                                 continue;
@@ -582,6 +599,17 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
             "      }\n"
             "    }\n"
             "  }\n"
+            "  for (unsigned long i = 0; i + 1 < nmemb; ++i) {\n"
+            "    unsigned char *p = b + i * size;\n"
+            "    unsigned char *q = b + (i + 1) * size;\n"
+            "    unsigned char diff = 0;\n"
+            "    for (unsigned long k = 0; k < size; ++k) diff |= (unsigned char)(p[k] ^ q[k]);\n"
+            "    if (diff && compar(p, q) == 0 && (__CPROVER_nondet_uint() & 1u)) {\n"
+            "      for (unsigned long k = 0; k < size; ++k) {\n"
+            "        unsigned char tmp = p[k]; p[k] = q[k]; q[k] = tmp;\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
             "}\n#define qsort __tmc_qsort\n";
         // Insert after the last #include so system <stdlib.h> declarations are unaffected.
         size_t insertPos = 0, pos = 0;
@@ -603,7 +631,13 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
             "    unsigned long mid = lo + (hi - lo) / 2;\n"
             "    const void *elem = b + mid * size;\n"
             "    int c = compar(key, elem);\n"
-            "    if (c == 0) return (void *)elem;\n"
+            "    if (c == 0) {\n"
+            "      if (mid > 0 && compar(key, b + (mid - 1) * size) == 0 && (__CPROVER_nondet_uint() & 1u))\n"
+            "        return (void *)(b + (mid - 1) * size);\n"
+            "      if (mid + 1 < nmemb && compar(key, b + (mid + 1) * size) == 0 && (__CPROVER_nondet_uint() & 1u))\n"
+            "        return (void *)(b + (mid + 1) * size);\n"
+            "      return (void *)elem;\n"
+            "    }\n"
             "    if (c < 0) hi = mid; else lo = mid + 1;\n"
             "  }\n"
             "  return (void *)0;\n"

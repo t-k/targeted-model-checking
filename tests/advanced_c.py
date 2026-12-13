@@ -151,4 +151,60 @@ void check(long double x) {
     __CPROVER_assert(y >= 2.5L && y <= 3.5L, "ldouble");
 }""", 0)
 
+# longjmp back into an exited VLA scope must FAIL.
+check("""
+#include <setjmp.h>
+void check(unsigned n) {
+    __CPROVER_assume(n > 0 && n < 8);
+    jmp_buf env;
+    int jumped = 0;
+    {
+        int vla[n];
+        vla[0] = 1;
+        if (setjmp(env) != 0) {
+            jumped = 1;
+            return;
+        }
+    }
+    if (!jumped) longjmp(env, 1);
+}""", 10, "longjmp to exited VLA scope")
+
+# qsort equal-element relative order is unspecified (asserting stability must FAIL).
+check("""
+#include <stdlib.h>
+struct Item { int key; int id; };
+static int cmp_item(const void *a, const void *b) {
+    int x = ((const struct Item *)a)->key, y = ((const struct Item *)b)->key;
+    return (x > y) - (x < y);
+}
+void check(void) {
+    struct Item a[2] = {{1, 10}, {1, 20}};
+    qsort(a, 2, sizeof(a[0]), cmp_item);
+    __CPROVER_assert(a[0].id == 10, "stability");
+}""", 10, "assertion")
+
+# bsearch with duplicate keys may return any matching element (asserting specific id must FAIL).
+check("""
+#include <stdlib.h>
+struct Item { int key; int id; };
+static int cmp_item(const void *a, const void *b) {
+    int x = ((const struct Item *)a)->key, y = ((const struct Item *)b)->key;
+    return (x > y) - (x < y);
+}
+void check(void) {
+    struct Item a[3] = {{1, 10}, {1, 20}, {2, 30}};
+    struct Item k = {1, 0};
+    struct Item *r = (struct Item *)bsearch(&k, a, 3, sizeof(a[0]), cmp_item);
+    __CPROVER_assert(r != 0 && r->id == 10, "specific_match");
+}""", 10, "assertion")
+
+# snprintf handles format strings longer than 256 bytes without silent truncation.
+long_fmt = "a" * 260
+check(f"""
+#include <stdio.h>
+void check(void) {{
+    int n = snprintf(0, 0, "{long_fmt}");
+    __CPROVER_assert(n == 260, "long_fmt");
+}}""", 0)
+
 print("Advanced C (setjmp/longjmp, snprintf, qsort/bsearch, struct va_arg, long double) checks passed")

@@ -55,14 +55,17 @@ static int worker(int argc, char **argv) try {
             bound = argv[i++];
         else if ((option == "--max-steps" || option == "--max-paths" || option == "--max-objects") && i < argc) {
             string val = argv[i++];
+            errno = 0;
+            char *end = nullptr;
+            unsigned long long parsed = std::strtoull(val.c_str(), &end, 10);
             if (val.empty() || !std::all_of(val.begin(), val.end(), [](unsigned char c) { return std::isdigit(c); }) ||
-                val == "0") {
+                errno != 0 || end != val.c_str() + val.size() || parsed == 0) {
                 usage();
                 return 2;
             }
             const char *envName = option == "--max-steps" ? "TMC_MAX_STEPS"
                                 : option == "--max-paths" ? "TMC_MAX_PATHS" : "TMC_MAX_OBJECTS";
-            setenv(envName, val.c_str(), 1);
+            setenv(envName, std::to_string(parsed).c_str(), 1);
         } else if (option == "--version") {
             std::cout << "tmc 0.2.0\n";
             return 0;

@@ -69,6 +69,7 @@ struct AssignsScope {
 struct JumpTarget {
     uint64_t invocation = 0;
     size_t frameDepth = 0, dynamicLocalCount = 0;
+    std::vector<expr> savedDynamicLocals;
     const CallInst *callSite = nullptr;
     const Instruction *resumePc = nullptr;
     std::map<const Value *, expr> values;
@@ -1317,8 +1318,12 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             access(a[0], 8, false, true, false);
         uint64_t key = concrete(resize(a[0], 64));
         auto &fr = frame();
+        std::vector<expr> dynLocals;
+        dynLocals.reserve(fr.dynamicLocals.size());
+        for (size_t idx : fr.dynamicLocals)
+            dynLocals.push_back(fr.locals.at(idx));
         s.jumpBufs[key] = JumpTarget{
-            fr.invocation, s.frames.size(), fr.dynamicLocals.size(),
+            fr.invocation, s.frames.size(), fr.dynamicLocals.size(), std::move(dynLocals),
             &call, call.getNextNode(),
             fr.values, fr.aggPtrs, fr.undefValues, fr.undefBits
         };
@@ -1341,6 +1346,10 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             s.frames.pop_back();
         }
         auto &dst = s.frames.back();
+        check(ctx.bool_val(dst.dynamicLocals.size() >= tgt.dynamicLocalCount),
+              "longjmp to exited VLA scope");
+        for (const auto &p : tgt.savedDynamicLocals)
+            check(s.mem.objectLive(p), "longjmp to exited VLA scope");
         while (dst.dynamicLocals.size() > tgt.dynamicLocalCount) {
             s.mem.release(dst.locals.at(dst.dynamicLocals.back()));
             dst.dynamicLocals.pop_back();
@@ -1569,6 +1578,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) <= 64, "bzero signature");
         auto n = resize(a[1], 64);
         check(n == 0 || s.mem.valid(a[0], n, 1, true), "destination bounds");
+        checkAssigns(a[0], n);
         if (s.threads.workers.size() > 1)
             access(a[0], n, false, true, false);
         s.mem.transfer(a[0], bv(0, 8), n, true);
@@ -1689,7 +1699,8 @@ bool Machine::execute(bool inArm) {
                 auto &hist = s.threads.moHistory[{addr, n}];
                 if (hist.empty())
                     hist.push_back({old, pointer, pointer ? 128u : bits(ty), 0u, 0u, false, Clock{}});
-                if (hist.size() < 16) {
+                need(hist.size() < 64, "atomic modification-order budget");
+                {
                     auto &cw = s.threads.workers[s.threads.active];
                     Clock rc = isReleaseOrder(succOrd) ? cw.clock : (cw.releaseFence ? *cw.releaseFence : cw.clock);
                     hist.push_back({written, pointer, pointer ? 128u : bits(ty),
@@ -1809,7 +1820,8 @@ bool Machine::execute(bool inArm) {
                             hist.push_back({resize(prev, w), pointer, w, 0u, 0u, false, Clock{}});
                         }
                         access(p, n, false, true, true, false, rel, rel ? &relClk : nullptr);
-                        if (hist.size() < 16) {
+                        need(hist.size() < 64, "atomic modification-order budget");
+                        {
                             auto &cw = s.threads.workers[s.threads.active];
                             Clock rc = isReleaseOrder(ord) ? cw.clock : (cw.releaseFence ? *cw.releaseFence : cw.clock);
                             hist.push_back({value, pointer, w, s.threads.active,

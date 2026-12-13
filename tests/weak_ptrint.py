@@ -144,4 +144,41 @@ void check(void) {
     __CPROVER_assert(p == 0, "null");
 }""", 0)
 
+# Subobject bounds are preserved across uintptr_t round-trip.
+check("""
+#include <stdint.h>
+void check(void) {
+    struct { char pad; char a[4]; char b; } s = {0, {1, 2, 3, 4}, 5};
+    char *p = (char *)(uintptr_t)s.a;
+    p[4] = 9;
+}""", 10, "invalid write")
+
+# Acquire fence after reading a stale value must not synchronize with an unread release store.
+check("""
+#include <pthread.h>
+#include <stdatomic.h>
+int data = 0;
+atomic_int x = 0, ready = 0;
+void *prod(void *p) {
+    (void)p;
+    data = 1;
+    atomic_store_explicit(&x, 1, memory_order_release);
+    atomic_store_explicit(&ready, 1, memory_order_relaxed);
+    return 0;
+}
+void *cons(void *p) {
+    (void)p;
+    if (atomic_load_explicit(&ready, memory_order_relaxed) == 1 &&
+        atomic_load_explicit(&x, memory_order_relaxed) == 0) {
+        atomic_thread_fence(memory_order_acquire);
+        (void)data;
+    }
+    return 0;
+}
+void check(void) {
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, prod, 0); pthread_create(&t2, 0, cons, 0);
+    pthread_join(t1, 0); pthread_join(t2, 0);
+}""", 10, "data race")
+
 print("Weak atomics and uintptr_t pointer-int checks passed")

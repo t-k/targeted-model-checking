@@ -66,13 +66,6 @@ void Machine::access(const expr &p, const expr &size, bool read, bool write, boo
     need(races.history.size() + t.ranges.size() < 16384, "access history budget");
     if (fixed) {
         // Atomic reads acquire published clocks before checking against symbolic history.
-        if (atomic && read && !doAcquire && races.released.count({at, at + count})) {
-            auto &w = t.workers[t.active];
-            if (!w.pendingAcquire)
-                w.pendingAcquire = races.released.at({at, at + count});
-            else
-                w.pendingAcquire->acquire(races.released.at({at, at + count}));
-        }
         check(ctx.bool_val(races.access(clock, t.active, at, count, read, write, atomic,
                                         doAcquire, doRelease, releaseClock)), "data race");
         if (t.ranges.empty())

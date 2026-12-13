@@ -183,4 +183,33 @@ void check(void) {
     A(__CPROVER_exists { int i; (0 <= i && i < 4) && (a[i] == 8) });
 }""", 10, "assertion")
 
+# Side effect in loop condition outside assigns must be caught.
+check("""
+void check(void) {
+    int x = 0;
+    while (x++ < 1)
+      __CPROVER_assigns()
+      __CPROVER_loop_invariant(1)
+    {}
+}""", 10, "assigns clause violation")
+
+# Dynamic assigns(a[i], i) evaluated before havoc catches out-of-footprint write to a[1].
+check("""
+void check(void) {
+    int a[2] = {0, 0};
+    int i = 0;
+    while (i < 2)
+      __CPROVER_assigns(a[i], i)
+      __CPROVER_loop_invariant(i >= 0 && i <= 2)
+      __CPROVER_decreases(2 - i)
+    { a[i] = 1; i++; }
+    A(a[1] == 0);
+}""", 10, "assigns clause violation")
+
+# Out-of-type-range quantifier bound must not truncate to a false match.
+check("""
+void check(void) {
+    A(__CPROVER_exists { unsigned char i; (256 <= i && i < 1) && (i == 0) });
+}""", 10, "assertion")
+
 print("CBMC contracts, havoc, and quantifier checks passed")

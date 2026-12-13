@@ -111,8 +111,9 @@ Options must precede the first input file. If no entry function is given, `main`
 
 ### Known Limitations
 
-- `snprintf`/`sprintf` currently require concrete format strings and concrete integer format arguments.
-- `va_list` assumes the ARM64 pointer-type `va_list` ABI (`char *`); `long double` assumes ARM64 64-bit IEEE 754 `double`.
+- `snprintf`/`sprintf` currently require concrete format strings (up to 4096 bytes) and concrete integer format arguments.
+- `va_list` assumes the ARM64 pointer-type `va_list` ABI (`char *`) and checks LLVM type category and size/width (distinct C struct tags with identical LLVM ABI layout are not distinguished); `long double` assumes ARM64 64-bit IEEE 754 `double`.
+- Weak-memory exploration models C11 release-acquire synchronization and TSO-style modification-order store-buffering (up to 64 atomic writes per location); out-of-thin-air relaxed load-buffering cycles are not modeled.
 - Loop contracts (`__CPROVER_loop_invariant`) require `__CPROVER_assigns` and reject top-level `break`/`continue`/`goto`/`return` inside the loop body.
 - External OS syscalls, file I/O, signals, and `volatile atomic` hardware MMIO remain out of scope and return `UNKNOWN`.
 

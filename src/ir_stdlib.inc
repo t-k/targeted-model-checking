@@ -48,6 +48,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         if (fortified)
             check(z3::ule(total, resize(a[2], 64)), "strcpy destination bounds");
         check(s.mem.valid(a[0], total, 1, true), "strcpy destination bounds");
+        checkAssigns(a[0], total);
         checkNoOverlap(a[0], total, a[1], total);
         if (s.threads.workers.size() > 1)
             access(a[0], total, false, true, false);
@@ -71,6 +72,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         if (fortified)
             check(z3::ule(n, resize(a[3], 64)), "strncpy destination bounds");
         check(n == 0 || s.mem.valid(a[0], n, 1, true), "strncpy destination bounds");
+        checkAssigns(a[0], n);
         checkNoOverlap(a[0], n, a[1], copyLen);
         if (s.threads.workers.size() > 1)
             access(a[0], n, false, true, false);
@@ -97,6 +99,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         if (fortified)
             check(z3::ule(totalLen, resize(a.back(), 64)), "strcat destination bounds");
         check(s.mem.valid(dstEnd, writeLen, 1, true), "strcat destination bounds");
+        checkAssigns(dstEnd, writeLen);
         auto srcRead = bounded
             ? z3::ite(z3::ult(slen, resize(a[2], 64)), (slen + bv(1, 64)).simplify(), resize(a[2], 64)).simplify()
             : writeLen;
@@ -190,6 +193,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         auto p = s.mem.allocate(n, Storage::Heap, unsigned(alignVal), false);
         if (s.threads.workers.size() > 1)
             access(a[0], 8, false, true, false);
+        checkAssigns(a[0], bv(8, 64));
         s.mem.write(a[0], p, true);
         ret(bv(0, 32));
         return true;
@@ -220,17 +224,23 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             else
                 bufSize = objSize;
         }
-        // Read concrete format string.
+        // Read concrete format string (fail-closed if not NUL-terminated within 4096 bytes).
         std::string fmt;
-        for (uint64_t i = 0; i < 256; ++i) {
+        bool terminated = false;
+        for (uint64_t i = 0; i < 4096; ++i) {
             auto cp = z3::concat(a[fmtIdx].extract(127, 32),
                                  (a[fmtIdx].extract(31, 0) + bv(i, 32)).simplify()).simplify();
             check(s.mem.valid(cp, 1, 1, false), "format string out of bounds");
             uint64_t ch = concrete(s.mem.read(cp, 1));
-            if (ch == 0)
+            if (ch == 0) {
+                terminated = true;
                 break;
+            }
             fmt.push_back(static_cast<char>(ch));
         }
+        need(terminated, "format string exceeds limit");
+        if (s.threads.workers.size() > 1)
+            access(a[fmtIdx], fmt.size() + 1, true, false, false);
         std::vector<expr> outBytes;
         unsigned argPos = fmtIdx + 1;
         auto pushStr = [&](const std::string &str) {
