@@ -88,3 +88,10 @@ with tempfile.TemporaryDirectory() as work:
                '__CPROVER_assert(a==1u,"join");'), 10)
     check(body('unsigned z=0; __CPROVER_assert(x==x,"a"); /*'), 124, direct=False)
 print("Native syntax and short-circuit checks passed")
+
+with tempfile.TemporaryDirectory() as work:
+    case = Path(work)/"sample.c"
+    check(body('__CPROVER_assert((x==0u || 1u/x<=1u),"guard");'))
+    check(body('__CPROVER_assert((x!=0u || 1u/x<=1u),"wrong guard");'), 10)
+    check(body('__CPROVER_assert(((x&1u)!=0u && (x&1u)==1u) || (x&1u)==0u,"low bit");'))
+print("Parenthesized short-circuit checks passed")

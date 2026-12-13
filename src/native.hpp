@@ -232,7 +232,7 @@ class Executor : public Cursor {
     }
     Value atom(unsigned depth) {
         if (take("(")) {
-            auto v = expression(1, depth + 1);
+            auto v = expression(-1, depth + 1);
             expect(")");
             return v;
         }
