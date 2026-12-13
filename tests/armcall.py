@@ -13,13 +13,13 @@ root = Path(__file__).resolve().parents[1]
 tmc = Path(os.environ.get("TMC_IR_TEST",root/"build/tmc")).resolve()
 
 
-def run(source, expected, binary=tmc, reference=True):
+def run(source, expected, binary=tmc, reference=True, engine="llvm"):
     with tempfile.TemporaryDirectory() as work:
         path = Path(work)/"arm.c"
         path.write_text(source)
         start = time.perf_counter()
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-        p = subprocess.run([binary,"--engine","llvm","--stats",path,"check"],cwd=work,
+        p = subprocess.run([binary,"--engine",engine,"--stats",path,"check"],cwd=work,
                            capture_output=True,text=True,timeout=45)
         used = resource.getrusage(resource.RUSAGE_CHILDREN)
         elapsed = time.perf_counter()-start,used.ru_utime+used.ru_stime-usage.ru_utime-usage.ru_stime
@@ -32,7 +32,7 @@ def run(source, expected, binary=tmc, reference=True):
 
 
 def chain(n,bad=False):
-    code = "void check(unsigned x){unsigned s=0;"
+    code = "static unsigned s; void check(unsigned x){s=0;"
     for i in range(n):
         code+=f'if(x&{1<<i}u){{__CPROVER_assert(x!=0,"arm");s++;}}'
     return code+f'__CPROVER_assert(s<={n-int(bad)},"total");}}'
@@ -45,7 +45,7 @@ if len(sys.argv)>1:
             samples={b:[] for b in bins}
             for i in range(5):
                 for b in bins[::1 if i%2==0 else -1]:
-                    stats,elapsed=run(chain(n,bad),10 if bad else 0,b,False)
+                    stats,elapsed=run(chain(n,bad),10 if bad else 0,b,False,"independent")
                     samples[b].append(elapsed)
                     if i==0:
                         print(n,bad,b,stats,flush=True)
@@ -86,6 +86,11 @@ for body,status in [
 run('void check(unsigned x,double y){if(x){__CPROVER_assume(y==1.0);}else{__CPROVER_assume(y==2.0);}'
     '__CPROVER_assert(y==1.0,"local");}',10)
 for bad in (False,True):
-    stats,_=run(chain(24,bad),10 if bad else 0)
+    # 先頭と中間の枝が消えても、他の枝のメモリや経路条件を復元する。
+    result='y==4' if bad else 'y==3'
+    run('void check(unsigned x){unsigned y=0;switch(x){case 0:y=1;__CPROVER_assume(0);break;'
+        'case 1:y+=3;break;case 2:y=2;__CPROVER_assume(0);break;default:__CPROVER_assume(0);}'
+        f'__CPROVER_assert(x==1 && {result},"only");}}',10 if bad else 0)
+    stats,_=run(chain(24,bad),10 if bad else 0,engine="independent")
     assert stats["paths"]==1 and stats["joins"]==24 and stats["steps"]<1000,stats
 print("Local guards and 24 conditional checks passed")
