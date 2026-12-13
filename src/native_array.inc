@@ -1,45 +1,75 @@
 inline void Executor::declareArray(const string &name) {
-    require(std::isdigit((unsigned char)peek()[0]));
-    auto length = atom(0).range.lo;
-    require(length > 0);
-    expect("]");
-    auto type = ctx.array_sort(ctx.bv_sort(32), ctx.bv_sort(32));
-    auto element = z3::select(ctx.constant(("@array." + name).c_str(), type), slot());
+    std::vector<uint32_t> shape;
+    uint64_t count=1;
+    do {
+        require(shape.size()<64 && std::isdigit((unsigned char)peek()[0]));
+        auto length=uint32_t(atom(0).range.lo);
+        require(fitsArray(count,length));
+        shape.push_back(length);
+        count*=length;
+        expect("]");
+    } while (take("["));
+    unsigned width=shape.size()*32;
+    auto point=ctx.bv_const("@slot",width);
+    auto type=ctx.array_sort(ctx.bv_sort(width),ctx.bv_sort(32));
+    auto element=z3::select(ctx.constant(("@array."+name).c_str(),type),point);
     if (take("=")) {
-        expect("{");
-        element = bv(0);
-        uint32_t i = 0;
-        do {
-            require(i < length);
-            auto v = expression().bits;
-            element = z3::ite(slot() == bv(i++), v, element).simplify();
-        } while (take(",") && peek() != "}");
-        expect("}");
+        element=bv(0);
+        // 波括弧で指定した部分配列の末尾は0で埋め、次の行の先頭から再開する。
+        auto init=[&](const auto &self,size_t axis,uint64_t base,uint64_t size)->void {
+            expect("{");
+            uint64_t offset=0;
+            do {
+                require(offset<size);
+                if (peek()=="{") {
+                    require(axis<shape.size());
+                    auto part=size/shape[axis];
+                    require(offset%part==0);
+                    self(self,axis+1,base+offset,part);
+                    offset+=part;
+                } else {
+                    auto linear=base+offset++;
+                    auto at=bv(linear%shape.back());
+                    for (size_t d=shape.size()-1;d>0;--d) {
+                        linear/=shape[d];
+                        at=z3::concat(bv(linear%shape[d-1]),at);
+                    }
+                    auto value=expression().bits;
+                    element=z3::ite(point==at,value,element).simplify();
+                }
+            } while (take(",") && peek()!="}");
+            expect("}");
+        };
+        init(init,0,0,count);
     }
-    arrays.emplace(name, Array{uint32_t(length), element});
+    arrays.emplace(name,Array{shape,element});
 }
 
-inline Value Executor::subscript(const string &name, unsigned depth) {
-    expect("[");
-    auto at = expression(-1, depth + 1);
-    expect("]");
-    auto length = arrays.at(name).length;
-    verify(z3::ult(at.bits, bv(length)), name + " bounds", at.range.hi < length);
-    return at;
+inline z3::expr Executor::subscript(const string &name,unsigned depth) {
+    auto &shape=arrays.at(name).shape;
+    auto index=bv(0);
+    for (unsigned d=0;d<shape.size();++d) {
+        expect("[");
+        auto at=expression(-1,depth+1);
+        expect("]");
+        verify(z3::ult(at.bits,bv(shape[d])),name+" bounds dimension "+std::to_string(d+1),at.range.hi<shape[d]);
+        index=d==0 ? at.bits : z3::concat(index,at.bits);
+    }
+    return index.simplify();
 }
 
 inline Value Executor::load(const string &name, const z3::expr &at) {
     if (recording)
-        recording->accesses.push_back({name, at, path, std::nullopt});
-    return {replace(arrays.at(name).element, slot(), at)};
+        recording->accesses.push_back({name, at, path, std::nullopt,recording->axes});
+    return {replace(arrays.at(name).element, slot(name), at)};
 }
 
 inline void Executor::store(const string &name, const z3::expr &at, const z3::expr &value) {
     require(loopLevel <= 1);
     if (recording)
-        recording->accesses.push_back({name, at, path, value});
+        recording->accesses.push_back({name, at, path, value,recording->axes});
     auto &element = arrays.at(name).element;
-    element = z3::ite(slot() == at, value, element).simplify();
+    element = z3::ite(slot(name) == at, value, element).simplify();
 }
 
 template <class Prove>
@@ -74,11 +104,11 @@ inline Executor::Arrays Executor::summarize(Arrays initial, const Events &events
             } catch (const Unsupported &) {
                 if (other.value)
                     throw;
-                throw Dependence{write, ordinal(slot())};
+                throw Dependence{write, ordinal(slot(write.name))};
             }
         }
-        auto i = ordinal(slot());
-        auto applies = replace(write.guard, k, i) && at(i) == slot();
+        auto i = ordinal(slot(write.name));
+        auto applies = replace(write.guard, k, i) && at(i) == slot(write.name);
         auto &element = initial.at(write.name).element;
         element = z3::ite(applies, replace(*write.value, k, i), element).simplify();
         ++report.arrays;
@@ -121,7 +151,7 @@ inline void Executor::prefix(const Dependence &dep, const z3::expr &k, const z3:
     auto original = entry.at(w.name).element;
     if (dep.ordinal) {
         auto i = *dep.ordinal;
-        auto applies = replace(w.guard, k, i) && replace(w.index, k, i) == slot();
+        auto applies = replace(w.guard, k, i) && replace(w.index, k, i) == slot(w.name);
         auto value = replace(candidate, k, i);
         entry.at(w.name).element = z3::ite(applies && z3::ult(i, k), value, original).simplify();
         after.at(w.name).element = z3::ite(applies, value, original).simplify();
@@ -129,7 +159,7 @@ inline void Executor::prefix(const Dependence &dep, const z3::expr &k, const z3:
         // 固定した要素は、0回なら初期値、それ以外なら直前の反復が終わった時点の値。
         auto repeated = [&](const z3::expr &count) {
             auto prior = replace(candidate, k, count - bv(1));
-            return z3::ite(count != bv(0) && slot() == base, prior, original).simplify();
+            return z3::ite(count != bv(0) && slot(w.name) == base, prior, original).simplify();
         };
         entry.at(w.name).element = repeated(k);
         after.at(w.name).element = repeated(n);
