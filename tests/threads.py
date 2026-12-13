@@ -248,3 +248,31 @@ check(two)
 assert "deadlock" in check(two.replace("pthread_cond_broadcast","pthread_cond_signal")
                           .replace("pthread_cond_destroy(&c);",""),10)
 print("Multiple waiters and destruction before reacquisition passed")
+
+# 通常待機者への通知を期限切れの待機者が消費する場合がある。
+mixed = cond+"""#include <time.h>
+void *waiter(void *p){
+  pthread_mutex_lock(&m);
+  if(!ready) pthread_cond_wait(&c,&m);
+  pthread_mutex_unlock(&m);
+  return p;
+}
+void *notify(void *p){
+  pthread_mutex_lock(&m);
+  pthread_cond_broadcast(&c);
+  pthread_mutex_unlock(&m);
+  return p;
+}
+void check(void){
+  pthread_t a,b;
+  struct timespec deadline={0,0};
+  pthread_create(&a,0,waiter,0);
+  pthread_mutex_lock(&m);
+  ready=1;
+  pthread_create(&b,0,notify,0);
+  pthread_cond_timedwait(&c,&m,&deadline);
+  pthread_mutex_unlock(&m);
+  pthread_join(a,0); pthread_join(b,0);
+}"""
+check(mixed)
+assert "deadlock" in check(mixed.replace("pthread_cond_broadcast","pthread_cond_signal"),10)

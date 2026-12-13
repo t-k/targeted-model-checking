@@ -87,4 +87,6 @@ check("struct timespec d={0,0};"+lock+spawn+wait+unlock+join,
       lock+"pthread_cond_destroy(&c);"+unlock,"destroying awaited condition")
 check("static pthread_mutex_t locks[2]={PTHREAD_MUTEX_INITIALIZER,PTHREAD_MUTEX_INITIALIZER};"+
       spawn+"int z=1; pthread_mutex_t *p=&locks[x && z]; pthread_mutex_lock(p); pthread_mutex_unlock(p);"+join)
+out = check(spawn+"A(x || stage==0);"+join)
+assert int(out.split("joins=")[1].split()[0]) == 0,out
 print("Timed wait outcomes, invalid deadlines, notification and reacquisition passed")
