@@ -54,14 +54,16 @@ inline Executor::Arrays Executor::summarize(Arrays initial, const Events &events
         // 書き込み位置から反復番号を推定し、実際の全書き込みで元に戻ることを確認する。
         auto base = at(bv(0));
         uint64_t step;
-        require(simplify(at(bv(1)) - base).is_numeral_u64(step) && step);
+        require(simplify(at(bv(1)) - base).is_numeral_u64(step));
+        if (!step)
+            throw Dependence{write, std::nullopt};
         auto inv = inverse(uint32_t(step));
         auto ordinal = [&](const z3::expr &index) {
             auto delta = z3::lshr(index - base, bv(inv.shift));
             return simplify((delta * bv(inv.factor)) & bv(inv.mask));
         };
         prove(z3::implies(write.guard, ordinal(write.index) == k));
-        // 異なる反復で同じ要素に書く場合や、それ以前の書き込みを読む場合は要約しない。
+        // 同じ要素に対する異なる書き込みを拒否し、既に書いた値を読む場合は帰納検査に進む。
         auto prior = replace(write.guard, k, earlier) && z3::ult(earlier, k);
         for (auto &other : events.accesses) {
             if (other.name != write.name || &other == &write)
@@ -87,10 +89,11 @@ inline Executor::Arrays Executor::summarize(Arrays initial, const Events &events
 // 過去の書き込みを読む場合は、反復開始時の配列そのものを帰納仮説に加える。
 // 1反復に1か所の書き込みだけを扱い、ガード、位置、値、全スカラーの保存を確認する。
 template <class Prove, class StateAt, class Update>
-inline void Executor::prefix(const Dependence &dep, const z3::expr &k, size_t body, unsigned depth, Arrays &entry,
-                             Arrays &after, Prove prove, StateAt stateAt, Update update) {
+inline void Executor::prefix(const Dependence &dep, const z3::expr &k, const z3::expr &n, size_t body,
+                             unsigned depth, Arrays &entry, Arrays &after, Prove prove, StateAt stateAt,
+                             Update update) {
     const auto &w = dep.write;
-    const auto &i = dep.ordinal;
+    auto base = replace(w.index, k, bv(0));
     auto guard = path;
     probe = true;
     auto simulate = [&](const z3::expr &j) -> Access {
@@ -108,22 +111,39 @@ inline void Executor::prefix(const Dependence &dep, const z3::expr &k, size_t bo
     };
     arrays = entry;
     std::vector<z3::expr> values;
-    for (unsigned r = 0; r < 3; ++r)
-        values.push_back(*simulate(bv(r)).value);
+    for (unsigned r = 0; r < 3; ++r) {
+        auto write = simulate(bv(r));
+        values.push_back(dep.ordinal ? *write.value : load(w.name, base).bits);
+    }
     auto delta = simplify(values[1] - values[0]);
     auto second = simplify(values[2] - values[1] - delta);
     auto candidate = simplify(values[0] + k * delta + triangle(k) * second);
-    auto applies = replace(w.guard, k, i) && replace(w.index, k, i) == slot();
-    auto value = replace(candidate, k, i);
     auto original = entry.at(w.name).element;
-    entry.at(w.name).element = z3::ite(applies && z3::ult(i, k), value, original).simplify();
-    after.at(w.name).element = z3::ite(applies, value, original).simplify();
-
+    if (dep.ordinal) {
+        auto i = *dep.ordinal;
+        auto applies = replace(w.guard, k, i) && replace(w.index, k, i) == slot();
+        auto value = replace(candidate, k, i);
+        entry.at(w.name).element = z3::ite(applies && z3::ult(i, k), value, original).simplify();
+        after.at(w.name).element = z3::ite(applies, value, original).simplify();
+    } else {
+        // 固定した要素は、0回なら初期値、それ以外なら直前の反復が終わった時点の値。
+        auto repeated = [&](const z3::expr &count) {
+            auto prior = replace(candidate, k, count - bv(1));
+            return z3::ite(count != bv(0) && slot() == base, prior, original).simplify();
+        };
+        entry.at(w.name).element = repeated(k);
+        after.at(w.name).element = repeated(n);
+    }
     arrays = entry;
     auto actual = simulate(k);
     require(actual.name == w.name);
-    prove(z3::implies(guard, actual.guard == w.guard));
-    prove(z3::implies(w.guard, actual.index == w.index && *actual.value == candidate));
+    if (dep.ordinal) {
+        prove(z3::implies(guard, actual.guard == w.guard));
+        prove(z3::implies(w.guard, actual.index == w.index && *actual.value == candidate));
+    } else {
+        prove(z3::implies(actual.guard, actual.index == base));
+        prove(z3::implies(guard, load(w.name, base).bits == candidate));
+    }
     update();
     auto next = stateAt(k + bv(1), triangle(k) + k);
     for (auto &[name, v] : vars)

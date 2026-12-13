@@ -168,12 +168,12 @@ class Executor : public Cursor {
     void store(const string &name, const z3::expr &at, const z3::expr &value);
     struct Dependence {
         Access write;
-        z3::expr ordinal;
+        std::optional<z3::expr> ordinal;
     };
     template <class Prove> Arrays summarize(Arrays initial, const Events &, const z3::expr &k, Prove prove);
     template <class Prove, class StateAt, class Update>
-    void prefix(const Dependence &, const z3::expr &, size_t, unsigned, Arrays &, Arrays &, Prove, StateAt,
-                Update);
+    void prefix(const Dependence &, const z3::expr &, const z3::expr &, size_t, unsigned, Arrays &, Arrays &,
+                Prove, StateAt, Update);
 
     std::vector<string> parameters;
     z3::expr path;
@@ -561,7 +561,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
         pos = body;
         arrays = entryArrays;
         block(depth + 1);
-        arrays=saved;
+        arrays = saved;
     };
     auto normal = [&](const z3::expr &e) {
         z3::params p(ctx);
@@ -688,7 +688,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
                 for (auto &a : events.accesses)
                     writes += a.value.has_value();
                 require(writes == 1);
-                prefix(dep, k, body, depth, entryArrays, finalArrays, prove, stateAt, update);
+                prefix(dep, k, n, body, depth, entryArrays, finalArrays, prove, stateAt, update);
             }
         }
         vars = std::move(current);

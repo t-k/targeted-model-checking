@@ -29,3 +29,21 @@ theorem advance {V : Type} (initial value : Nat → V) (index inverse : Nat → 
       simp [same]
 
 end Tmc.Array
+
+namespace Tmc.Array
+
+-- 固定要素に対する更新は反復回数0の値と各反復後の値を区別する。
+def accumulated {V : Type} (initial value : Nat → V) (atIndex count p : Nat) : V :=
+  if count ≠ 0 ∧ p = atIndex then value (count-1) else initial p
+
+theorem accumulateStep {V : Type} (initial value : Nat → V) (atIndex k p : Nat) :
+    accumulated initial value atIndex (k+1) p =
+      if p = atIndex then value k else accumulated initial value atIndex k p := by
+  by_cases h : p = atIndex <;> simp [accumulated, h]
+
+-- 逆元の誤差を二乗する更新。32ビットへの切り詰めは別途検査する。
+theorem refineInverse (odd factor : Int) :
+    1 - odd * (factor * (2 - odd * factor)) = (1 - odd * factor) * (1 - odd * factor) := by
+  grind
+
+end Tmc.Array

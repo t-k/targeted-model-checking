@@ -107,3 +107,16 @@ with tempfile.TemporaryDirectory() as work:
                         'u;++i){a[i]=i;}__CPROVER_assert(a[3]==3,"after edit");}')
         p=subprocess.run(args,cwd=work,capture_output=True,text=True)
         assert p.returncode==code and status in p.stdout,p
+check('unsigned a[4]={1};for(unsigned i=0;i<5;i++){a[0]+=i;}'
+      '__CPROVER_assert(a[0]==11u && a[1]==0,"sum");')
+check('unsigned a[8]={0};for(unsigned i=0;i<1000000;++i){a[x%8u]+=y;}'
+      '__CPROVER_assert(a[x%8u]==1000000u*y,"accumulate");',reference=False)
+check('unsigned a[2]={1,3};for(unsigned i=0;i<5;i++){if(x){a[1]+=1u;}}'
+      '__CPROVER_assert(a[1]==3u+5u*(x!=0u),"update");')
+check('unsigned a[2]={1,3};for(unsigned i=0;i<5;i++){a[1]+=1u;'
+      '__CPROVER_assert(a[1]<8u,"late");}',10)
+check('unsigned a[2]={1,3};for(unsigned i=0;i<5;i++){a[i==3u]=i;}'
+      '__CPROVER_assert(a[1]==0,"index changes");',124,False)
+check('unsigned a[2]={1,3};for(unsigned i=0;i<x;i++){a[1]=i;}'
+      '__CPROVER_assert(x!=0u || a[1]==3u,"empty");',reference=False)
+print("Constant location and guarded accumulation passed")
