@@ -1,0 +1,111 @@
+#pragma once
+#include <sys/wait.h>
+#include <unistd.h>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <iostream>
+#include <thread>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
+namespace tmc_budget {
+inline volatile sig_atomic_t interrupted = 0;
+inline void interrupt(int sig) { interrupted = sig; }
+
+// CLIの単一スレッドでforkする前に割り込みを捕捉する。
+struct Signals {
+    struct sigaction previous[3]{};
+    const int names[3] = {SIGINT, SIGTERM, SIGHUP};
+    unsigned installed = 0;
+    bool install() {
+        struct sigaction action{};
+        action.sa_handler = interrupt;
+        sigemptyset(&action.sa_mask);
+        interrupted = 0;
+        for (int sig : names) {
+            if (sigaction(sig, &action, &previous[installed])) return false;
+            ++installed;
+        }
+        return true;
+    }
+    void restore() {
+        while (installed) {
+            --installed;
+            sigaction(names[installed], &previous[installed], nullptr);
+        }
+    }
+    ~Signals() { restore(); }
+};
+
+inline void stop(pid_t worker) {
+    // 回収する前ならPIDを再利用されない。専用のプロセスグループだけを停止する。
+    kill(-worker, SIGTERM);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (kill(-worker, 0) == 0) kill(-worker, SIGKILL);
+    while (waitpid(worker, nullptr, 0) < 0 && errno == EINTR) {}
+#ifdef __linux__
+    // PID 1がゾンビを回収しないコンテナでも、引き取った孫を残さない。
+    while (waitpid(-worker, nullptr, 0) >= 0 || errno == EINTR) {}
+#endif
+}
+} // namespace tmc_budget
+
+inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(int, char **)) {
+    if (!timeout_ms) return worker(argc, argv);
+    using namespace std::chrono;
+    auto deadline = steady_clock::now() + milliseconds(timeout_ms);
+    tmc_budget::Signals signals;
+    if (!signals.install()) return 2;
+#ifdef __linux__
+    if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0) return 2;
+#endif
+    std::cout.flush();
+    std::cerr.flush();
+    pid_t pid = fork();
+    if (pid < 0) return 2;
+    if (pid == 0) {
+        if (setpgid(0, 0)) _exit(2);
+        signals.restore();
+        int rc = worker(argc, argv);
+        std::cout.flush();
+        std::cerr.flush();
+        _exit(rc);
+    }
+    // 親と子の両方で設定し、子が検証を始める前の中断にも対応する。
+    if (setpgid(pid, pid) && getpgid(pid) != pid) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+        return 2;
+    }
+
+    for (;;) {
+        int sig = tmc_budget::interrupted;
+        if (sig || steady_clock::now() >= deadline) {
+            tmc_budget::stop(pid);
+            if (sig) return 128 + sig;
+            std::cerr << "UNKNOWN timeout (" << timeout_ms << " ms)\n";
+            return 124;
+        }
+        // 異常終了でもPIDを保持したまま残った子孫を停止できるようにする。
+        siginfo_t info{};
+        if (waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
+            if (errno == EINTR) continue;
+            if (errno != ECHILD) tmc_budget::stop(pid);
+            return 2;
+        }
+        if (info.si_pid == pid) {
+            if (info.si_code != CLD_EXITED) {
+                tmc_budget::stop(pid);
+                return 2;
+            }
+            int status;
+            while (waitpid(pid, &status, 0) < 0)
+                if (errno != EINTR) return 2;
+            return WIFEXITED(status) ? WEXITSTATUS(status) : 2;
+        }
+        std::this_thread::sleep_for(milliseconds(1));
+    }
+}
