@@ -20,6 +20,17 @@ int main() {
                         if (op!='*' || b*d<16 || a==15 || c==15)
                             assert(r.lo==low && r.hi==high);
                     }
+    for (unsigned bits=1; bits<=8; ++bits) {
+        uint64_t sign=1ull<<(bits-1);
+        for (uint64_t a=0; a<sign*2; ++a)
+            for (uint64_t b=a; b<sign*2; ++b) {
+                auto r=signedOrder({a,b},bits);
+                assert(r.lo==((a<sign && b>=sign) ? 0 : (a^sign)));
+                assert(r.hi==((a<sign && b>=sign) ? sign*2-1 : (b^sign)));
+            }
+    }
+    auto neg=signedOrder({1ull<<63,UINT64_MAX},64);
+    assert(neg.lo==0 && neg.hi==INT64_MAX);
     constexpr auto m = UINT64_MAX;
     auto sum = arithmeticRange('+',{m-1,m},{2,2},64);
     assert(sum.lo==0 && sum.hi==1);

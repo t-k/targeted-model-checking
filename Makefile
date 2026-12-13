@@ -83,7 +83,8 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function main
 	cbmc -Isrc tests/core.c --function check_receipt
 	cbmc -Isrc tests/core.c --function check_access
-	build/tmc --engine independent -Isrc tests/core.c main check_receipt check_access
+	cbmc -Isrc tests/core.c --function check_interval
+	build/tmc --engine independent -Isrc tests/core.c main check_receipt check_access check_interval
 
 proof: all core-check | build
 	$(LEAN) proof/Simd.lean
@@ -204,7 +205,7 @@ test-ir: all build/valid build/ir_loop build/batch build/range build/returns bui
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range clang ir_loop stride valid; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -249,6 +250,8 @@ sanitize-ir: build/tmc
 	pict-check tests/ir_loop.pict tests/ir_loop.seed.tsv build/ir_loop.tsv
 	pict tests/stride.pict /e:tests/stride.seed.tsv >build/stride.tsv
 	pict-check tests/stride.pict tests/stride.seed.tsv build/stride.tsv
+	pict tests/interval.pict /e:tests/interval.seed.tsv >build/interval.tsv
+	pict-check tests/interval.pict tests/interval.seed.tsv build/interval.tsv
 	pict tests/valid.pict /e:tests/valid.seed.tsv >build/valid.tsv
 	pict-check tests/valid.pict tests/valid.seed.tsv build/valid.tsv
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) tests/valid.cpp $(IR_LIBS) -o build/san-ir/valid

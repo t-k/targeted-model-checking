@@ -62,6 +62,12 @@ TmcCore_access(
     && aligned;
 }
 
+static inline uint32_t
+TmcCore_interval(uint64_t a, uint64_t b, uint64_t c, uint64_t d, bool strict)
+{
+  return strict ? b < c ? 1U : d <= a ? 2U : 0U : b <= c ? 1U : d < a ? 2U : 0U;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

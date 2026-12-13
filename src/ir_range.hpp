@@ -7,6 +7,15 @@ struct Bounds {
     uint64_t lo, hi;
 };
 
+// 符号ビットを反転し、符号付き比較を符号なしの順序に移す。
+// 符号境界をまたぐ区間は反転すると分裂するので全域を返す。
+inline Bounds signedOrder(Bounds a, unsigned bits) {
+    uint64_t sign = uint64_t(1) << (bits-1);
+    if (a.lo < sign && a.hi >= sign)
+        return {0, sign | (sign-1)};
+    return {a.lo ^ sign, a.hi ^ sign};
+}
+
 // 1〜64ビットの符号なし演算。区間全体の折り返し回数が等しい場合だけ端点を使える。
 inline Bounds arithmeticRange(char op, Bounds a, Bounds b, unsigned bits) {
     using Wide = unsigned __int128;

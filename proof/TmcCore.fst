@@ -48,3 +48,16 @@ let access (off lo hi width:W.t) (size:U.t) (align available:W.t)
   live && not (write && readonly) && W.lte lo off &&
   U.lte finish (wide hi) && U.lte finish size &&
   W.lte align available && aligned
+
+// 左右の区間に含まれる任意の値で比較結果が一定なら1（真）か2（偽）を返す。
+// 0では記号比較を残す。符号付きの順序は呼出し側で符号ビットを反転する。
+let interval (a b c d:U.t) (strict:bool)
+  : Tot (r:W.t{
+      W.v r = (if (if strict then U.v b < U.v c else U.v b <= U.v c) then 1
+               else if (if strict then U.v a >= U.v d else U.v a > U.v d) then 2 else 0) /\
+      (forall (x y:nat). U.v a <= x /\ x <= U.v b /\ U.v c <= y /\ y <= U.v d /\ W.v r <> 0 ==>
+        (W.v r = 1 <==> (if strict then x < y else x <= y)))}) =
+  if strict then
+    (if U.lt b c then 1ul else if U.lte d a then 2ul else 0ul)
+  else
+    (if U.lte b c then 1ul else if U.lt d a then 2ul else 0ul)
