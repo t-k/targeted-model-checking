@@ -38,6 +38,9 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             limit(!active, "byte scan budget");
             break;
         }
+        // 記号的な長さや終端を持つ場合だけ、倍々の位置で残りの到達性を確かめる。
+        if (i >= 16 && (i & (i - 1)) == 0 && !active.is_true() && !possible(s.guard && active))
+            break;
         // 直前の1バイトが有効なら次の位置は32ビットのオフセット内に収まる。
         auto p = (a[0] + bv(i, 128)).simplify();
         auto q = pair ? (a[1] + bv(i, 128)).simplify() : p;
@@ -49,6 +52,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             if (valid.is_false())
                 break;
         }
+        ++scanBytes;
         auto read = [&](const expr &ptr) {
             return s.mem.load(ptr, 1, false, [&](auto pred, auto why) {
                 if (!pred.simplify().is_true())

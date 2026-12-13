@@ -89,6 +89,7 @@ class Machine {
     bool pointerHandles = false, combineReturns = true;
     Seen seen;
     unsigned alternatives = 0, revisits = 0;
+    uint64_t scanBytes = 0;
     unsigned forwarded = 0, fixedCount = 0, roundTrips = 0;
     struct ExactConversion {
         expr encoded, original;
@@ -846,7 +847,7 @@ class Machine {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                       << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
-                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " revisits=" << revisits << "\n";
+                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
     }
 };
 

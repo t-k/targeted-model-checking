@@ -57,3 +57,7 @@ check('char a[4097]; memset(a,1,sizeof a); A(strnlen(a,4096)==4096);')
 check('char a[8192]; size_t n=nondet_size(); __CPROVER_assume(n<=8192); A(!memcmp(a,a,n));')
 check('char a[]={nondet_byte()}; __CPROVER_assume(a[0]==0); A(!strlen(a));')
 check('char a[]={nondet_byte(),3,0}; A(strchr(a,3)==(a[0]?a+1:0));',10)
+stats = check('char a[4096]; memset(a,1,sizeof a); size_t n=nondet_size(); __CPROVER_assume(n<4); A(strnlen(a,n)==n);')
+assert " scanBytes=16 " in stats, stats
+check('char a[18]; memset(a,1,18); a[16]=0; size_t n=nondet_size(); __CPROVER_assume(n<=18); A(strnlen(a,n)==(n<16?n:16));')
+check('char a[18]; memset(a,1,18); a[17]=0; size_t n=nondet_size(); __CPROVER_assume(n<=18); A(strnlen(a,n)==n);',10)
