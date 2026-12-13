@@ -30,4 +30,17 @@ theorem dispatch {Input Target : Type} (reach : Input → Prop) (dest : Input �
   intro x hx
   exact checked (dest x) (covers x hx) x hx rfl
 
+-- 位置ごとの範囲式は、転送前の配列から読み取る仕様と一致する。
+def transfer {α : Type} (old source : Nat → α) (dst src n i : Nat) : α :=
+  if dst ≤ i ∧ i - dst < n then source (src + (i - dst)) else old i
+
+theorem inside {α : Type} (old source : Nat → α) (dst src n k : Nat) (h : k < n) :
+    transfer old source dst src n (dst + k) = source (src + k) := by
+  simp [transfer, h]
+
+theorem outside {α : Type} (old source : Nat → α) (dst src n i : Nat)
+    (h : i < dst ∨ dst + n ≤ i) : transfer old source dst src n i = old i := by
+  unfold transfer
+  split <;> first | omega | rfl
+
 end Tmc.Memory

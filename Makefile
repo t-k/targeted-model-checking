@@ -94,7 +94,7 @@ build/ir_math: tests/ir_math.cpp src/ir_math.hpp | build
 
 .PHONY: test-ir
 test-ir: all build/ir_math
-	@set -e; for name in ir driver math; do \
+	@set -e; for name in ir driver math transfer; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -108,6 +108,8 @@ sanitize-ir: build/tmc
 	mkdir -p build/san-ir
 	pict tests/ir.pict /e:tests/ir.seed.tsv >build/ir.tsv
 	pict-check tests/ir.pict tests/ir.seed.tsv build/ir.tsv
+	pict tests/transfer.pict /e:tests/transfer.seed.tsv >build/transfer.tsv
+	pict-check tests/transfer.pict tests/transfer.seed.tsv build/transfer.tsv
 	cp build/tmc build/san-ir/
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

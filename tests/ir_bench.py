@@ -23,3 +23,18 @@ for _ in range(3):
         samples.append((elapsed, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
 print(result.stderr.strip())
 print("kernel wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))
+
+with tempfile.TemporaryDirectory() as work:
+    path = Path(work)/"range.c"
+    path.write_text('#include <string.h>\nvoid check(unsigned n){unsigned char a[4096];'
+                    'memset(a,42,sizeof a);__CPROVER_assert(a[n%4096]==42,"all");}')
+    samples = []
+    for i in range(3):
+        cwd = Path(work)/str(i)
+        cwd.mkdir()
+        start = time.perf_counter()
+        p = subprocess.run([tmc, "--engine", "llvm", "--timeout-ms", "15000", path, "check"],
+                           capture_output=True, cwd=cwd, text=True)
+        assert p.returncode==0 and "PASS check" in p.stdout,p
+        samples.append(time.perf_counter()-start)
+    print("range wall=%.5fs" % statistics.median(samples))

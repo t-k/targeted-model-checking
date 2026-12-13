@@ -446,35 +446,29 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 1 && width(a.front()) == 128, "free signature");
         check(s.mem.freeable(a[0]), "invalid free");
         s.mem.release(a[0]);
-    } else if (name == "memcpy" || name == "memmove" || name == "memset" || isa<MemIntrinsic>(&call)) {
-        need(a.size() == 3 || a.size() == 4, "memory call");
-        if (a.size() == 4)
+    } else if (name == "memcpy" || name == "memmove" || name == "memset" || isa<MemIntrinsic>(&call) ||
+               name == "__memcpy_chk" || name == "__memmove_chk" || name == "__memset_chk") {
+        bool fortified = name.ends_with("_chk");
+        need(a.size() == (fortified || isa<MemIntrinsic>(&call) ? 4 : 3) && width(a[2]) <= 64,
+             "memory call");
+        auto n = resize(a[2], 64);
+        if (fortified) {
+            need(width(a[3]) == 64, "checked size");
+            check(z3::ule(n, a[3]), "checked destination size");
+        } else if (a.size() == 4)
             need(concrete(a[3]) == 0, "volatile memory");
-        auto n = concrete(a[2]);
-        need(n <= 65536, "memory transfer budget");
         auto dest = a[0], src = a[1];
-        bool fill = name == "memset" || isa<MemSetInst>(&call);
-        if (n) {
-            check(s.mem.valid(dest, n, 1, true), "destination bounds");
-            if (!fill) {
-                check(s.mem.valid(src, n, 1, false), "source bounds");
-                if (name == "memcpy" || isa<MemCpyInst>(&call))
-                    check(z3::ule(resize(dest, 64) + bv(n), resize(src, 64)) ||
-                              z3::ule(resize(src, 64) + bv(n), resize(dest, 64)),
-                          "overlapping memcpy");
-            }
-            auto before = s.mem;
-            for (unsigned i = 0; i < n; ++i) {
-                auto destination = (dest + bv(i, 128)).simplify();
-                if (fill)
-                    s.mem.write(destination, resize(src, 8));
-                else {
-                    auto source = (src + bv(i, 128)).simplify();
-                    auto tag = before.tag(source);
-                    s.mem.write(destination, before.read(source, 1), false, &tag);
-                }
-            }
+        bool fill = name == "memset" || name == "__memset_chk" || isa<MemSetInst>(&call);
+        need(width(dest) == 128 && (fill || width(src) == 128), "memory pointer");
+        check(n == 0 || s.mem.valid(dest, n, 1, true), "destination bounds");
+        if (!fill) {
+            check(n == 0 || s.mem.valid(src, n, 1, false), "source bounds");
+            if (name == "memcpy" || name == "__memcpy_chk" || isa<MemCpyInst>(&call))
+                check(z3::ule(resize(dest, 64) + n, resize(src, 64)) ||
+                          z3::ule(resize(src, 64) + n, resize(dest, 64)),
+                      "overlapping memcpy");
         }
+        s.mem.transfer(dest, src, n, fill);
         if (!call.getType()->isVoidTy())
             ret(dest);
     } else if (name.starts_with("llvm.") && name.contains(".with.overflow.")) {

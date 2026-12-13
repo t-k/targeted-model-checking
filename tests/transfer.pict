@@ -1,0 +1,3 @@
+Function: memcpy, memmove, memset
+Count: zero, symbolic, full, past
+Storage: stack, global

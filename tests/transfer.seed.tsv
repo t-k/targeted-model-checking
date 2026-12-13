@@ -1,0 +1,5 @@
+Function	Count	Storage
+memcpy	symbolic	stack
+memmove	full	global
+memset	past	stack
+memmove	zero	stack

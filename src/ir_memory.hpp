@@ -87,6 +87,9 @@ class Memory {
         return objects.at((n >> 32) - 1);
     }
     z3::expr valid(const z3::expr &p, unsigned bytes, unsigned align, bool write) const {
+        return valid(p, p.ctx().bv_val(bytes, 64), align, write);
+    }
+    z3::expr valid(const z3::expr &p, const z3::expr &bytes, unsigned align, bool write) const {
         auto &c = p.ctx();
         auto ok = c.bool_val(false);
         auto off = resize(offset(p), 64);
@@ -94,8 +97,9 @@ class Memory {
             const auto &o = objects[i];
             if (write && o.readonly)
                 return;
-            auto end = off + c.bv_val(bytes, 64);
-            auto allowed = match && o.live && z3::ule(end, o.size) &&
+            auto end = off + bytes;
+            auto allowed = match && o.live && z3::ule(bytes, c.bv_val(UINT32_MAX, 64)) &&
+                           z3::ule(end, o.size) &&
                            z3::uge(off, resize(p.extract(95, 64), 64)) &&
                            z3::ule(end, resize(p.extract(127, 96), 64));
             if (align > 1)
@@ -170,8 +174,29 @@ class Memory {
         limit(complete || (plain && raw == 0), "non-pointer bytes used as pointer");
         return first.simplify();
     }
-    void write(const z3::expr &p, const z3::expr &value, bool pointer = false,
-               const z3::expr *copied = nullptr) {
+    // 転送前の配列から任意の1バイトの式を作る。重なるmemmoveも更新前の由来を読む。
+    void transfer(const z3::expr &dest, const z3::expr &src, const z3::expr &count, bool fill) {
+        auto &ctx = dest.ctx();
+        auto index = z3::expr(ctx, Z3_mk_fresh_const(ctx, "index", ctx.bv_sort(32)));
+        auto delta = index - offset(dest);
+        auto inside = z3::uge(index, offset(dest)) && z3::ult(resize(delta, 64), count);
+        auto value = resize(src, 8);
+        auto mark = ctx.bv_val(0, 132);
+        if (!fill) {
+            auto source = z3::concat(src.extract(127, 32), offset(src) + delta);
+            value = read(source, 1);
+            mark = tag(source);
+        }
+        each(dest, [&](unsigned i, const z3::expr &match) {
+            auto &o = objects[i];
+            auto update = [&](const z3::expr &prior, const z3::expr &next) {
+                return z3::lambda(index, z3::ite(match && inside, next, z3::select(prior, index)));
+            };
+            o.bytes = update(o.bytes, value);
+            o.tags = update(o.tags, mark);
+        });
+    }
+    void write(const z3::expr &p, const z3::expr &value, bool pointer = false) {
         auto pos = offset(p);
         auto n = pointer ? 8 : (width(value) + 7) / 8;
         auto bits = resize(value, n * 8);
@@ -184,7 +209,6 @@ class Memory {
                 auto index = (pos + p.ctx().bv_val(j, 32)).simplify();
                 updated = z3::store(updated, index, bits.extract(j * 8 + 7, j * 8).simplify());
                 auto mark = pointer  ? z3::concat(value, p.ctx().bv_val(j + 1, 4))
-                            : copied ? *copied
                                      : p.ctx().bv_val(0, 132);
                 if (!marked.is_app() || marked.decl().decl_kind() != Z3_OP_CONST_ARRAY ||
                     !z3::eq(marked.arg(0), mark))

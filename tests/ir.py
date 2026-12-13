@@ -150,3 +150,26 @@ with TemporaryDirectory() as tmp:
     check(functions+"extern unsigned missing(unsigned);"+body("apply(missing,n);"),124,reference=False)
     check(functions+"int wrong(void){return 0;}"+body("apply((Op)wrong,n);"),124,reference=False)
 print("Guarded callback dispatch passed")
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    case = work/"transfer.c"
+    for row in (root/"build/transfer.tsv").read_text().splitlines()[1:]:
+        fn, count, storage = row.split()
+        pre="#include <string.h>\n"
+        decl="unsigned char a[4]={0}, b[4]={1,2,3,4};"
+        if storage=="global":
+            pre+=decl
+            decl=""
+        length={"zero":"0","symbolic":"n%5","full":"4","past":"5"}[count]
+        value, src = ("7","7") if fn=="memset" else ("i+1","b")
+        code = decl+f"unsigned k={length}, i=(n/5)%4; {fn}(a,{src},k);"
+        check(pre+body(code+f'__CPROVER_assert(a[i]==(i<k?{value}:0),"bytes");'),10 if count=="past" else 0)
+    pre="#include <string.h>\n"
+    for fn, status in [("memmove",0),("memcpy",10)]:
+        check(pre+body("char a[4]={1,2,3,4}; unsigned k=n%4;"+fn+'(a+1,a,k);'
+                       '__CPROVER_assert(a[3]==(k==3?3:4),"overlap");'),status)
+    check(pre+body('int x=2;int *p=&x,*q=0; unsigned k=n?sizeof(p):0; memcpy(&q,&p,k);'
+                   '__CPROVER_assert(n?*q==2:q==0,"tag");'),reference=False)
+    check(pre+body('char a[4]={0};memset(a,1,n%5);__CPROVER_assert(a[3]==0,"changed");'),10)
+print("Range updates, overlap and pointer transfers passed")
