@@ -8,12 +8,12 @@ int main() {
     string hash(64, 'a');
     auto test = [&](string line, bool expected, string bound = "8", string entry = "check") {
         auto original = line;
-        assert(ir::acceptSlice(line, engine.path, bound, entry) == expected);
+        assert(ir::acceptSlice(line, ir::engineStamp(engine.path,bound), entry) == expected);
         assert(line == (expected ? original.substr(0, original.find('\n') + 1) : original));
     };
     string hit = "HIT check\n" + hash + "\n";
     string preview = "PASS check\n"+hash+"\n";
-    assert(ir::acceptSlice(preview,engine.path,"8","check",false));
+    assert(ir::acceptSlice(preview,ir::engineStamp(engine.path,"8"),"check",false));
     assert(preview=="PASS check\n");
     test(hit, false);
     test("PASS check", false);
@@ -29,7 +29,8 @@ int main() {
     test(hit, false, "9");
     test("HIT other\n" + hash + "\n", false, "8", "other");
     test("HIT check\n" + string(64, 'b') + "\n", false);
-    auto key = ir::sliceKey(engine.path, "8", "check", hash);
+    auto key = ir::sliceKey(ir::engineStamp(engine.path,"8"), "check", hash);
+    assert(key==digest("slice-v1"+digest("test")+digest(Z3_get_full_version())+digest("8")+digest("check")+hash));
     engine.write("changed");
     test(hit, false);
     engine.write("test");

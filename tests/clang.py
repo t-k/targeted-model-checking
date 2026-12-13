@@ -52,6 +52,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert bc.read_bytes()==data,(row,bc)
             bc.unlink()
         result = run(cmd,cwd=work,check=True,capture_output=True,env=dict(os.environ,TMC_CLANG="batch"))
+        assert result.stderr.count(b"llvm link units=")==1,result
         assert b"clang workers=1" in serial.stderr,serial
         assert f"clang workers={min(count,4)}".encode() in result.stderr,result
         assert baseline==[(work/(name+".out")).read_bytes() for name in ("ok","check")]
@@ -194,3 +195,32 @@ with tempfile.TemporaryDirectory() as temp:
     assert p.returncode==124 and b"UNKNOWN timeout" in p.stderr and not p.stdout,p
     assert b"clang workers=2" in p.stderr and not list((work/".tmc").iterdir()),p
 print("Interrupted parallel translation left no cache entries")
+
+with tempfile.TemporaryDirectory() as tmp:
+    work=Path(tmp)
+    source,unit=work/"main.c",work/"unit.c"
+    source.write_text("""struct V{unsigned x;}; extern struct V table[];
+unsigned f(unsigned);
+void stable(unsigned n){__CPROVER_assert(f(n)==n+1,"same");}
+void changed(void){__CPROVER_assert(table[1].x==42,"value");}
+void other(void){__CPROVER_assert(table[0].x==0,"zero");}
+""")
+    data="struct V{unsigned x;};struct V table[]={{0},{42}};unsigned f(unsigned x){return x+1;}"
+    unit.write_text(data)
+    def verify(names, status, links):
+        p=run([bin_dir/"tmc","--engine","independent","--stats","--unit",unit,source,*names],
+              env=dict(os.environ,TMC_CLANG="batch"),cwd=work,capture_output=True,text=True,timeout=15)
+        assert p.returncode==status and p.stderr.count("llvm link units=2")==links,p
+        return p
+    names=["stable","changed","other"]
+    assert verify(names,0,1).stdout.splitlines()==["PASS "+n for n in names]
+    assert verify(names[::-1],0,0).stdout.splitlines()==["HIT "+n for n in names[::-1]]
+    unit.write_text(data.replace("42","43"))
+    p=verify(names[::-1],10,1)
+    assert "FAIL changed" in p.stdout,p
+    assert "HIT stable" in p.stdout and p.stderr.count("llvm slice hit")==1,p
+    assert "PASS other" in p.stdout,p
+    p=verify(names,10,1)
+    assert p.stderr.count("clang cached")==2 and "FAIL changed" in p.stdout,p
+    assert verify(["stable","other"],0,0).stdout=="HIT stable\nHIT other\n"
+print("Shared linking, reversed entries, partial cache and changed globals passed")
