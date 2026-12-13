@@ -967,7 +967,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
               "undefined behavior (UBSan " + std::to_string(concrete(a.at(0))) + ")");
     } else if (f.getIntrinsicID() == Intrinsic::stacksave) {
         need(a.empty() && privateStackSave(call),"observable stack save");
-        ret(bv(frame().dynamicLocals.size()+1,128));
+        ret(bv(stackToken(frame().dynamicLocals),128));
     } else if (f.getIntrinsicID() == Intrinsic::stackrestore) {
         need(a.size()==1 && savedStackValue(call.getArgOperand(0)),"invalid stack token");
         need(restoreStack(frame().dynamicLocals,concrete(a[0]),[&](unsigned i) {
@@ -985,7 +985,16 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             auto *base = dyn_cast<AllocaInst>(call.getArgOperand(call.arg_size() - 1));
             need(base, "indirect lifetime restart");
             auto next = s.mem.allocate(obj.size, Storage::Stack, obj.alignment);
-            frame().locals.push_back(next);
+            if (base->isStaticAlloca()) {
+                frame().locals.push_back(next);
+            } else {
+                auto &active=frame().dynamicLocals;
+                auto pos=std::find_if(active.begin(),active.end(),[&](unsigned i) {
+                    return z3::eq(frame().locals.at(i),p);
+                });
+                need(pos!=active.end(),"lifetime restart outside stack scope");
+                frame().locals.at(*pos)=next;
+            }
             bind(base, next);
         }
     } else if (f.getIntrinsicID() == Intrinsic::is_fpclass) {

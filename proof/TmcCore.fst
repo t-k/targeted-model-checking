@@ -191,3 +191,9 @@ let stackDepth (mark current:U.t)
                (U.v d <> 18446744073709551615 ==> U.v d <= U.v current /\ U.v d + 1 == U.v mark)}) =
   if U.lt 0UL mark && U.lte (U.sub mark 1UL) current then U.sub mark 1UL
   else 18446744073709551615UL
+
+// 空の接頭辞は0、それ以外は末尾の割り当て番号に1を加えた値で識別する。
+let stackMatches (depth stamp top:U.t)
+  : Tot (r:bool{r <==> (if U.v depth = 0 then U.v stamp = 0 else U.v stamp = U.v top + 1)}) =
+  if U.eq depth 0UL then U.eq stamp 0UL
+  else U.lt 0UL stamp && U.eq (U.sub stamp 1UL) top

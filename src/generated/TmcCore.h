@@ -181,6 +181,11 @@ static inline uint64_t TmcCore_stackDepth(uint64_t mark, uint64_t current)
   return 0ULL < mark && mark - 1ULL <= current ? mark - 1ULL : 18446744073709551615ULL;
 }
 
+static inline bool TmcCore_stackMatches(uint64_t depth, uint64_t stamp, uint64_t top)
+{
+  return depth == 0ULL ? stamp == 0ULL : 0ULL < stamp && stamp - 1ULL == top;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

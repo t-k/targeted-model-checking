@@ -111,6 +111,7 @@ proof: all core-check pal-cache | build
 	$(LEAN) proof/Quotient.lean
 	$(LEAN) proof/Linear.lean
 	tla2tools -metadir build/linear-states proof/Linear.tla
+	tla2tools -metadir build/stack-states proof/Stack.tla
 	$(LEAN) proof/IrLoop.lean
 	tla2tools -metadir build/ir-loop-states proof/IrLoop.tla
 	$(LEAN) proof/Grid.lean
@@ -316,7 +317,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	python3 tests/overflow.py
 	python3 tests/quotient.py
 	python3 tests/linear.py
-	python3 tests/stack.py
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/stack.py
 	python3 tests/flex.py
 	python3 tests/resize.py
 	python3 tests/ir.py
@@ -409,7 +410,7 @@ sanitize-ir: build/tmc
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/overflow.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/quotient.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/linear.py
-	TMC_IR_TEST=build/san-ir/tmc python3 tests/stack.py
+	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/stack.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

@@ -53,11 +53,19 @@ inline bool savedStackValue(const llvm::Value *value) {
     return save && save->getIntrinsicID()==llvm::Intrinsic::stacksave;
 }
 
+// localsの添字は復元後も再利用しない。同じ深さに再確保しても保存位置を区別できる。
+inline uint64_t stackToken(const std::vector<unsigned> &active) {
+    uint64_t stamp=active.empty()?0:uint64_t(active.back())+1;
+    return (stamp<<32) | (active.size()+1);
+}
+
 // フレーム内の動的な割り当てだけを逆順に廃棄する。領域番号は再利用しない。
 template<class Release>
 bool restoreStack(std::vector<unsigned> &active,uint64_t token,Release release) {
-    auto depth=TmcCore_stackDepth(token,active.size());
+    auto depth=TmcCore_stackDepth(uint32_t(token),active.size());
     if (depth==UINT64_MAX)
+        return false;
+    if (!TmcCore_stackMatches(depth,token>>32,depth?active.at(depth-1):0))
         return false;
     while (active.size()>depth) {
         release(active.back());
