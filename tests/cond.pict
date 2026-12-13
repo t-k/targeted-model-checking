@@ -1,0 +1,3 @@
+Init: fixed, dynamic
+Notify: signal, broadcast
+Guard: predicate, unconditional

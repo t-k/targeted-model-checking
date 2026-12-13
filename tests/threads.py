@@ -169,3 +169,59 @@ check(header+"""pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;
 void check(void){pthread_mutex_destroy(&m);pthread_mutex_init(&m,0);
 pthread_mutex_lock(&m);pthread_mutex_unlock(&m);}""")
 print("Creator output and static mutex lifecycle passed")
+
+cond = header + """pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t c=PTHREAD_COND_INITIALIZER;
+int ready;
+"""
+for row in (root/"build/cond.tsv").read_text().splitlines()[1:]:
+    init, notify, guard = row.split()
+    setup = cond
+    start = ""
+    if init=="dynamic":
+        setup = setup.replace("=PTHREAD_COND_INITIALIZER","")
+        start = "pthread_cond_init(&c,0);"
+    predicate = "if(!ready)" if guard=="predicate" else ""
+    test = setup + f"""
+void *worker(void *p){{
+  pthread_mutex_lock(&m);
+  ready=1;pthread_cond_{notify}(&c);ready=2;
+  pthread_mutex_unlock(&m);
+  return p;
+}}
+void check(void){{
+  {start}
+  pthread_t t;pthread_create(&t,0,worker,0);
+  pthread_mutex_lock(&m);
+  {predicate} pthread_cond_wait(&c,&m);
+  __CPROVER_assert(ready!=1,"relock");
+  pthread_mutex_unlock(&m);
+  pthread_join(t,0);
+  pthread_cond_destroy(&c);
+  __CPROVER_assert(ready==2,"done");
+}}"""
+    if predicate:
+        check(test)
+        assert "assertion" in check(test.replace("ready!=1","ready==2"),10)
+    else:
+        assert "deadlock" in check(test,10)
+
+def condition_error(body, message):
+    assert message in check(cond+"void check(void){"+body+"}",10)
+
+condition_error("pthread_cond_wait(&c,&m);","not owned")
+condition_error("pthread_cond_destroy(&c);pthread_cond_signal(&c);","destroyed condition")
+condition_error("pthread_mutex_lock(&m);pthread_cond_signal(&c);pthread_cond_wait(&c,&m);","deadlock")
+check(cond+"void check(void){pthread_cond_destroy(&c);pthread_cond_init(&c,0);pthread_cond_signal(&c);}")
+check(cond+"void check(void){pthread_mutex_lock(&m);pthread_cond_timedwait(&c,&m,0);}",124)
+waiting = cond+"""pthread_mutex_t n=PTHREAD_MUTEX_INITIALIZER;
+void *worker(void *p){pthread_mutex_lock(&m);ready=1;pthread_cond_wait(&c,&m);
+pthread_mutex_unlock(&m);return p;}
+void check(void){pthread_t t;pthread_create(&t,0,worker,0);pthread_mutex_lock(&m);
+if(ready){ACTION;}else ready=2;
+pthread_mutex_unlock(&m);pthread_join(t,0);}"""
+waiting = waiting.replace("ready=1;pthread_cond_wait(&c,&m);","if(!ready){ready=1;pthread_cond_wait(&c,&m);}")
+for action, reason in [("pthread_cond_destroy(&c)","awaited condition"),
+                       ("pthread_mutex_lock(&n);pthread_cond_wait(&c,&n)","different mutex")]:
+    assert reason in check(waiting.replace("ACTION",action),10)
+print("Condition lifecycle, missed signals, spurious wakeups and reacquisition passed")
