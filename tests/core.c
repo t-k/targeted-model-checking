@@ -166,8 +166,8 @@ void check_offset(void) {
            (base<=limit && result>=0 && result<=limit));
 }
 
-void check_product(void) {
-    uint8_t a,b;
+void check_product(uint8_t b) {
+    uint8_t a;
     uint16_t limit;
     assert(TmcCore_productFits(a,b,limit)==(a*b<=limit));
 }
