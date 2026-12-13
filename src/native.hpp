@@ -158,9 +158,7 @@ class Executor : public Cursor {
     };
     Events *recording = nullptr;
     unsigned loopLevel = 0;
-    z3::expr slot(const string &name) {
-        return ctx.bv_const("@slot",32*arrays.at(name).shape.size());
-    }
+    z3::expr slot(const string &name) { return ctx.bv_const("@slot", 32 * arrays.at(name).shape.size()); }
     z3::expr replace(z3::expr e, const z3::expr &from, const z3::expr &to) {
         z3::expr_vector src(ctx), dest(ctx);
         src.push_back(from);
@@ -331,16 +329,15 @@ class Executor : public Cursor {
             return {bv(n), {n, n}, u};
         }
         if (arrays.count(t))
-            return load(t,subscript(t,depth));
+            return load(t, subscript(t, depth));
         require(vars.count(t));
         return vars.at(t);
     }
     Value expression(int minprec = -1, unsigned depth = 0) {
         require(depth < 100);
-        static const std::map<string, int> prec{{"||", -1}, {"&&", 0}, {"|", 1},  {"^", 2},  {"&", 3},
-                                                {"==", 4},  {"!=", 4}, {"<", 5},  {"<=", 5}, {">", 5},
-                                                {">=", 5},  {"<<", 6}, {">>", 6}, {"+", 7},  {"-", 7},
-                                                {"*", 8},   {"/", 8},  {"%", 8}};
+        static const std::map<string, int> prec{{"||", -1}, {"&&", 0}, {"|", 1},  {"^", 2}, {"&", 3},  {"==", 4},
+                                                {"!=", 4},  {"<", 5},  {"<=", 5}, {">", 5}, {">=", 5}, {"<<", 6},
+                                                {">>", 6},  {"+", 7},  {"-", 7},  {"*", 8}, {"/", 8},  {"%", 8}};
         auto v = atom(depth);
         while (prec.count(peek()) && prec.at(peek()) >= minprec) {
             auto op = next();
@@ -397,6 +394,7 @@ class Executor : public Cursor {
     void block(unsigned depth) {
         require(depth < 64);
         expect("{");
+        std::vector<string> locals;
         while (!take("}")) {
             if (take("__CPROVER_assert")) {
                 assertion();
@@ -432,11 +430,11 @@ class Executor : public Cursor {
                 continue;
             }
             if (take("unsigned")) {
-                require(depth == 0);
                 take("int");
                 auto name = id();
                 require(!vars.count(name) && !arrays.count(name));
                 if (take("[")) {
+                    require(depth == 0);
                     declareArray(name);
                     expect(";");
                     continue;
@@ -445,6 +443,8 @@ class Executor : public Cursor {
                 auto value = expression();
                 value.uns = true;
                 vars.emplace(name, value);
+                if (depth)
+                    locals.push_back(name);
             } else {
                 bool prefix = peek() == "++" || peek() == "--";
                 auto inc = prefix ? next() : string();
@@ -471,6 +471,8 @@ class Executor : public Cursor {
             }
             expect(";");
         }
+        for (auto &name:locals)
+            vars.erase(name);
     }
 
   public:
@@ -513,7 +515,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
         recording->nested = true;
     // 初回の内側ループ以降では配列の要約がまだないため、実際の検査まで反例を保留する。
     if (firstTrial && !arrays.empty())
-        probe=true;
+        probe = true;
     ++loopLevel;
     auto saved = arrays;
     auto entryArrays = saved;
@@ -599,14 +601,14 @@ inline void Executor::loop(bool counted, unsigned depth) {
     auto entered = normal(binary(cmp, initial.at(index), Value{limit}).bits != bv(0));
     // 閉形式を作れない場合でも、実際に到達する初回の違反は失わない。
     auto before = report;
-    auto priorTrial=firstTrial;
-    firstTrial=true;
+    auto priorTrial = firstTrial;
+    firstTrial = true;
     path = outer && entered;
     run();
-    firstTrial=priorTrial;
+    firstTrial = priorTrial;
     path = outer;
     if (entered.is_false() || !report.trace.empty()) {
-        recording=parent;
+        recording = parent;
         --loopLevel;
         vars = initial;
         if (counted)
@@ -685,12 +687,12 @@ inline void Executor::loop(bool counted, unsigned depth) {
 
     auto finalArrays = saved;
     if (parent) {
-        recording=parent;
+        recording = parent;
         parent->axes.push_back(k);
-        path=outer && z3::ult(k,n);
-        vars=stateAt(k,quadratic ? triangle(k) : bv(0));
+        path = outer && z3::ult(k, n);
+        vars = stateAt(k, quadratic ? triangle(k) : bv(0));
         run();
-        path=outer;
+        path = outer;
         parent->axes.pop_back();
     }
     if (!probe) {

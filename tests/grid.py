@@ -112,3 +112,14 @@ print("Flattened rows, columns, padding and alias checks passed")
 check('unsigned a[2]={0};for(unsigned i=0;i<4;++i){__CPROVER_assert(i!=0u,"first");a[i%2u]=i;}',10)
 check('unsigned a[2][2]={0};for(unsigned i=0;i<2;++i){for(unsigned j=0;j<2;++j){a[i][j]=1;}'
       '__CPROVER_assert(a[i][1]==1,"after inner");}',124,False)
+
+check('unsigned a[3][4]={0};for(unsigned i=0;i<3;++i){unsigned row=i;for(unsigned j=0;j<4;++j){'
+      'unsigned value=x+i+j;if(j){unsigned t=value;a[row][j]=t;}else{unsigned t=value+1u;a[row][j]=t;}}}'
+      'unsigned value=a[2][3];__CPROVER_assert(value==x+5u && a[1][0]==x+2u,"scope");')
+check('unsigned a[1][4]={0};for(unsigned i=0;i<1;i++){for(unsigned j=0;j<4;j++){a[0][j]=j;}}'
+      '__CPROVER_assert(a[0][3]==3,"unit axis");')
+check('unsigned a[3][4]={0};for(unsigned i=0;i<3;i++){for(unsigned j=0;j<4;j++){'
+      'unsigned col=j+1u;a[i][col]=1u;}}',10)
+check('unsigned a[4294967295u][4294967295u];a[0][0]=1;',124,False)
+check('unsigned a[3][4]={0};for(unsigned i=0;i<3;i++){for(unsigned j=0;j<4;j++){'
+      'a[i][j]=i+j;}}__CPROVER_assert(a[2][3]==0,"wrong");',10)

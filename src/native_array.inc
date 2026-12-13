@@ -1,73 +1,74 @@
 inline void Executor::declareArray(const string &name) {
     std::vector<uint32_t> shape;
-    uint64_t count=1;
+    uint64_t count = 1;
     do {
-        require(shape.size()<64 && std::isdigit((unsigned char)peek()[0]));
-        auto length=uint32_t(atom(0).range.lo);
-        require(fitsArray(count,length));
+        require(shape.size() < 64 && std::isdigit((unsigned char)peek()[0]));
+        auto length = uint32_t(atom(0).range.lo);
+        require(fitsArray(count, length));
         shape.push_back(length);
-        count*=length;
+        count *= length;
         expect("]");
     } while (take("["));
-    unsigned width=shape.size()*32;
-    auto point=ctx.bv_const("@slot",width);
-    auto type=ctx.array_sort(ctx.bv_sort(width),ctx.bv_sort(32));
-    auto element=z3::select(ctx.constant(("@array."+name).c_str(),type),point);
+    unsigned width = shape.size() * 32;
+    auto point = ctx.bv_const("@slot", width);
+    auto type = ctx.array_sort(ctx.bv_sort(width), ctx.bv_sort(32));
+    auto element = z3::select(ctx.constant(("@array." + name).c_str(), type), point);
     if (take("=")) {
-        element=bv(0);
+        element = bv(0);
         // 波括弧で指定した部分配列の末尾は0で埋め、次の行の先頭から再開する。
-        auto init=[&](const auto &self,size_t axis,uint64_t base,uint64_t size)->void {
+        auto init = [&](const auto &self, size_t axis, uint64_t base, uint64_t size) -> void {
             expect("{");
-            uint64_t offset=0;
+            uint64_t offset = 0;
             do {
-                require(offset<size);
-                if (peek()=="{") {
-                    require(axis<shape.size());
-                    auto part=size/shape[axis];
-                    require(offset%part==0);
-                    self(self,axis+1,base+offset,part);
-                    offset+=part;
+                require(offset < size);
+                if (peek() == "{") {
+                    require(axis < shape.size());
+                    auto part = size / shape[axis];
+                    require(offset % part == 0);
+                    self(self, axis + 1, base + offset, part);
+                    offset += part;
                 } else {
-                    auto linear=base+offset++;
-                    auto at=bv(linear%shape.back());
-                    for (size_t d=shape.size()-1;d>0;--d) {
-                        linear/=shape[d];
-                        at=z3::concat(bv(linear%shape[d-1]),at);
+                    auto linear = base + offset++;
+                    auto at = bv(linear % shape.back());
+                    for (size_t d = shape.size() - 1; d > 0; --d) {
+                        linear /= shape[d];
+                        at = z3::concat(bv(linear % shape[d - 1]), at);
                     }
-                    auto value=expression().bits;
-                    element=z3::ite(point==at,value,element).simplify();
+                    auto value = expression().bits;
+                    element = z3::ite(point == at, value, element).simplify();
                 }
-            } while (take(",") && peek()!="}");
+            } while (take(",") && peek() != "}");
             expect("}");
         };
-        init(init,0,0,count);
+        init(init, 0, 0, count);
     }
-    arrays.emplace(name,Array{shape,element});
+    arrays.emplace(name, Array{shape, element});
 }
 
-inline z3::expr Executor::subscript(const string &name,unsigned depth) {
-    auto &shape=arrays.at(name).shape;
-    auto index=bv(0);
-    for (unsigned d=0;d<shape.size();++d) {
+inline z3::expr Executor::subscript(const string &name, unsigned depth) {
+    auto &shape = arrays.at(name).shape;
+    auto index = bv(0);
+    for (unsigned d = 0; d < shape.size(); ++d) {
         expect("[");
-        auto at=expression(-1,depth+1);
+        auto at = expression(-1, depth + 1);
         expect("]");
-        verify(z3::ult(at.bits,bv(shape[d])),name+" bounds dimension "+std::to_string(d+1),at.range.hi<shape[d]);
-        index=d==0 ? at.bits : z3::concat(index,at.bits);
+        verify(z3::ult(at.bits, bv(shape[d])), name + " bounds dimension " + std::to_string(d + 1),
+               at.range.hi < shape[d]);
+        index = d == 0 ? at.bits : z3::concat(index, at.bits);
     }
     return index.simplify();
 }
 
 inline Value Executor::load(const string &name, const z3::expr &at) {
     if (recording)
-        recording->accesses.push_back({name, at, path, std::nullopt,recording->axes});
+        recording->accesses.push_back({name, at, path, std::nullopt, recording->axes});
     return {replace(arrays.at(name).element, slot(name), at)};
 }
 
 inline void Executor::store(const string &name, const z3::expr &at, const z3::expr &value) {
 
     if (recording)
-        recording->accesses.push_back({name, at, path, value,recording->axes});
+        recording->accesses.push_back({name, at, path, value, recording->axes});
     auto &element = arrays.at(name).element;
     element = z3::ite(slot(name) == at, value, element).simplify();
 }
@@ -76,8 +77,8 @@ template <class Prove>
 inline Executor::Arrays Executor::summarize(Arrays initial, const Events &events, const z3::expr &k,
                                             Prove prove) {
     for (auto &a : events.accesses)
-        if (a.value && (events.nested || initial.at(a.name).shape.size()>1))
-            return grid(std::move(initial),events,prove);
+        if (a.value && (events.nested || initial.at(a.name).shape.size() > 1))
+            return grid(std::move(initial), events, prove);
     auto earlier = ctx.bv_const("@previous", 32);
     for (auto &write : events.accesses) {
         if (!write.value)

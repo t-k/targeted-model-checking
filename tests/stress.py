@@ -60,3 +60,14 @@ with tempfile.TemporaryDirectory() as work:
     assert result.returncode==0 and "PASS copy" in result.stdout and "PASS series" in result.stdout,result
     assert "arrays=2" in result.stderr and "prefixes=1" in result.stderr,result
     print("arrays PASS",f"{elapsed:.4f}s",result.stderr.strip())
+
+# 任意の行数で転置した部分と、転置先に残るゼロを全座標で検査する。
+with tempfile.TemporaryDirectory() as work:
+    start=time.perf_counter()
+    result=subprocess.run([tmc,"--timeout-ms","30000","--engine","independent","--induct",
+                           "--stats",root/"examples/grid.c","transpose"],
+                          cwd=work,capture_output=True,text=True)
+    elapsed=time.perf_counter()-start
+    assert result.returncode==0 and "PASS transpose" in result.stdout,result
+    assert "grids=2" in result.stderr and "induction=6" in result.stderr,result
+    print("transpose PASS",f"{elapsed:.4f}s",result.stderr.strip())
