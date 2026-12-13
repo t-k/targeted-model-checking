@@ -195,7 +195,11 @@ class Machine {
         bool flexible = false;
         // extern配列の添字計算にはリンク後も長さ0の宣言型が残る。
         if (auto *decl = dyn_cast<ArrayType>(ty); decl && !decl->getNumElements()) {
-            auto *global = dyn_cast<GlobalVariable>(gep.getPointerOperand());
+            auto *base = gep.getPointerOperand();
+            if (auto *call = dyn_cast<IntrinsicInst>(base);
+                call && call->getIntrinsicID()==Intrinsic::threadlocal_address)
+                base = call->getArgOperand(0);
+            auto *global = dyn_cast<GlobalVariable>(base);
             auto *array = global ? dyn_cast<ArrayType>(global->getValueType()) : nullptr;
             auto *index = gep.getNumIndices() ? dyn_cast<ConstantInt>(gep.getOperand(1)) : nullptr;
             if (array && !global->isDeclaration() && array->getNumElements() &&

@@ -359,16 +359,18 @@ void check(void){struct timespec d={2147483647,0};pthread_t t;pthread_mutex_lock
 
 # アドレスが外に出ないTLS変数の更新回数を増やしても実行順の候補は増えない。
 tls_paths = None
-for count in (1,4,12):
+for variant,count in (("scalar",1),("scalar",4),("scalar",12),("member",1),("member",6)):
     samples = []
     for _ in range(5):
         with tempfile.TemporaryDirectory() as work:
             src = Path(work)/"tls.c"
-            src.write_text("""#include <pthread.h>
-_Thread_local unsigned n;
-void update(void){"""+"++n;"*count+f'__CPROVER_assert(n=={count},"value");'+"""}
-void *worker(void *p){update();return p;}
-void check(void){pthread_t t;pthread_create(&t,0,worker,0);update();pthread_join(t,0);}""")
+            declaration = "unsigned n;" if variant=="scalar" else "struct { unsigned tag, data[4]; } state;"
+            ref = "n" if variant=="scalar" else "state.data[i]"
+            src.write_text("#include <pthread.h>\n_Thread_local "+declaration+
+                           "void update(unsigned i){" + f"++{ref};"*count+
+                           f'__CPROVER_assert({ref}=={count},"value");'+"""}
+void *worker(void *p){update(2);return p;}
+void check(unsigned x){pthread_t t;pthread_create(&t,0,worker,0);update(x%4);pthread_join(t,0);}""")
             start = time.perf_counter()
             p = subprocess.run([tmc,"--engine","independent","--stats",src,"check"],
                                cwd=work,capture_output=True,text=True,timeout=20)
@@ -378,4 +380,4 @@ void check(void){pthread_t t;pthread_create(&t,0,worker,0);update();pthread_join
             if tls_paths is None:
                 tls_paths = paths
             assert paths == tls_paths,p
-    print(f"tls count={count} wall={statistics.median(samples):.5f}s paths={paths}")
+    print(f"tls {variant} count={count} wall={statistics.median(samples):.5f}s paths={paths}")

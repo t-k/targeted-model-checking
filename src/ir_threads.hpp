@@ -23,15 +23,26 @@ class Visibility {
   public:
     // 同じ変数のアドレスが別の関数から公開される可能性も含め、全ての利用を調べる。
     void inspectTls(const llvm::GlobalVariable &g) {
+        std::vector<const llvm::Value *> addresses;
         for (auto *user : g.users()) {
             auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(user);
             if (!call || call->getIntrinsicID()!=llvm::Intrinsic::threadlocal_address)
                 return;
-            for (auto *use : call->users())
-                if (!localUse(call,use))
-                    return;
+            addresses.push_back(call);
         }
-        privateTls.insert(g.user_begin(),g.user_end());
+        // GEPは基底の領域を保つ。派生したアドレスも全て確認してから一括登録する。
+        for (size_t i=0; i<addresses.size(); ++i) {
+            auto *address = addresses[i];
+            for (auto *use : address->users()) {
+                if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(use)) {
+                    if (gep->getPointerOperand()!=address)
+                        return;
+                    addresses.push_back(gep);
+                } else if (!localUse(address,use))
+                    return;
+            }
+        }
+        privateTls.insert(addresses.begin(),addresses.end());
     }
 
     // スタック領域のアドレスを別の場所へ渡していなければ、その操作で実行順を分ける必要はない。

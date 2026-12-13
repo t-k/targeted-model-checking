@@ -34,11 +34,22 @@ for row in (root/"build/tls.tsv").read_text().splitlines()[1:]:
         global_decl = ""
     ty = "int *" if value=="pointer" else "int"
     helper = f"{ty} *slot(void){{{local_decl} return &{ref};}}"
-    if access=="helper" or decl=="block":
+    end = "return p;" if finish=="normal" else "pthread_exit(p);"
+    if decl=="block" and access=="direct":
+        check(f"""int a,b;
+void update(int step){{
+  {local_decl}
+  if(step==0){{ A({ref}=={initial}); {ref}={changed}; }}
+  else if(step==1){{ A({ref}=={changed}); {ref}={initial}; }}
+  else A({ref}=={initial});
+}}
+void *run(void *p){{ update(0); {end} }}
+void check(void){{pthread_t t;update(0);pthread_create(&t,0,run,0);update(1);pthread_join(t,0);update(2);}}""")
+        continue
+    if access=="helper":
         ref = "(*slot())"
     else:
         helper = ""
-    end = "return p;" if finish=="normal" else "pthread_exit(p);"
     check(f"""int a,b;
 {global_decl}
 {helper}
@@ -85,4 +96,29 @@ void *run(void *p){x=8;return p;}
 void check(void){pthread_t t;pthread_create(&t,0,run,0);pthread_join(t,0);A(x==1);}""")
 check("""void *run(void *p){*(int*)p=88;return p;}
 void check(void){int local=0;pthread_t t;pthread_create(&t,0,run,&local);local=3;pthread_join(t,0);}""","data race")
+
+# 構造体の配列メンバーもアドレスが公開されない限りは私有。
+aggregate = "_Thread_local struct Record { unsigned tag; unsigned data[4]; } state;"
+
+
+def member_paths(n):
+    out = check(aggregate+"void update(unsigned i){"+ "++state.data[i];"*n+
+                f'A(state.data[i]=={n});'+"} void *run(void *p){update(2);return p;}"
+                "void check(unsigned x){pthread_t t;pthread_create(&t,0,run,0);update(x%4);pthread_join(t,0);}")
+    return int(out.split(" paths=")[1].split()[0])
+
+
+assert member_paths(1)==member_paths(6)
+check(aggregate+"""void *run(void *p){*(unsigned*)p=2;return p;}
+void check(unsigned i){pthread_t t;pthread_create(&t,0,run,&state.data[1]);state.data[i%4]=3;pthread_join(t,0);}""",
+      "data race")
+
+# 別単位でサイズが確定するTLS配列。
+with tempfile.TemporaryDirectory() as work:
+    src,unit = (Path(work)/n for n in ("caller.c","data.c"))
+    src.write_text('extern _Thread_local int table[]; void check(void){__CPROVER_assert(table[2]==8,"item");}')
+    unit.write_text('_Thread_local int table[3]={6,7,8};')
+    p = subprocess.run([tmc,"--engine","independent","--unit",unit,src,"check"],cwd=work,
+                       capture_output=True,text=True,timeout=20)
+    assert p.returncode==0 and "PASS check" in p.stdout,p
 print("TLS initializers, address escape, isolation and lifetime passed")
