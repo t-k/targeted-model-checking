@@ -1,0 +1,3 @@
+Op: strlen,strnlen,strcmp,strncmp,memcmp,strchr,memchr
+Position: fixed,symbolic,two
+Offset: 0,7

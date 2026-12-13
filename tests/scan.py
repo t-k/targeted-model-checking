@@ -52,7 +52,7 @@ check('char a[]={nondet_byte()}; A(!strlen(a));',10)
 code = 'char a[]={' + 'nondet_byte(),'*64 + '0};'
 stats = check(code + 'A(strlen(a)<=64); A(strchr(a,0)==a+strlen(a));')
 assert ' paths=1 ' in stats, stats
-check('char a[4097]; memset(a,1,sizeof a); a[4096]=0; A(strnlen(a,sizeof a)==4096);',124)
+check('char a[4097]; memset(a,1,sizeof a); a[4096]=0; A(strnlen(a,sizeof a)==4096);')
 check('char a[4097]; memset(a,1,sizeof a); A(strnlen(a,4096)==4096);')
 check('char a[8192]; size_t n=nondet_size(); __CPROVER_assume(n<=8192); A(!memcmp(a,a,n));')
 check('char a[]={nondet_byte()}; __CPROVER_assume(a[0]==0); A(!strlen(a));')
@@ -70,3 +70,34 @@ check('char a[64]; memset(a,1,64); a[1]=0; A(strnlen(a,65)==1);')
 check('void *a[8]; memset(a,1,sizeof a); a[0]=a; A(strnlen((char*)a,64)<=64);',124)
 check('char a[64],b[64]; memset(a,1,64); memset(b,1,64); a[31]=b[31]=0; b[32]=2; A(!strncmp(a,b,64));')
 check('void *a[8]; memset(a,1,sizeof a); a[0]=a; A(!memchr(a,255,64));',124)
+
+# すべての候補が同じ結果になるとは限らない。後の書き込みより先に停止する例も含める。
+for row in (root/"build/firstbyte.tsv").read_text().splitlines()[1:]:
+    op, position, offset = row.split()
+    code = f"""char storage[8200], b[8200], *a=storage+{offset};
+        memset(storage,1,sizeof storage); memset(b,1,sizeof b);
+        size_t i={"6000" if position=="fixed" else "5000+nondet_byte()"};
+        size_t first=i;"""
+    search = op in ("strchr","memchr")
+    length = op in ("strlen","strnlen")
+    value = 0 if length else 2
+    code += f"a[i]={value};"
+    if position == "two":
+        code += f"size_t j=5100+nondet_byte(); a[j]={value}; first=i<j?i:j;"
+    code += "a[8191]=0; b[8191]=0;"
+    if length:
+        code += f"A({op}(a{',8192' if op=='strnlen' else ''})==first);"
+    elif search:
+        code += f"A({op}(a,2{',8192' if op=='memchr' else ''})==a+first);"
+    else:
+        code += f"A({op}(a,b{'' if op=='strcmp' else ',8192'})>0);"
+    stats = check(code)
+    assert " scanBytes=0 " in stats and " paths=1 " in stats, stats
+
+check('char a[65536]; memset(a,1,sizeof a); a[60000]=0; A(strlen(a)!=60000);',10)
+check('char a[8192]; memset(a,1,sizeof a); A(strlen(a)==8192);',10)
+check('char a[8192]; memset(a,1,sizeof a); a[7000]=0; size_t n=nondet_size(); A(strnlen(a,n)==(n<7000?n:7000));')
+check('char a[8192]; memset(a,1,sizeof a); a[5000]=0; A(strchr(a,0)==a+5000); A(!strchr(a,3));')
+check('char a[8192]; memset(a,1,sizeof a); memset(a+5000,0,1); a[7000]=0; A(strlen(a)==5000);')
+check('char a[8192],b[8192]; memset(a,1,sizeof a); memset(b,1,sizeof b); b[6000]=2; a[7000]=2; A(memcmp(a,b,8192)>0);',10)
+check('void *a[1024]; memset(a,1,sizeof a); a[600]=a; a[700]=0; A(!memchr(a,255,sizeof a));',124)

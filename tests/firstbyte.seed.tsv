@@ -1,0 +1,5 @@
+Op	Position	Offset
+strlen	fixed	0
+strnlen	symbolic	7
+memcmp	two	7
+strchr	two	0
