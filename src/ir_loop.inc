@@ -112,7 +112,8 @@ bool Machine::summarize(const BranchInst &branch) {
         run(body);
         writes = nullptr;
         run(test);
-        auto delta = normal(left()-start);
+        // 両辺が動く場合も、差の変化量から最初の一致または交差を推定する。
+        auto delta = normal((left()-start)-(eval(cmp->getOperand(1))-stop));
         auto pred = cmp->getPredicate();
         bool down = pred==CmpInst::ICMP_UGT || pred==CmpInst::ICMP_UGE ||
                     pred==CmpInst::ICMP_SGT || pred==CmpInst::ICMP_SGE;
@@ -121,9 +122,13 @@ bool Machine::summarize(const BranchInst &branch) {
         auto zero = bv(0,w);
         auto count = zero;
         if (pred==CmpInst::ICMP_NE) {
-            need(z3::eq(delta,bv(1,w)) ||
-                 z3::eq(delta,(~zero).simplify()), "non-unit inequality");
-            count = z3::eq(delta,bv(1,w)) ? stop-start : start-stop;
+            need(delta.is_numeral() && !z3::eq(delta,zero), "constant nonzero stride");
+            // delta*k = stop-start (mod 2^w) を2の共通因子で約分する。
+            // 余りがある場合は終了条件の証明に失敗し、通常展開に戻る。
+            uint64_t stride = concrete(delta);
+            unsigned shift = __builtin_ctzll(stride);
+            auto gap = (stop-start).extract(w-1,shift);
+            count = resize(gap*bv(inverseOdd(stride >> shift),w-shift),w);
         } else {
             need(pred!=CmpInst::ICMP_EQ, "equality loop");
             auto step = normal(down ? -delta : delta);

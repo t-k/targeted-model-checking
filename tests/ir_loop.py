@@ -101,7 +101,7 @@ for row in rows:
     direction, compare, moving, expect = row.split()
     up = direction == "up"
     distance = (5 if compare=="inclusive" else 6) * (5 if moving=="both" else 3)
-    a, b = (0,distance) if up else (distance,0)
+    a, b = (10,10+distance) if up else (10+distance,10)
     op = {"ne":"!=", "strict":"<" if up else ">", "inclusive":"<=" if up else ">="}[compare]
     left = "" if moving=="right" else f'a{"+" if up else "-"}=3u;'
     right = "" if moving=="left" else f'b{"-" if up else "+"}={2 if moving=="both" else 3}u;'
