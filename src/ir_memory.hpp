@@ -408,6 +408,38 @@ class Memory {
             o.tags = update(o.tags, mark);
         });
     }
+    void havocObject(const z3::expr &p, unsigned serial) {
+        auto &ctx = p.ctx();
+        auto addrSort = ctx.bv_sort(32);
+        auto zeroTags = z3::const_array(addrSort, ctx.bv_val(0, 132));
+        each(p, [&](unsigned i, const z3::expr &match) {
+            auto &o = objects[i];
+            o.last.reset();
+            auto freshBytes = ctx.constant(
+                ("@havoc." + std::to_string(serial) + "." + std::to_string(i)).c_str(),
+                ctx.array_sort(addrSort, ctx.bv_sort(8)));
+            o.bytes = match.is_true() ? freshBytes : z3::ite(match, freshBytes, o.bytes);
+            o.tags = match.is_true() ? zeroTags : z3::ite(match, zeroTags, o.tags);
+        });
+    }
+    void havocSlice(const z3::expr &p, const z3::expr &count, unsigned serial) {
+        auto &ctx = p.ctx();
+        auto addrSort = ctx.bv_sort(32);
+        auto index = z3::expr(ctx, Z3_mk_fresh_const(ctx, "hidx", addrSort));
+        auto delta = index - offset(p);
+        auto inside = z3::uge(index, offset(p)) && z3::ult(resize(delta, 64), count);
+        auto zeroTag = ctx.bv_val(0, 132);
+        each(p, [&](unsigned i, const z3::expr &match) {
+            auto &o = objects[i];
+            o.last.reset();
+            auto freshBytes = ctx.constant(
+                ("@havoc." + std::to_string(serial) + "." + std::to_string(i)).c_str(),
+                ctx.array_sort(addrSort, ctx.bv_sort(8)));
+            o.bytes = z3::lambda(index, z3::ite(match && inside, z3::select(freshBytes, index),
+                                                z3::select(o.bytes, index)));
+            o.tags = z3::lambda(index, z3::ite(match && inside, zeroTag, z3::select(o.tags, index)));
+        });
+    }
     void write(const z3::expr &p, const z3::expr &value, bool pointer = false) {
         auto pos = offset(p);
         auto n = pointer ? 8 : (width(value) + 7) / 8;

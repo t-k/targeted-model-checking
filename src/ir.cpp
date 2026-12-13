@@ -61,6 +61,11 @@ struct Frame {
         : function(f), pc(&f->getEntryBlock().front()), caller(call) {}
 };
 
+struct AssignsScope {
+    size_t baseObject = 0;
+    std::vector<std::pair<expr, expr>> allowed;
+};
+
 struct State {
     Threads<Frame> threads;
     bool reschedule = false, exited = false;
@@ -68,6 +73,7 @@ struct State {
     Memory mem;
     std::vector<Frame> frames;
     std::map<uint64_t, std::vector<std::pair<unsigned, unsigned>>> varargTypes;
+    std::vector<AssignsScope> assignsScopes;
     expr guard;
     std::vector<std::pair<expr,expr>> fixed;
     explicit State(z3::context &ctx) : guard(ctx.bool_val(true)) {}
@@ -1040,6 +1046,30 @@ class Machine {
     }
     bool schedule();
     void acquireAt(const expr &p, uint64_t size);
+    unsigned havocSerial = 0;
+    void checkAssigns(const expr &p, const expr &len) {
+        if (s.assignsScopes.empty())
+            return;
+        auto n = resize(len, 64);
+        auto pId = p.extract(63, 32).simplify();
+        auto pOff = resize(p.extract(31, 0), 64);
+        for (const auto &scope : s.assignsScopes) {
+            auto ok = n == 0;
+            s.mem.eachRegion(p, [&](unsigned i, const expr &match) {
+                if (i + 1 > scope.baseObject) {
+                    ok = ok || match;
+                    return;
+                }
+                for (const auto &[ap, an] : scope.allowed) {
+                    auto aId = ap.extract(63, 32).simplify();
+                    auto aOff = resize(ap.extract(31, 0), 64);
+                    ok = ok || (match && pId == aId && z3::uge(pOff, aOff) &&
+                                z3::ule(pOff + n, aOff + an));
+                }
+            });
+            check(ok.simplify(), "assigns clause violation");
+        }
+    }
     void access(const expr &p, const expr &size, bool read, bool write, bool atomic);
     void access(const expr &p, uint64_t n, bool read, bool write, bool atomic) {
         if (s.threads.workers.size() > 1 && n)
@@ -1222,6 +1252,40 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
     } else if (name == "__CPROVER_LIVE_OBJECT" || name == "__CPROVER_live_object") {
         need(a.size() == 1 && call.getArgOperand(0)->getType()->isPointerTy(), "live object signature");
         ret(resize(bit(s.mem.objectLive(a[0])), bits(call.getType())));
+    } else if (name == "__CPROVER_precondition") {
+        need(a.size() == 2, "precondition signature");
+        check(a[0] != 0, "precondition");
+    } else if (name == "__CPROVER_havoc_object") {
+        need(a.size() == 1 && call.getArgOperand(0)->getType()->isPointerTy(), "havoc_object signature");
+        check(s.mem.objectValid(a[0], bv(0, 64), true), "invalid havoc_object");
+        auto sz = s.mem.objectSize(a[0]);
+        auto base = z3::concat(a[0].extract(127, 32), bv(0, 32)).simplify();
+        checkAssigns(base, sz);
+        if (s.threads.workers.size() > 1)
+            access(base, sz, false, true, false);
+        s.mem.havocObject(a[0], ++havocSerial);
+    } else if (name == "__CPROVER_havoc_slice") {
+        need(a.size() == 2 && call.getArgOperand(0)->getType()->isPointerTy() &&
+             call.getArgOperand(1)->getType()->isIntegerTy() && width(a[1]) <= 64, "havoc_slice signature");
+        auto n = resize(a[1], 64);
+        check(n == 0 || s.mem.valid(a[0], n, 1, true), "havoc_slice bounds");
+        checkAssigns(a[0], n);
+        if (s.threads.workers.size() > 1)
+            access(a[0], n, false, true, false);
+        s.mem.havocSlice(a[0], n, ++havocSerial);
+    } else if (name == "__CPROVER_is_fresh") {
+        need(a.size() == 2 && call.getArgOperand(0)->getType()->isPointerTy() &&
+             call.getArgOperand(1)->getType()->isIntegerTy() && width(a[1]) <= 64, "is_fresh signature");
+        auto n = resize(a[1], 64);
+        ret(resize(bit(s.mem.objectValid(a[0], n, true)), bits(call.getType())));
+    } else if (name == "__tmc_assigns_begin") {
+        s.assignsScopes.push_back({s.mem.regions().size(), {}});
+    } else if (name == "__tmc_assigns_allow") {
+        need(!s.assignsScopes.empty() && a.size() == 2 && width(a[0]) == 128 && width(a[1]) <= 64, "assigns allow");
+        s.assignsScopes.back().allowed.emplace_back(a[0], resize(a[1], 64));
+    } else if (name == "__tmc_assigns_end") {
+        need(!s.assignsScopes.empty(), "assigns end");
+        s.assignsScopes.pop_back();
     } else if (name == "__assert_rtn" || name == "__assert_fail" || name == "__assert" ||
                name == "__VERIFIER_error" || f.getIntrinsicID() == Intrinsic::trap) {
         check(ctx.bool_val(false), "assertion");
@@ -1423,6 +1487,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         bool fill = name == "memset" || name == "__memset_chk" || isa<MemSetInst>(&call);
         need(width(dest) == 128 && (fill || width(src) == 128), "memory pointer");
         check(n == 0 || s.mem.valid(dest, n, 1, true), "destination bounds");
+        checkAssigns(dest, n);
         if (!fill) {
             check(n == 0 || s.mem.valid(src, n, 1, false), "source bounds");
             if (name == "memcpy" || name == "__memcpy_chk" || isa<MemCpyInst>(&call))
@@ -1541,6 +1606,7 @@ bool Machine::execute(bool inArm) {
             (void)bits(valTy);
             auto totalSize = sizeOf(valTy);
             check(s.mem.valid(p, totalSize, inst->getAlign().value(), true), "invalid write");
+            checkAssigns(p, bv(totalSize, 64));
             if (s.threads.workers.size() > 1 && !visibility.privateSlot(inst->getPointerOperand()))
                 access(p, totalSize, false, true, false);
             const std::map<unsigned, expr> *srcPtrs = nullptr;
@@ -1586,6 +1652,7 @@ bool Machine::execute(bool inArm) {
             bool pointer = valTy->isPointerTy();
             check(s.mem.valid(p, pointer ? 8 : (w + 7) / 8, inst->getAlign().value(), true),
                   "invalid write");
+            checkAssigns(p, bv(pointer ? 8 : (w + 7) / 8, 64));
             if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand()))
                 access(p,pointer ? 8 : (w+7)/8,false,true,inst->isAtomic());
             if (writes)
@@ -2054,6 +2121,9 @@ int Program::driver(const string &name, std::ostream &out) {
                               "__CPROVER_r_ok","__CPROVER_w_ok","__CPROVER_OBJECT_SIZE",
                               "__CPROVER_POINTER_OFFSET","__CPROVER_SAME_OBJECT","__CPROVER_same_object",
                               "__CPROVER_LIVE_OBJECT","__CPROVER_live_object",
+                              "__CPROVER_havoc_object","__CPROVER_havoc_slice",
+                              "__CPROVER_is_fresh","__CPROVER_precondition",
+                              "__tmc_assigns_begin","__tmc_assigns_allow","__tmc_assigns_end",
                               "__tmc.row","\01__tmc.row"}) {
                 auto *symbol = input->getNamedValue(name);
                 if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {

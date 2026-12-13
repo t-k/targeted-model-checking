@@ -1,4 +1,5 @@
 #pragma once
+#include "cprover_contracts.hpp"
 #include "ir_cache.hpp"
 #include "ir_batch.hpp"
 #include "ir_identity.hpp"
@@ -69,7 +70,36 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                "_Bool __CPROVER_same_object(const void *, const void *);\n"
                "_Bool __CPROVER_SAME_OBJECT(const void *, const void *);\n"
                "_Bool __CPROVER_live_object(const void *);\n"
-               "_Bool __CPROVER_LIVE_OBJECT(const void *);\n");
+               "_Bool __CPROVER_LIVE_OBJECT(const void *);\n"
+               "void __CPROVER_havoc_object(void *);\n"
+               "void __CPROVER_havoc_slice(void *, unsigned long);\n"
+               "_Bool __CPROVER_is_fresh(const void *, unsigned long);\n"
+               "void __CPROVER_precondition(_Bool, const char *);\n"
+               "void __tmc_assigns_begin(void);\n"
+               "void __tmc_assigns_allow(const void *, unsigned long);\n"
+               "void __tmc_assigns_end(void);\n"
+               "int __CPROVER_nondet_int(void);\n"
+               "unsigned int __CPROVER_nondet_uint(void);\n"
+               "long __CPROVER_nondet_long(void);\n"
+               "unsigned long __CPROVER_nondet_ulong(void);\n"
+               "long long __CPROVER_nondet_llong(void);\n"
+               "unsigned long long __CPROVER_nondet_ullong(void);\n");
+
+    std::vector<std::unique_ptr<Temp>> rewrittenTemps;
+    std::vector<fs::path> effectiveSources;
+    effectiveSources.reserve(sources.size());
+    for (const auto &srcPath : sources) {
+        auto text = read_file(srcPath);
+        auto [rewritten, changed] = rewriteCproverContracts(text);
+        if (changed) {
+            auto t = std::make_unique<Temp>(".tmc", ".c");
+            t->write("#line 1 \"" + fs::absolute(srcPath).string() + "\"\n" + rewritten);
+            effectiveSources.push_back(t->path);
+            rewrittenTemps.push_back(std::move(t));
+        } else {
+            effectiveSources.push_back(srcPath);
+        }
+    }
 
     auto clang = fs::path(LLVM_ROOT) / "bin/clang";
     auto mode = getenv("TMC_CLANG");
@@ -126,7 +156,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                                     std::to_string(count)};
         command.insert(command.end(),options.begin(),options.end());
         for (size_t i=0; i<count; ++i) {
-            const auto &source = i<sources.size() ? sources[i] : summary->path;
+            const auto &source = i<effectiveSources.size() ? effectiveSources[i] : summary->path;
             bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
             command.insert(command.end(),{fs::absolute(source),bitcode.back()->path});
         }
@@ -171,12 +201,12 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     }
     // Link in input order regardless of completion order; reap children before temporary files on failure.
     constexpr size_t batch = 4;
-    for (size_t start = 0; !combined && start < sources.size(); start += batch) {
+    for (size_t start = 0; !combined && start < effectiveSources.size(); start += batch) {
         std::vector<std::unique_ptr<Child>> jobs;
-        for (size_t i = start; i < sources.size() && i < start + batch; ++i) {
+        for (size_t i = start; i < effectiveSources.size() && i < start + batch; ++i) {
             bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
             auto cmd = options;
-            cmd.insert(cmd.end(), {"-o", bitcode.back()->path, "-x", "c", fs::absolute(sources[i])});
+            cmd.insert(cmd.end(), {"-o", bitcode.back()->path, "-x", "c", fs::absolute(effectiveSources[i])});
             jobs.push_back(std::make_unique<Child>(cmd, "/dev/null"));
         }
         for (size_t i = 0; i < jobs.size(); ++i) {
