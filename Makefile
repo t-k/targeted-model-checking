@@ -90,10 +90,12 @@ core-check: all | build
 	cbmc -Isrc tests/core.c --function check_pal_publish
 	cbmc -Isrc tests/core.c --function check_access
 	cbmc -Isrc tests/core.c --function check_interval
+	cbmc -Isrc tests/core.c --function check_offset
+	cbmc -Isrc tests/core.c --function check_product
 	cbmc -Isrc tests/core.c --function check_prefix
 	cbmc -Isrc tests/core.c --function check_tail --z3
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
-	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_prefix check_tail
+	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail
 
 .PHONY: pal-cache
 build/tmc-prepare-pal: tools/prepare_pal.py | build
@@ -278,7 +280,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall scan firstbyte threadscan publication timedwait tls; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow scan firstbyte threadscan publication timedwait tls; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -293,6 +295,7 @@ test-ir: all build/witness build/valid build/ir_loop build/batch build/range bui
 	python3 tests/scan.py
 	python3 tests/switch.py
 	python3 tests/armcall.py
+	python3 tests/overflow.py
 	python3 tests/flex.py
 	python3 tests/resize.py
 	python3 tests/ir.py
@@ -334,6 +337,8 @@ sanitize-ir: build/tmc
 	pict-check tests/firstbyte.pict tests/firstbyte.seed.tsv build/firstbyte.tsv
 	pict tests/scan.pict /e:tests/scan.seed.tsv >build/scan.tsv
 	pict-check tests/scan.pict tests/scan.seed.tsv build/scan.tsv
+	pict tests/overflow.pict /e:tests/overflow.seed.tsv >build/overflow.tsv
+	pict-check tests/overflow.pict tests/overflow.seed.tsv build/overflow.tsv
 	pict tests/armcall.pict /e:tests/armcall.seed.tsv >build/armcall.tsv
 	pict-check tests/armcall.pict tests/armcall.seed.tsv build/armcall.tsv
 	pict tests/switch.pict /e:tests/switch.seed.tsv >build/switch.tsv
@@ -374,6 +379,7 @@ sanitize-ir: build/tmc
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/scan.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/switch.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/armcall.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/overflow.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

@@ -34,5 +34,5 @@ done
 # F*抽出後の判定そのものを変異させ、旧仕様との全入力比較で検出する。
 tmtc analyze --mutators full --format text -j 3 \
     --build-cmd '"$CC" -std=c11 -Isrc -fsyntax-only tests/core.c' \
-    --test-cmd 'cbmc -Isrc tests/core.c --function main && cbmc -Isrc tests/core.c --function check_receipt && cbmc -Isrc tests/core.c --function check_pal_publish && cbmc -Isrc tests/core.c --function check_access && cbmc -Isrc tests/core.c --function check_interval && cbmc -Isrc tests/core.c --function check_prefix && cbmc -Isrc tests/core.c --function check_tail --z3' \
+    --test-cmd 'cbmc -Isrc tests/core.c --function main && cbmc -Isrc tests/core.c --function check_receipt && cbmc -Isrc tests/core.c --function check_pal_publish && cbmc -Isrc tests/core.c --function check_access && cbmc -Isrc tests/core.c --function check_interval && cbmc -Isrc tests/core.c --function check_offset && cbmc -Isrc tests/core.c --function check_product && cbmc -Isrc tests/core.c --function check_prefix && cbmc -Isrc tests/core.c --function check_tail --z3' \
     --parse-arg -xc --parse-arg -std=c11 --parse-arg -isysroot --parse-arg "$sdk" src/generated/TmcCore.h

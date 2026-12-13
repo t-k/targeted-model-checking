@@ -156,3 +156,17 @@ void check_tail(void) {
     assert(length==(stride==0 ? 0 : available-available%stride));
     assert(length<=available);
 }
+
+// 端点の計算を、より広い整数型で直接評価した数学的な結果と比較する。
+void check_offset(void) {
+    uint32_t base,from,to,limit;
+    int64_t result=(int64_t)base+to-from;
+    assert(TmcCore_offsetFits(base,from,to,limit)==
+           (base<=limit && result>=0 && result<=limit));
+}
+
+void check_product(void) {
+    uint8_t a,b;
+    uint16_t limit;
+    assert(TmcCore_productFits(a,b,limit)==(a*b<=limit));
+}

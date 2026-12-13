@@ -9,6 +9,20 @@ int main() {
                 for (uint64_t d=c; d<16; ++d)
                     for (char op : {'+', '-', '*'}) {
                         auto r = arithmeticRange(op, {a,b}, {c,d}, 4);
+                        for (bool sign : {false,true}) {
+                            auto biased=[&](int x){return sign && x>=8 ? x-16 : x;};
+                            bool safe=true;
+                            for (int x=a;x<=int(b);++x)
+                                for (int y=c;y<=int(d);++y) {
+                                    int u=biased(x),v=biased(y);
+                                    int z=op=='+' ? u+v : op=='-' ? u-v : u*v;
+                                    safe &= z>=(sign ? -8 : 0) && z<=(sign ? 7 : 15);
+                                }
+                            bool fits=rangeFits(op,{a,b},{c,d},4,sign);
+                            assert(!fits || safe);
+                            if (!sign || ((a>=8 || b<8) && (c>=8 || d<8)))
+                                assert(fits==safe);
+                        }
                         uint64_t low=15, high=0;
                         for (auto x=a; x<=b; ++x)
                             for (auto y=c; y<=d; ++y) {
@@ -32,6 +46,15 @@ int main() {
     auto neg=signedOrder({1ull<<63,UINT64_MAX},64);
     assert(neg.lo==0 && neg.hi==INT64_MAX);
     constexpr auto m = UINT64_MAX;
+    constexpr uint64_t top=uint64_t(1)<<63;
+    assert(rangeFits('+',{0,top-2},{1,1},64,true));
+    assert(!rangeFits('+',{0,top-1},{1,1},64,true));
+    assert(!rangeFits('-',{top,top},{1,1},64,true));
+    assert(rangeFits('*',{top,top},{1,1},64,true));
+    assert(!rangeFits('*',{top,top},{m,m},64,true));
+    assert(!rangeFits('*',{m,m},{2,2},64,false));
+    assert(rangeFits('*',{0,m},{0,0},64,true));
+    assert(!rangeFits('+',{0,m},{1,1},64,false));
     auto sum = arithmeticRange('+',{m-1,m},{2,2},64);
     assert(sum.lo==0 && sum.hi==1);
     auto product = arithmeticRange('*',{m,m},{1,2},64);
