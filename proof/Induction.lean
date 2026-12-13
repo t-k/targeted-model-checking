@@ -77,3 +77,23 @@ theorem summary {S : Type} (step : S → S) (initial : S)
     rw [Nat.repeat, ih (by omega), triangle, preserved n _ (by omega)]
 
 end Tmc
+
+namespace Tmc
+
+-- 開始地点から比較対象までの距離をgapとし、等号の有無で反復範囲を切り替える。
+theorem strictCount (k gap stride : Nat) (positive : 0 < stride) :
+    k < (gap + stride - 1) / stride ↔ k * stride < gap := by
+  rw [Nat.lt_iff_add_one_le, Nat.le_div_iff_mul_le positive, Nat.succ_mul]
+  omega
+
+theorem inclusiveCount (k gap stride : Nat) (positive : 0 < stride) :
+    k < (gap + stride) / stride ↔ k * stride ≤ gap := by
+  rw [Nat.lt_iff_add_one_le, Nat.le_div_iff_mul_le positive, Nat.succ_mul]
+  omega
+
+-- 最終更新までの距離が残りの範囲に収まれば、途中で折り返すこともない。
+theorem noWrap (k count stride room : Nat) (within : k ≤ count)
+    (last : count * stride ≤ room) : k * stride ≤ room :=
+  Nat.le_trans (Nat.mul_le_mul_right stride within) last
+
+end Tmc

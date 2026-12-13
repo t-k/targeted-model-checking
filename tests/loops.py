@@ -88,3 +88,7 @@ check('unsigned s=0;for(unsigned i=0;i<x;++i){s+=i;}__CPROVER_assert(2u*s==x*(x-
 check('unsigned s=0;for(unsigned i=0;i<x;++i){s+=i;}__CPROVER_assert(2u*s==x*(x+1u),"symbolic");',10)
 check('unsigned s=0;for(unsigned i=0;i<x;++i){for(unsigned j=0;j<=i;++j){s++;}}'
       '__CPROVER_assert(2u*s==x*(x+1u),"nested");')
+check('unsigned s=0u;for(unsigned i=0;i<x;i++){s+=s;}__CPROVER_assert(s==0,"zero invariant");')
+check('unsigned s=0u;for(unsigned i=0;i<x;i++){s+=s;}__CPROVER_assert(s!=0,"zero invariant");',10)
+check('__CPROVER_assume(x<4294967295u);unsigned s=0;for(unsigned i=0;i<=x;++i){s++;}'
+      '__CPROVER_assert(s==x+1u,"assumed termination");')
