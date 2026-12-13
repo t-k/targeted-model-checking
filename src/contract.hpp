@@ -38,14 +38,29 @@ inline string typedefs() {
 
 struct Module {
     string name, parameters, arguments, body, summary, result;
+    std::vector<string> conditions;
 
-    string function(const string &symbol, bool use_summary) const {
+    // 等価性は適用範囲だけで示す。公開関数では呼び出しごとにその範囲を検査する。
+    string requirements(bool assume) const {
+        string out;
+        for (size_t i=0; i<conditions.size(); ++i) {
+            if (assume)
+                out += "__CPROVER_assume(" + conditions[i] + "); ";
+            else
+                out += "__CPROVER_assert(" + conditions[i] + ", \"" + name +
+                       " requires " + std::to_string(i+1) + "\"); ";
+        }
+        return out;
+    }
+
+    string function(const string &symbol, bool use_summary, bool exported=false) const {
         return result + " " + symbol + "(" + parameters + ") { " +
-               (use_summary ? "return " + summary + ";" : body) + " }\n";
+               (exported ? requirements(false) : "") + (use_summary ? "return " + summary + ";" : body) + " }\n";
     }
     string equivalence() const {
         return typedefs() + function("tmc_original", false) + function("tmc_summary", true) +
-               "void tmc_compare(" + parameters + ") { __CPROVER_assert(tmc_original(" + arguments +
+               "void tmc_compare(" + parameters + ") { " + requirements(true) +
+               "__CPROVER_assert(tmc_original(" + arguments +
                ") == tmc_summary(" + arguments + "), \"contract\"); }\n";
     }
 };
@@ -53,6 +68,7 @@ struct Module {
 class Parser {
     string_view rest;
     std::set<string> names;
+    bool inCondition = false, guarded = false;
     [[noreturn]] static void reject() { throw runtime_error("unsupported PAL module"); }
 
     void spaces() {
@@ -139,7 +155,8 @@ class Parser {
         spaces();
         auto start = rest;
         term(depth);
-        while (take("+") || take("-") || take("*") || take("&") || take("|") || take("^") ||
+        while ((inCondition && (take("&&") || take("||"))) ||
+               (guarded && (take("/") || take("%"))) || take("+") || take("-") || take("*") || take("&") || take("|") || take("^") ||
                take("<<") || take(">>") || take("<=") || take(">=") || take("<") || take(">") ||
                take("==") || take("!="))
             term(depth);
@@ -172,6 +189,14 @@ class Parser {
             m.arguments += arg;
         } while (take(","));
         expect(")");
+        while (take("_requires")) {
+            expect("(");
+            inCondition = true;
+            m.conditions.push_back(expression());
+            inCondition = false;
+            expect(")");
+            guarded = true;
+        }
         expect("_ensures");
         expect("(");
         expect("return");
@@ -240,7 +265,7 @@ inline string contract(const fs::path &path, bool full, const fs::path &bin,bool
         } else {
             Temp input(".tmc", ".c"), log(".tmc");
             input.write(source);
-            if (run({"/bin/sh", script, input.path, name}, log.path)) {
+            if (run({"/bin/sh", script, input.path, name, std::to_string(module.conditions.size())}, log.path)) {
                 std::cerr << read_file(log.path);
                 throw runtime_error("PAL proof failed");
             }
@@ -259,5 +284,5 @@ inline string contract(const fs::path &path, bool full, const fs::path &bin,bool
             std::cout << "PROVED " << name << '\n';
         }
     }
-    return pal_contract::typedefs() + module.function(name, !full);
+    return pal_contract::typedefs() + module.function(name, !full, true);
 }
