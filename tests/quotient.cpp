@@ -34,6 +34,23 @@ int main() {
         assert(ir::ordered(x,variable,true).to_string().find("bvudiv")==std::string::npos);
         if (w==32)
             assert(ir::unsignedQuotient(q.simplify()));
+        auto product=z3::ule(x*d,n);
+        auto simple=z3::ule(x,q);
+        auto shared=product && simple && z3::ult(n,q);
+        assert(z3::eq(ir::reduceQuotient(simple),simple));
+        assert(z3::eq(ir::reduceQuotient(shared),shared));
+        assert(z3::eq(ir::reduceQuotient(product),product));
+        assert(z3::eq(ir::reduceQuotient(product && simple,1),product && simple));
+        for (auto test : {simple,z3::ult(x,q),z3::uge(x,q),z3::ugt(x,q)}) {
+            auto original=(product==test) && test;
+            auto reduced=ir::reduceQuotient(original);
+            assert(reduced.to_string().find("bvudiv")==std::string::npos);
+            if (w<=5) {
+                z3::solver solver(ctx);
+                solver.add(original!=reduced);
+                assert(solver.check()==z3::unsat);
+            }
+        }
         // 既に定数除算や商どうしの比較なら同じ式を残す。
         auto c=z3::udiv(n,ctx.bv_val(1,w));
         assert(z3::eq(ir::ordered(x,c,true),z3::ult(x,c)));

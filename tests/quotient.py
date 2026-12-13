@@ -48,6 +48,8 @@ def source(op,side,kind,bad=False,mask=15):
             f'__CPROVER_assert(({left}{symbol}{right}){"!=" if bad else "=="}{pred},"quotient");}}')
 
 
+shared='void check(unsigned a,unsigned b,unsigned n,unsigned z){unsigned q=n/(z|1u);__CPROVER_assume(a<=b);__CPROVER_assume(b<=q);__CPROVER_assert(a<=q,"mono");}'
+
 if len(sys.argv)>1:
     for engine in ("native","llvm"):
         bins=[Path(x).resolve() for x in sys.argv[1:]]
@@ -66,6 +68,7 @@ for row in rows:
     if kind!="zero":
         run(source(op,side,kind,True),engine,10)
 for engine in ("native","llvm"):
+    run(shared,engine,0)
     run('void check(unsigned x,unsigned y){__CPROVER_assert(y==0u||x/y<=x,"guard");}',engine,0)
     run('void check(unsigned x,unsigned d){__CPROVER_assume(d>1u);__CPROVER_assert((x<=0u/d)==(x*d<=0u),"variable wrap");}',engine,10)
     run('void check(unsigned x){__CPROVER_assert((x<=0u/2u)==(x*2u<=0u),"wrap");}',engine,10)
