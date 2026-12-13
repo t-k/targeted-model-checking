@@ -143,6 +143,7 @@ int main(int argc,char **argv) {
         bounds.add(z3::ule(start,extent));
         bounds.add(tail.extract(95,64)!=start || tail.extract(63,0)!=parent.extract(63,0) ||
                    z3::ugt(tail.extract(127,96),extent) || z3::ult(tail.extract(127,96),start) ||
+                   extent-tail.extract(127,96)!=z3::urem(extent-start,word(stride)) ||
                    z3::uge(extent-tail.extract(127,96),word(stride)));
         assert(bounds.check()==z3::unsat);
         auto fixed = ir::Memory::tail(address(1,1,17,4),stride);

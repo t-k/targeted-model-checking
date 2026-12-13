@@ -1025,6 +1025,17 @@ bool Machine::execute() {
         }
         output(integerCompare(inst->getPredicate(), a, b));
     } else if (auto *inst = dyn_cast<BinaryOperator>(current)) {
+        auto *wrap = dyn_cast<OverflowingBinaryOperator>(inst);
+        if (pointerDifference(inst)) {
+            auto left = eval(cast<PtrToIntOperator>(inst->getOperand(0))->getPointerOperand());
+            auto right = eval(cast<PtrToIntOperator>(inst->getOperand(1))->getPointerOperand());
+            check(left.extract(127,32) == right.extract(127,32) &&
+                  s.mem.valid(left,0,1,false) && s.mem.valid(right,0,1,false),
+                  "difference outside same array");
+            output(binary(Instruction::Sub, resize(left.extract(31,0),64), resize(right.extract(31,0),64),
+                          wrap && wrap->hasNoSignedWrap(), wrap && wrap->hasNoUnsignedWrap(), verify));
+            return true;
+        }
         auto a = arg(0), b = arg(1);
         if (inst->getType()->isFloatingPointTy()) {
             auto x = fp(a), y = fp(b);
@@ -1036,14 +1047,6 @@ bool Machine::execute() {
             default: throw std::domain_error("floating-point operation");
             }
             return true;
-        }
-        auto *wrap = dyn_cast<OverflowingBinaryOperator>(inst);
-        if (pointerDifference(inst)) {
-            auto left = eval(cast<PtrToIntOperator>(inst->getOperand(0))->getPointerOperand());
-            auto right = eval(cast<PtrToIntOperator>(inst->getOperand(1))->getPointerOperand());
-            check(left.extract(127,32) == right.extract(127,32) &&
-                  s.mem.valid(left,0,1,false) && s.mem.valid(right,0,1,false),
-                  "difference outside same array");
         }
         if (auto *exact = dyn_cast<PossiblyExactOperator>(inst); exact && exact->isExact()) {
             need(inst->getOpcode() == Instruction::SDiv && pointerDifference(inst->getOperand(0)) &&
@@ -1058,9 +1061,8 @@ bool Machine::execute() {
     } else if (auto *inst = dyn_cast<CastInst>(current)) {
         auto op = inst->getOpcode();
         if (op == Instruction::PtrToInt) {
-            // アドレスの数値は公開せず、同一配列の差の計算だけに位置を渡す。
+            // 減算時に両方のポインタを直接評価する。アドレスの整数値は作らない。
             need(inst->hasOneUse() && pointerDifference(*inst->user_begin()), "unsupported address cast");
-            output(resize(arg(0).extract(31,0),64));
             return true;
         }
         if (op == Instruction::BitCast && !inst->getType()->isPointerTy() &&
