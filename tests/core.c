@@ -72,6 +72,16 @@ void check_arm_call(void) {
     assert(accepted==(declared && !bundles && (((assertion || overflow) && arity==2) || (assumption && arity==1))));
 }
 
+void check_stack(void) {
+    uint64_t mark,current;
+    uint64_t depth=TmcCore_stackDepth(mark,current);
+    assert((depth!=UINT64_MAX)==(mark!=0 && mark-1<=current));
+    if (depth!=UINT64_MAX) {
+        assert(depth<=current);
+        assert(depth+1==mark);
+    }
+}
+
 void check_coefficient(void) {
     uint64_t x,mask;
     uint64_t n=TmcCore_negMagnitude(x,mask);
@@ -115,6 +125,7 @@ int main(void) {
     check_widen();
     check_arm();
     check_arm_call();
+    check_stack();
     check_coefficient();
     check_quotient();
     check_calls();

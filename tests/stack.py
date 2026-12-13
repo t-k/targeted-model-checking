@@ -1,0 +1,66 @@
+"""可変長配列の寿命を単独、入れ子、再入、呼び出しで照合する。"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+root=Path(__file__).resolve().parents[1]
+tmc=Path(os.environ.get("TMC_IR_TEST",root/"build/tmc")).resolve()
+decl='#define A(x) __CPROVER_assert((x),"stack")\n'
+def check(source,code=0,reason="",reference=True,external=False):
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/"scope.c"
+        path.write_text(decl+source)
+        env=dict(os.environ,PATH="/bin:/usr/bin")
+        if external:
+            env["TMC_CLANG"]="external"
+        p=subprocess.run([tmc,"--engine","independent","--stats",path,"check"],cwd=tmp,
+                         text=True,capture_output=True,env=env,timeout=25)
+        output=p.stdout+p.stderr
+        assert p.returncode==code and reason in output,(source,output)
+        assert {0:"PASS check",10:"Trace for check",124:"UNKNOWN"}[code] in output,output
+        if reference:
+            r=subprocess.run(["cbmc",path,"--function","check","--unwind","8",
+                              "--unwinding-assertions","--slice-formula"],cwd=tmp,
+                             text=True,capture_output=True,timeout=30)
+            assert r.returncode==code,(source,r.stdout[-800:],r.stderr)
+        return output
+
+rows=(root/"build/stack.tsv").read_text().splitlines()[1:]
+for row in rows:
+    scope,kind,outcome=row.split()
+    t={"byte":"unsigned char","word":"unsigned","wide":"unsigned long long"}[kind]
+    head=f"typedef {t} T;"
+    init="void check(unsigned n){__CPROVER_assume(n>0 && n<=8); T *p=0; T outer[n];outer[n-1]=42;"
+    work="T a[n]; a[n-1]=7; A(a[n-1]==7);"
+    if outcome=="bounds":
+        work+="a[n]=9;"
+    if scope=="call":
+        head+="void f(unsigned n,T **p){"+work+"*p=a;}"
+        body="f(n,&p);"
+    elif scope=="loop":
+        body="for(unsigned i=0;i<2;++i){"+work+"if(!i)p=a;}"
+    elif scope=="nested":
+        body="{T b[n];b[0]=11;{"+work+"p=a;}A(b[0]==11);}"
+    else:
+        body="{"+work+"p=a;}"
+    tail="A(outer[n-1]==42);"+("A(p[0]==7);" if outcome=="expired" else "")+"}"
+    check(head+init+body+tail,0 if outcome=="valid" else 10,
+          "invalid read" if outcome=="expired" else "",outcome!="expired")
+print("Stack scopes passed",len(rows))
+
+check("void check(int n){__CPROVER_assume(n<=0); int a[n];}",10,"UBSan",False)
+check("void check(unsigned n){__CPROVER_assume(n==0); int a[n];}",10,"UBSan",False)
+check("void check(unsigned n){__CPROVER_assume(n>0); long long a[n];}",124,"stack allocation too large",False)
+check("void check(unsigned n){__CPROVER_assume(n>0 && n<10); int a[n][3]; a[n-1][2]=7; A(a[n-1][2]==7);}",external=True)
+check("void check(unsigned n){__CPROVER_assume(n>0 && n<10);int a[n]; a[0]=1; {int b[n]; b[0]=2;} A(a[0]==1);}")
+check("void check(unsigned n){__CPROVER_assume(n>0 && n<10);unsigned *p;{unsigned a[n];p=a;a[0]=9;} {unsigned b[n]; b[0]=7;A(*p==9);}}",10,"invalid read",False)
+check("""#include <stdlib.h>
+void check(unsigned n){__CPROVER_assume(n>0 && n<8);unsigned *p;
+{unsigned a[n];a[0]=1;p=malloc(sizeof(*p));__CPROVER_assume(p!=0);*p=a[0];}
+A(*p==1);free(p);}""")
+check("""#include <pthread.h>
+void *worker(void *p){unsigned n=*(unsigned*)p; {unsigned local[n];local[0]=9;A(local[0]==9);}return 0;}
+void check(unsigned n){__CPROVER_assume(n>0 && n<8);unsigned outer[n];outer[0]=n;
+pthread_t t;pthread_create(&t,0,worker,&n);pthread_join(t,0);A(outer[0]==n);}""",reference=False)
+print("Stack bounds, outer storage, lifetimes and threads passed")

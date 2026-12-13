@@ -1,0 +1,6 @@
+Scope	Type	Outcome
+block	word	valid
+nested	word	expired
+loop	byte	expired
+call	wide	valid
+block	wide	bounds

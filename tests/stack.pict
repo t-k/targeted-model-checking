@@ -1,0 +1,3 @@
+Scope: block,nested,loop,call
+Type: byte,word,wide
+Outcome: valid,bounds,expired
