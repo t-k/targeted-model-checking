@@ -58,6 +58,7 @@ proof: all | build
 bench: all build/simd
 	build/simd --bench
 	python3 tests/bench.py
+	python3 tests/ir_bench.py
 
 TMFSTAR ?= tmfstar
 .PHONY: mutation sanitize

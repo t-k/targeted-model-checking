@@ -15,8 +15,8 @@ def check(source, code=0, name="check", bound=8, reference=True, extra=()):
     p = run(args, cwd=tmp, env=env, capture_output=True, text=True)
     assert p.returncode == code, (source, p)
     assert not (work/"cbmc-invoked").exists()
-    assert {0: ("PASS ", "HIT "), 10: ("FAIL ",), 124: ("UNKNOWN",), 2: ("",)}[code] and any(
-        t in p.stdout+p.stderr for t in {0: ("PASS ", "HIT "), 10: ("FAIL ",), 124: ("UNKNOWN",), 2: ("",)}[code])
+    expected = {0: ("PASS ", "HIT "), 10: ("FAIL ",), 124: ("UNKNOWN",), 2: ("",)}
+    assert any(t in p.stdout+p.stderr for t in expected[code]), p
     if reference:
         r = run(["cbmc", case, "--function", name, "--unwind", str(bound), "--unwinding-assertions",
                  "--slice-formula"], cwd=work, capture_output=True, text=True, timeout=30)
@@ -99,3 +99,18 @@ with TemporaryDirectory() as tmp:
     check('void check(void){int a[2];int *q=a; *q=42; int *p=q+1;'
           '__CPROVER_assert(p-1==q,"same");}')
 print("Conditional checks, provenance and subobject bounds passed")
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    case = work/"merge.c"
+    branches = "".join(f"if(n & {1<<i}u){{v={i}u;}}" for i in range(24))
+    out=check(body('unsigned v=0u;'+branches+'__CPROVER_assert(v<=23u,"join");'))
+    assert "joins=24" in out and "paths=1 " in out, out
+    check(body('unsigned v=0u;'+branches+'__CPROVER_assert(v<23u,"bad join");'),10)
+    check(body('int a,b; int *p; if(n){p=&a;}else{p=&b;} *p=7;'
+               '__CPROVER_assert((n?a:b)==7,"merged pointer");'))
+    check(body('int a,b; int *p; if(n){p=&a;}else{p=&b;} *p=7;'
+               '__CPROVER_assert((n?a:b)!=7,"merged pointer");'),10)
+    check(body('unsigned a[1];unsigned *p=a; if(n){p[1]=1;}else{*p=2;}'),10)
+    check(body('unsigned a[1];unsigned *p=a; if(n){p[0]=1;}else{p[1]=2;}'),10)
+print("IR branch merging and both-side safety checks passed")

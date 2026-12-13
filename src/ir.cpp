@@ -54,7 +54,7 @@ class Machine {
     std::map<const Function *, std::unique_ptr<LoopInfo>> loops;
     std::map<string, expr> inputs;
     const Instruction *current = nullptr;
-    unsigned bound, steps = 0, queries = 0, paths = 0;
+    unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats;
     Frame &frame() { return s.frames.back(); }
     expr bv(uint64_t n, unsigned bits = 64) { return ctx.bv_val(n, bits); }
@@ -108,40 +108,40 @@ class Machine {
     }
     void limit(const expr &condition, const string &why) { need(!possible(s.guard && !condition), why); }
     expr address(const GEPOperator &gep) {
-        auto p=eval(gep.getPointerOperand());
-        auto *ty=gep.getSourceElementType();
-        auto move=[&](const expr &amount) {
-            p=s.mem.advance(p,amount,[&](auto pred,auto why){check(pred,why);});
+        auto p = eval(gep.getPointerOperand());
+        auto *ty = gep.getSourceElementType();
+        auto move = [&](const expr &amount) {
+            p = s.mem.advance(p, amount, [&](auto pred, auto why) { check(pred, why); });
         };
         // 構造体メンバーや多次元配列の行は、親の末尾までアクセスできない。
-        auto narrow=[&](uint64_t length) {
-            need(length<=UINT32_MAX,"subobject size");
-            check(s.mem.valid(p,length,1,false),"subobject outside parent");
-            auto begin=p.extract(31,0);
-            p=z3::concat(begin+bv(length,32),z3::concat(begin,p.extract(63,0))).simplify();
+        auto narrow = [&](uint64_t length) {
+            need(length <= UINT32_MAX, "subobject size");
+            check(s.mem.valid(p, length, 1, false), "subobject outside parent");
+            auto begin = p.extract(31, 0);
+            p = z3::concat(begin + bv(length, 32), z3::concat(begin, p.extract(63, 0))).simplify();
         };
-        bool first=true;
-        for(auto &idx:gep.indices()) {
-            auto i=eval(idx);
-            need(width(i)<=64,"wide pointer index");
-            if(!first) {
-                if(auto *st=dyn_cast<StructType>(ty)) {
-                    auto field=concrete(i);
-                    need(field<st->getNumElements(),"struct index");
-                    move(bv(layout.getStructLayout(st)->getElementOffset(field),128));
-                    ty=st->getElementType(field);
-                    need(sizeOf(ty)>0,"flexible array member");
+        bool first = true;
+        for (auto &idx : gep.indices()) {
+            auto i = eval(idx);
+            need(width(i) <= 64, "wide pointer index");
+            if (!first) {
+                if (auto *st = dyn_cast<StructType>(ty)) {
+                    auto field = concrete(i);
+                    need(field < st->getNumElements(), "struct index");
+                    move(bv(layout.getStructLayout(st)->getElementOffset(field), 128));
+                    ty = st->getElementType(field);
+                    need(sizeOf(ty) > 0, "flexible array member");
                     narrow(sizeOf(ty));
                     continue;
                 }
-                auto *array=dyn_cast<ArrayType>(ty);
-                need(array && array->getNumElements(),"non-array subscript");
+                auto *array = dyn_cast<ArrayType>(ty);
+                need(array && array->getNumElements(), "non-array subscript");
                 narrow(sizeOf(ty));
-                ty=array->getElementType();
+                ty = array->getElementType();
             }
-            first=false;
-            need(sizeOf(ty)<=UINT32_MAX,"large pointer stride");
-            move(resize(i,128,true)*bv(sizeOf(ty),128));
+            first = false;
+            need(sizeOf(ty) <= UINT32_MAX, "large pointer stride");
+            move(resize(i, 128, true) * bv(sizeOf(ty), 128));
         }
         return p;
     }
@@ -152,7 +152,7 @@ class Machine {
             return ctx.bv_val(digits.c_str(), bits(i->getType()));
         }
         if (isa<ConstantPointerNull>(v))
-            return bv(0,128);
+            return bv(0, 128);
         if (auto *g = dyn_cast<GlobalVariable>(v)) {
             need(globals.count(g), "unresolved global");
             return globals.at(g);
@@ -170,7 +170,7 @@ class Machine {
         if (isa<UndefValue>(v))
             return;
         if (t->isIntegerTy() || t->isPointerTy()) {
-            s.mem.write(p, eval(v),t->isPointerTy());
+            s.mem.write(p, eval(v), t->isPointerTy());
             return;
         }
         if (auto *st = dyn_cast<StructType>(t)) {
@@ -178,14 +178,14 @@ class Machine {
             for (unsigned i = 0; i < st->getNumElements(); ++i) {
                 auto *element = v->getAggregateElement(i);
                 need(element, "struct initializer");
-                initialize((p + bv(desc->getElementOffset(i),128)).simplify(), element);
+                initialize((p + bv(desc->getElementOffset(i), 128)).simplify(), element);
             }
         } else if (auto *a = dyn_cast<ArrayType>(t)) {
             need(a->getNumElements() <= 65536, "initializer budget");
             for (unsigned i = 0; i < a->getNumElements(); ++i) {
                 auto *element = v->getAggregateElement(i);
                 need(element, "array initializer");
-                initialize((p + bv(i * sizeOf(a->getElementType()),128)).simplify(), element);
+                initialize((p + bv(i * sizeOf(a->getElementType()), 128)).simplify(), element);
             }
         } else
             throw std::domain_error("global type");
@@ -247,6 +247,59 @@ class Machine {
             bind(v, x);
         f.pc = &*dest->getFirstNonPHIIt();
     }
+    // 両腕が直線的に同一点へ到達する場合、別々に安全性を検査してから合流する。
+    // 呼び出し・生存期間の変化・ループの出入りはこの経路には含めない。
+    bool join(const BranchInst &branch, const expr &cond) {
+        if (cond.simplify().is_true() || cond.simplify().is_false())
+            return false;
+        auto *from = branch.getParent();
+        auto *left = branch.getSuccessor(0), *right = branch.getSuccessor(1);
+        auto *li = loops.at(frame().function).get();
+        auto *loop = li->getLoopFor(from);
+        auto compatible = [&](const BasicBlock *block) {
+            return block != from && li->getLoopFor(block) == loop && !li->isLoopHeader(block);
+        };
+        if (left == right || !compatible(left) || !compatible(right))
+            return false;
+        auto target = [](const BasicBlock *arm) -> const BasicBlock * {
+            auto *br = dyn_cast<BranchInst>(arm->getTerminator());
+            if (!br || !br->isUnconditional())
+                return nullptr;
+            for (auto &inst : *arm)
+                if (isa<CallBase, AllocaInst>(inst))
+                    return nullptr;
+            return br->getSuccessor(0);
+        };
+        auto *a = target(left), *b = target(right);
+        auto *end = a == right ? right : b == left ? left : a == b ? a : nullptr;
+        if (!end || !compatible(end))
+            return false;
+        auto guard = s.guard;
+        auto arm = [&](const BasicBlock *start, const expr &when) {
+            s.guard = (guard && when).simplify();
+            enter(start, from);
+            if (start != end) {
+                while (frame().pc->getParent() == start) {
+                    need(execute(), "unexpected return during join");
+                }
+            }
+            need(frame().pc->getParent() == end, "invalid branch join");
+        };
+        // 腕が到達不能でも通常の検査は経路条件つきなので誤った反例を報告しない。
+        auto before = s;
+        arm(left, cond);
+        auto yes = std::move(s);
+        s = std::move(before);
+        arm(right, !cond);
+        s.guard = guard;
+        s.mem.merge(cond, yes.mem);
+        for (auto &phi : end->phis()) {
+            auto &no = frame().values.at(&phi);
+            no = z3::ite(cond, yes.frames.back().values.at(&phi), no).simplify();
+        }
+        ++joins;
+        return true;
+    }
     void choose(const std::vector<std::pair<expr, const BasicBlock *>> &edges) {
         auto *from = current->getParent();
         std::optional<State> first;
@@ -298,7 +351,8 @@ class Machine {
     }
     ~Machine() {
         if (stats)
-            std::cerr << "llvm steps=" << steps << " paths=" << paths << " queries=" << queries << "\n";
+            std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
+                      << " queries=" << queries << "\n";
     }
 };
 
@@ -348,7 +402,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         auto p = s.mem.allocate(n, Storage::Heap, 16, name == "calloc");
         auto ok = fresh("allocation", 1) != 0;
         s.mem.object(p).live = ok;
-        ret(z3::ite(ok, p, bv(0,128)));
+        ret(z3::ite(ok, p, bv(0, 128)));
     } else if (name == "free") {
         need(a.size() == 1 && width(a.front()) == 128, "free signature");
         check(s.mem.freeable(a[0]), "invalid free");
@@ -366,17 +420,19 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             if (!fill) {
                 check(s.mem.valid(src, n, 1, false), "source bounds");
                 if (name == "memcpy" || isa<MemCpyInst>(&call))
-                    check(z3::ule(resize(dest,64)+bv(n),resize(src,64)) || z3::ule(resize(src,64)+bv(n),resize(dest,64)),
+                    check(z3::ule(resize(dest, 64) + bv(n), resize(src, 64)) ||
+                              z3::ule(resize(src, 64) + bv(n), resize(dest, 64)),
                           "overlapping memcpy");
             }
             auto before = s.mem;
             for (unsigned i = 0; i < n; ++i) {
-                auto destination=(dest+bv(i,128)).simplify();
-                if(fill) s.mem.write(destination,resize(src,8));
+                auto destination = (dest + bv(i, 128)).simplify();
+                if (fill)
+                    s.mem.write(destination, resize(src, 8));
                 else {
-                    auto source=(src+bv(i,128)).simplify();
-                    auto tag=before.tag(source);
-                    s.mem.write(destination,before.read(source,1),false,&tag);
+                    auto source = (src + bv(i, 128)).simplify();
+                    auto tag = before.tag(source);
+                    s.mem.write(destination, before.read(source, 1), false, &tag);
                 }
             }
         }
@@ -413,24 +469,26 @@ bool Machine::execute() {
         auto value = arg(0), p = arg(1);
         unsigned w = bits(inst->getValueOperand()->getType());
         need(width(value) == w, "store width");
-        bool pointer=inst->getValueOperand()->getType()->isPointerTy();
-        check(s.mem.valid(p,pointer?8:(w+7)/8,inst->getAlign().value(),true),"invalid write");
-        s.mem.write(p,value,pointer);
+        bool pointer = inst->getValueOperand()->getType()->isPointerTy();
+        check(s.mem.valid(p, pointer ? 8 : (w + 7) / 8, inst->getAlign().value(), true),
+              "invalid write");
+        s.mem.write(p, value, pointer);
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
         need(inst->isSimple(), "atomic or volatile load");
-        bool pointer=inst->getType()->isPointerTy();
-        auto w=bits(inst->getType()), n=pointer?8:(w+7)/8;
+        bool pointer = inst->getType()->isPointerTy();
+        auto w = bits(inst->getType()), n = pointer ? 8 : (w + 7) / 8;
         auto p = arg(0);
         check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
-        output(resize(s.mem.load(p,n,pointer,[&](auto cond,auto why){limit(cond,why);}),w));
+        output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w));
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));
     } else if (auto *inst = dyn_cast<ICmpInst>(current)) {
         auto a = arg(0), b = arg(1);
         if (inst->getOperand(0)->getType()->isPointerTy() && !inst->isEquality())
             check(a.extract(63, 32) == b.extract(63, 32), "comparison of unrelated pointers");
-        if(inst->getOperand(0)->getType()->isPointerTy()) {
-            a=resize(a,64); b=resize(b,64);
+        if (inst->getOperand(0)->getType()->isPointerTy()) {
+            a = resize(a, 64);
+            b = resize(b, 64);
         }
         output(compare(inst->getPredicate(), a, b));
     } else if (auto *inst = dyn_cast<BinaryOperator>(current)) {
@@ -486,7 +544,8 @@ bool Machine::execute() {
             enter(inst->getSuccessor(0), inst->getParent());
         else {
             auto cond = eval(inst->getCondition()) != 0;
-            choose({{cond, inst->getSuccessor(0)}, {!cond, inst->getSuccessor(1)}});
+            if (!join(*inst, cond))
+                choose({{cond, inst->getSuccessor(0)}, {!cond, inst->getSuccessor(1)}});
         }
     } else if (auto *inst = dyn_cast<SwitchInst>(current)) {
         auto value = eval(inst->getCondition());
