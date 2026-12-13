@@ -1,0 +1,6 @@
+Origin	Type	Index
+direct	word	after
+direct	word	first
+parameter	wide	before
+deref	byte	end
+parameter	word	last

@@ -104,3 +104,30 @@ call void @llvm.stackrestore.p0(ptr %empty)
 call void @llvm.stackrestore.p0(ptr %inner)""",124,"invalid stack depth")
 raw("%v = ptrtoint ptr %empty to i64",124,"observable stack save")
 print("Stack token identity and lifetime restart passed")
+
+rows=(root/"build/row.tsv").read_text().splitlines()[1:]
+for row in rows:
+    origin,kind,index=row.split()
+    t={"byte":"unsigned char","word":"unsigned","wide":"unsigned long long"}[kind]
+    p="*(a+1)" if origin=="deref" else "a[1]"
+    at={"first":"0","last":"n-1","before":"-1","after":"n"}.get(index)
+    body=f"T *p={p};"
+    if index=="end":
+        body+="T *end=p+n; A(end-p==n);"
+    else:
+        body+=f"p[{at}]=7; A(p[{at}]==7);"
+    head=f"typedef {t} T;"
+    if origin=="parameter":
+        head+="void f(unsigned n,T a[][n]){"+body+"}"
+        body="f(n,a);"
+    source=head+"void check(unsigned n){__CPROVER_assume(n>0&&n<5);T a[3][n];"+body+"}"
+    invalid=index in ("before","after")
+    check(source,10 if invalid else 0,reference=False)
+print("Variable row bounds passed",len(rows))
+check("void check(unsigned n){__CPROVER_assume(n==2);unsigned a[n][n];unsigned *p=a[0];p[n]=1;}",10,"invalid write",False)
+check("void check(unsigned n){__CPROVER_assume(n==3);unsigned a[3][n];unsigned (*p)[n]=&a[0];p[2][1]=42;A(a[2][1]==42);}",reference=False)
+check("void check(unsigned n){__CPROVER_assume(n==3);unsigned a[n*n];unsigned *p=a+n;p[n]=5;A(a[2*n]==5);}")
+check("void check(unsigned n){__CPROVER_assume(n==2);int a[3][n++];unsigned i=1;int *p=a[i++];p[1]=42;A(n==3&&i==2&&a[1][1]==42);}",reference=False)
+check("void check(unsigned n){__CPROVER_assume(n==2);int a[2][n][n];int *p=a[0][0];A(p[n]==0);}",10,"invalid read",False)
+check("#define ROW(a,i) ((a)[i])\nvoid check(unsigned n){__CPROVER_assume(n==2);int a[2][n];int *p=ROW(a,0);n=1;p[1]=1;A(p[1]==1);}",reference=False)
+print("Row addresses, side effects, nested rows and flat arrays passed")

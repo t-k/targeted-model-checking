@@ -300,7 +300,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear stack scan firstbyte threadscan publication timedwait tls; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear stack row scan firstbyte threadscan publication timedwait tls; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -362,6 +362,8 @@ sanitize-ir: build/tmc
 	pict-check tests/scan.pict tests/scan.seed.tsv build/scan.tsv
 	pict tests/stack.pict /e:tests/stack.seed.tsv >build/stack.tsv
 	pict-check tests/stack.pict tests/stack.seed.tsv build/stack.tsv
+	pict tests/row.pict /e:tests/row.seed.tsv >build/row.tsv
+	pict-check tests/row.pict tests/row.seed.tsv build/row.tsv
 	pict tests/linear.pict /e:tests/linear.seed.tsv >build/linear.tsv
 	pict-check tests/linear.pict tests/linear.seed.tsv build/linear.tsv
 	pict tests/quotient.pict /e:tests/quotient.seed.tsv >build/quotient.tsv

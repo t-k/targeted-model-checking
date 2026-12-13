@@ -1,0 +1,3 @@
+Origin: direct,parameter,deref
+Type: byte,word,wide
+Index: first,last,before,after,end
