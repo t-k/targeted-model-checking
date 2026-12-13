@@ -55,7 +55,7 @@ TmcCore_access(
 )
 {
   uint64_t finish = (uint64_t)off + (uint64_t)width;
-  bool aligned = align <= 1U || (off & align - 1U) == 0U;
+  bool aligned = align == 0U || (off & align - 1U) == 0U;
   return
     live && !(write && readonly) && lo <= off && finish <= (uint64_t)hi && finish <= size &&
       align <= available

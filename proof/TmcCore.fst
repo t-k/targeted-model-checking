@@ -40,10 +40,10 @@ let access (off lo hi width:W.t) (size:U.t) (align available:W.t)
       live /\ ~(write /\ readonly) /\ W.v lo <= W.v off /\
       W.v off + W.v width <= W.v hi /\ W.v off + W.v width <= U.v size /\
       W.v align <= W.v available /\
-      (if W.v align <= 1 then True else FStar.UInt.logand #32 (W.v off) (W.v align - 1) = 0)}) =
+      (if W.v align = 0 then True else FStar.UInt.logand #32 (W.v off) (W.v align - 1) = 0)}) =
   let wide = FStar.Int.Cast.uint32_to_uint64 in
   let finish = U.add (wide off) (wide width) in
-  let aligned = if W.lte align 1ul then true
+  let aligned = if W.eq align 0ul then true
                 else W.eq (W.logand off (W.sub align 1ul)) 0ul in
   live && not (write && readonly) && W.lte lo off &&
   U.lte finish (wide hi) && U.lte finish size &&
