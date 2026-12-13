@@ -6,7 +6,8 @@
 // 移行前の実装を参照式として残し、抽出された関数と全入力で比較する。
 void check_private_use(void) {
     uint32_t kind;
-    bool simple,destination,exports;
+    uint8_t flags;
+    bool simple=(flags&1)!=0,destination=(flags&2)!=0,exports=(flags&4)!=0;
     bool local=kind==0 || (kind==1 && destination && !exports);
     assert(TmcCore_privateUse(kind,simple,destination,exports)==(simple && local));
 }
