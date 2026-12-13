@@ -225,3 +225,26 @@ for action, reason in [("pthread_cond_destroy(&c)","awaited condition"),
                        ("pthread_mutex_lock(&n);pthread_cond_wait(&c,&n)","different mutex")]:
     assert reason in check(waiting.replace("ACTION",action),10)
 print("Condition lifecycle, missed signals, spurious wakeups and reacquisition passed")
+
+# 2人とも待機中に通知が届いた場合、1人の起床だけでは合流できない。
+two = cond+"""
+void *worker(void *p){
+  pthread_mutex_lock(&m);
+  if(!ready) pthread_cond_wait(&c,&m);
+  pthread_mutex_unlock(&m);
+  return p;
+}
+void check(void){
+  pthread_t a,b;
+  pthread_create(&a,0,worker,0); pthread_create(&b,0,worker,0);
+  pthread_mutex_lock(&m);
+  ready=1;
+  pthread_cond_broadcast(&c);
+  pthread_cond_destroy(&c);
+  pthread_mutex_unlock(&m);
+  pthread_join(a,0); pthread_join(b,0);
+}"""
+check(two)
+assert "deadlock" in check(two.replace("pthread_cond_broadcast","pthread_cond_signal")
+                          .replace("pthread_cond_destroy(&c);",""),10)
+print("Multiple waiters and destruction before reacquisition passed")

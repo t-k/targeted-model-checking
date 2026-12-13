@@ -5,10 +5,10 @@ set -eu
 sdk=$(xcrun --show-sdk-path)
 resource=$(/usr/bin/clang++ -print-resource-dir)
 export LLVM_ROOT PREFIX
-for name in ir_cache ir_float ir_math atomic race; do
+for name in ir_cache ir_float ir_math atomic race cond; do
     export name
     case "$name" in
-        atomic|race) header=ir_$name ;;
+        atomic|race|cond) header=ir_$name ;;
         *) header=$name ;;
     esac
     tmtc analyze --format text -j 3 \

@@ -98,13 +98,11 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         ok();
         return;
     }
-    need(name.starts_with("pthread_mutex_") && !a.empty() && width(a[0])==128,
+    need((name.starts_with("pthread_mutex_") || name.starts_with("pthread_cond_")) && !a.empty() && width(a[0])==128,
          "unsupported pthread operation");
     auto key = concrete(a[0].extract(63,0));
-    check(s.mem.valid(a[0],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),true),"invalid mutex");
     // Clangはホスト向けに翻訳する。初期化子は同じホストのヘッダから取得する。
-    auto initialized = [&](bool allowZero) {
-        static const pthread_mutex_t initial = PTHREAD_MUTEX_INITIALIZER;
+    auto initialized = [&](const auto &initial,bool allowZero) {
         auto bytes = reinterpret_cast<const unsigned char *>(&initial);
         bool nonzero = false;
         for (size_t i=0;i<sizeof(initial);++i) {
@@ -115,10 +113,90 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         }
         return nonzero || allowZero;
     };
+    if (name.starts_with("pthread_cond_")) {
+        auto &w = workers[id];
+        if (name=="pthread_cond_wait" && w.relock) {
+            // 通知済みの待機者は条件変数の破棄後も元のmutexを再取得する。
+            check(s.mem.valid(a[1],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),true),"invalid mutex");
+            auto &lock = threads.locks.at(*w.relock);
+            check(ctx.bool_val(!lock.destroyed && !lock.owner),"invalid reacquisition");
+            w.clock.acquire(lock.released);
+            lock.owner=id;
+            w.relock.reset();
+            ok();
+            return;
+        }
+        check(s.mem.valid(a[0],sizeof(pthread_cond_t),alignof(pthread_cond_t),true),"invalid condition");
+        static const pthread_cond_t initial = PTHREAD_COND_INITIALIZER;
+        auto &destroyed = threads.destroyedConditions;
+        if (name=="pthread_cond_init") {
+            need(a.size()==2 && concrete(a[1])==0,"condition attributes");
+            bool fresh=destroyed.count(key) ? destroyed.at(key) : !initialized(initial,false);
+            check(ctx.bool_val(fresh),"condition already initialized");
+            destroyed[key]=false;
+            ok();
+            return;
+        }
+        if (!destroyed.count(key)) {
+            need(initialized(initial,true),"condition initializer");
+            destroyed[key]=false;
+        }
+        check(ctx.bool_val(!destroyed.at(key)),"destroyed condition");
+        static_assert(Clock::capacity<=32);
+        uint32_t mask=0;
+        for (unsigned i=0;i<workers.size();++i)
+            if (workers[i].waiting==key)
+                mask |= 1u<<i;
+        if (name=="pthread_cond_wait") {
+            need(a.size()==2 && width(a[1])==128,"condition wait signature");
+            check(s.mem.valid(a[1],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),true),"invalid mutex");
+            auto mutex=concrete(a[1].extract(63,0));
+            auto &locks=threads.locks;
+            check(ctx.bool_val(locks.count(mutex) && locks.at(mutex).owner==id),"mutex not owned");
+            for (auto &other : workers)
+                if (other.waiting==key)
+                    check(ctx.bool_val(other.relock==mutex),"condition bound to different mutex");
+            auto &lock=locks.at(mutex);
+            lock.released=w.clock;
+            lock.owner.reset();
+            w.relock=mutex;
+            frame().pc=&call;
+            // 通知なしに起きる経路でも再取得はスケジューラを経由する。
+            need(pending.size()<2048,"path budget");
+            pending.push_back(s);
+            pending.back().reschedule=true;
+            w.waiting=key;
+            return;
+        }
+        if (name=="pthread_cond_destroy") {
+            check(ctx.bool_val(!mask),"destroying awaited condition");
+            destroyed[key]=true;
+            ok();
+            return;
+        }
+        need(name=="pthread_cond_signal" || name=="pthread_cond_broadcast","unsupported condition operation");
+        ok();
+        auto choices=wakeChoices(mask,name=="pthread_cond_broadcast");
+        auto wake=[](State &state,uint32_t selected) {
+            for (unsigned i=0;i<state.threads.workers.size();++i)
+                if (selected & (1u<<i))
+                    state.threads.workers[i].waiting.reset();
+        };
+        for (size_t i=1;i<choices.size();++i) {
+            need(pending.size()<2048,"path budget");
+            pending.push_back(s);
+            pending.back().reschedule=true;
+            wake(pending.back(),choices[i]);
+        }
+        wake(s,choices.front());
+        return;
+    }
+    check(s.mem.valid(a[0],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),true),"invalid mutex");
+    static const pthread_mutex_t initial = PTHREAD_MUTEX_INITIALIZER;
     auto &locks = threads.locks;
     if (name == "pthread_mutex_init") {
         need(a.size()==2 && concrete(a[1])==0,"mutex attributes");
-        bool fresh = locks.count(key) ? locks.at(key).destroyed : !initialized(false);
+        bool fresh = locks.count(key) ? locks.at(key).destroyed : !initialized(initial,false);
         check(ctx.bool_val(fresh),"mutex already initialized");
         locks[key] = {};
         ok();
@@ -126,7 +204,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     }
     if (!locks.count(key)) {
         // 通常の静的初期化子だけを受け付ける。
-        need(initialized(true),"mutex initializer");
+        need(initialized(initial,true),"mutex initializer");
         locks[key] = {};
     }
     auto &lock = locks.at(key);
@@ -150,7 +228,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     } else if (name=="pthread_mutex_destroy") {
         check(ctx.bool_val(!lock.owner),"destroying locked mutex");
         for (auto &worker : workers)
-            check(ctx.bool_val(worker.locking!=key),"destroying awaited mutex");
+            check(ctx.bool_val(worker.locking!=key && worker.relock!=key),"destroying awaited mutex");
         lock.destroyed=true;
     } else
         throw std::domain_error("unsupported mutex operation");

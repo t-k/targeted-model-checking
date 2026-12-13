@@ -56,6 +56,7 @@ proof: all | build
 	$(LEAN) proof/Floating.lean
 	$(LEAN) proof/Threads.lean
 	tla2tools -metadir build/threads-states proof/Threads.tla
+	tla2tools -metadir build/condition-states proof/Condition.tla
 	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/compile-states proof/Compile.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
@@ -95,8 +96,11 @@ LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/tmc-ir: src/ir.cpp src/ir_threads.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/tmc-ir: src/ir.cpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
+
+build/cond: tests/cond.cpp src/ir_cond.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
 build/race: tests/race.cpp src/ir_race.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
@@ -114,12 +118,13 @@ build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
 .PHONY: test-ir
-test-ir: all build/race build/atomic build/ir_math build/ir_cache build/ir_float
+test-ir: all build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+	build/cond
 	build/race
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads; do \
+	@set -e; for name in ir driver math transfer impact float threads cond; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -144,6 +149,8 @@ sanitize-ir: build/tmc
 	pict-check tests/float.pict tests/float.seed.tsv build/float.tsv
 	pict tests/threads.pict /e:tests/threads.seed.tsv >build/threads.tsv
 	pict-check tests/threads.pict tests/threads.seed.tsv build/threads.tsv
+	pict tests/cond.pict /e:tests/cond.seed.tsv >build/cond.tsv
+	pict-check tests/cond.pict tests/cond.seed.tsv build/cond.tsv
 	cp build/tmc build/san-ir/
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py

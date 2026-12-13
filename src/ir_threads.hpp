@@ -1,5 +1,6 @@
 #pragma once
 #include "ir_race.hpp"
+#include "ir_cond.hpp"
 #include <llvm/IR/IntrinsicInst.h>
 #include <map>
 #include <optional>
@@ -52,6 +53,7 @@ template<class Frame> struct Threads {
         std::optional<z3::expr> result;
         std::optional<unsigned> joining;
         std::optional<uint64_t> locking;
+        std::optional<uint64_t> waiting, relock;
         bool joined = false;
         Clock clock;
     };
@@ -62,6 +64,7 @@ template<class Frame> struct Threads {
     };
     std::vector<Worker> workers{1};
     std::map<uint64_t,Lock> locks;
+    std::map<uint64_t,bool> destroyedConditions;
     Races races;
     std::optional<unsigned> atomicOwner;
     Clock closed;
@@ -69,7 +72,8 @@ template<class Frame> struct Threads {
     std::vector<unsigned> trace;
     bool ready(unsigned id) const {
         auto &w = workers.at(id);
-        return (!atomicOwner || atomicOwner==id) && !w.result && (!w.joining || workers.at(*w.joining).result) &&
+        return !w.waiting && (!w.relock || !locks.at(*w.relock).owner) &&
+               (!atomicOwner || atomicOwner==id) && !w.result && (!w.joining || workers.at(*w.joining).result) &&
                (!w.locking || !locks.at(*w.locking).owner);
     }
     void select(unsigned id, std::vector<Frame> &frames) {

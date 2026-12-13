@@ -55,6 +55,11 @@ class Seen {
             put(region.first); put(region.second);
             clock(released);
         }
+        put(t.destroyedConditions.size());
+        for (auto &[address,destroyed] : t.destroyedConditions) {
+            put(address);
+            put(destroyed);
+        }
         put(t.locks.size());
         for (auto &[address,lock] : t.locks) {
             put(address);
@@ -67,6 +72,8 @@ class Seen {
             auto &w = t.workers[i];
             put(w.joining.value_or(UINT32_MAX));
             put(w.locking.value_or(UINT64_MAX));
+            put(w.waiting.value_or(UINT64_MAX));
+            put(w.relock.value_or(UINT64_MAX));
             put(w.joined);
             clock(w.clock);
             put(w.result.has_value());
