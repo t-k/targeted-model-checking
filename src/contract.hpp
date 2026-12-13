@@ -1,40 +1,178 @@
 #pragma once
 #include "common.hpp"
-#include <regex>
+#include <cctype>
 #include <set>
+#include <type_traits>
 
-// 32ビット符号なしの全域式だけを受け入れる。Cの型昇格、別名、部分関数は扱わない。
-class Expression {
+// 宣言・初期化済み局所変数・単一returnからなる副作用のない関数だけを受け入れる。
+// 元の演算子の結合順と型変換はCフロントエンドに任せる。
+namespace pal_contract {
+// CBMCに渡す前処理済み翻訳単位内で、固定幅のキャストにも宣言と同じ型を使う。
+inline string ctype(const string &word) {
+    if (word == "int8_t") return "signed char";
+    if (word == "int16_t") return "short";
+    if (word == "int32_t") return "int";
+    if (word == "int64_t") return std::is_same_v<int64_t, long> ? "long" : "long long";
+    if (word == "uint8_t") return "unsigned char";
+    if (word == "uint16_t") return "unsigned short";
+    if (word == "uint32_t") return "unsigned";
+    if (word == "uint64_t")
+        return std::is_same_v<uint64_t, unsigned long> ? "unsigned long" : "unsigned long long";
+    return "";
+}
+inline string typedefs() {
+    string out;
+    for (auto name : {"int8_t", "int16_t", "int32_t", "int64_t",
+                      "uint8_t", "uint16_t", "uint32_t", "uint64_t"})
+        out += "typedef " + ctype(name) + " " + name + ";\n";
+    return out;
+}
+
+struct Module {
+    string name, parameters, arguments, body, summary, result;
+
+    string function(const string &symbol, bool use_summary) const {
+        return result + " " + symbol + "(" + parameters + ") { " +
+               (use_summary ? "return " + summary + ";" : body) + " }\n";
+    }
+    string equivalence() const {
+        return typedefs() + function("tmc_original", false) + function("tmc_summary", true) +
+               "void tmc_compare(" + parameters + ") { __CPROVER_assert(tmc_original(" +
+               arguments + ") == tmc_summary(" + arguments + "), \"contract\"); }\n";
+    }
+};
+
+class Parser {
     string_view rest;
+    std::set<string> names;
+    [[noreturn]] static void reject() { throw runtime_error("unsupported PAL module"); }
+
     void spaces() {
-        while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+        while (!rest.empty() && std::isspace(static_cast<unsigned char>(rest.front())))
+            rest.remove_prefix(1);
     }
-    bool take(char c) {
+    bool take(string_view token) {
         spaces();
-        if (rest.empty() || rest.front() != c) return false;
-        rest.remove_prefix(1);
+        if (rest.substr(0,token.size()) != token) return false;
+        rest.remove_prefix(token.size());
         return true;
     }
-    bool term(unsigned depth) {
-        if (depth > 64) return false;
-        if (take('(')) return expr(depth+1) && take(')');
-        if (take('x')) return true;
+    void expect(string_view token) {
+        if (!take(token)) reject();
+    }
+    static bool letter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+    string identifier() {
+        spaces();
+        if (rest.empty() || !letter(rest.front())) reject();
+        size_t i = 1;
+        while (i < rest.size() && (letter(rest[i]) || rest[i] == '_' ||
+               (rest[i] >= '0' && rest[i] <= '9'))) ++i;
+        if (i > 63) reject();
+        auto word = string(rest.substr(0,i));
+        rest.remove_prefix(i);
+        return word;
+    }
+    static string type(const string &word) {
+        auto result = ctype(word);
+        if (result.empty()) reject();
+        return result;
+    }
+    void bind(const string &name) {
+        if (!ctype(name).empty() || !names.insert(name).second || name == "tmc_summary" || name == "tmc_original")
+            reject();
+    }
+    void number() {
         auto n = rest.find_first_not_of("0123456789");
-        if (n == 0 || n > 10 || rest[n] != 'u' || (n > 1 && rest[0] == '0')) return false;
-        if (std::stoull(string(rest.substr(0,n))) > UINT32_MAX) return false;
-        rest.remove_prefix(n+1);
-        return true;
+        if (n == 0 || n > 20 || (n > 1 && rest.front() == '0')) reject();
+        auto digits = string(rest.substr(0,n));
+        rest.remove_prefix(n);
+        if (rest.substr(0,3) == "ull" || rest.substr(0,3) == "ULL") {
+            if (n == 20 && digits > "18446744073709551615") reject();
+            rest.remove_prefix(3);
+        } else {
+            if (n > 10 || std::stoull(digits) > UINT32_MAX ||
+                rest.empty() || (rest[0] != 'u' && rest[0] != 'U')) reject();
+            rest.remove_prefix(1);
+        }
     }
-    bool expr(unsigned depth) {
-        if (!term(depth)) return false;
-        while (take('+') || take('*') || take('&') || take('|') || take('^'))
-            if (!term(depth)) return false;
-        return true;
+    void term(unsigned depth) {
+        if (depth > 64) reject();
+        if (take("(")) {
+            spaces();
+            auto before = rest;
+            if (!rest.empty() && letter(rest.front()) && !ctype(identifier()).empty()) {
+                expect(")");
+                term(depth+1);
+            } else {
+                rest = before;
+                expression(depth+1);
+                expect(")");
+            }
+        }
+        else if (take("~") || take("!")) term(depth+1);
+        else if (!rest.empty() && letter(rest.front())) {
+            if (!names.count(identifier())) reject();
+        } else number();
+    }
+    string expression(unsigned depth=0) {
+        spaces();
+        auto start = rest;
+        term(depth);
+        while (take("+") || take("-") || take("*") || take("&") || take("|") ||
+               take("^") || take("<<") || take(">>") || take("<=") || take(">=") ||
+               take("<") || take(">") || take("==") || take("!="))
+            term(depth);
+        if (take("?")) {
+            expression(depth+1);
+            expect(":");
+            expression(depth+1);
+        }
+        return string(start.substr(0,start.size()-rest.size()));
     }
 public:
-    explicit Expression(string_view input) : rest(input) {}
-    bool valid() { return expr(0) && rest.empty(); }
+    explicit Parser(string_view source) : rest(source) {}
+    Module parse() {
+        Module m;
+        expect("#include <stdint.h>");
+        expect("#include \"pal.h\"");
+        m.result = type(identifier());
+        m.name = identifier();
+        expect("(");
+        do {
+            if (!m.parameters.empty()) {
+                m.parameters += ", ";
+                m.arguments += ", ";
+            }
+            auto ty = type(identifier());
+            auto arg = identifier();
+            bind(arg);
+            m.parameters += ty + " " + arg;
+            m.arguments += arg;
+        } while (take(","));
+        expect(")");
+        expect("_ensures"); expect("("); expect("return"); expect("=="); expect("(");
+        m.summary = expression();
+        expect(")"); expect(")"); expect("{");
+        for (;;) {
+            auto word = identifier();
+            if (word == "return") {
+                m.body += "return " + expression() + ";";
+                expect(";"); expect("}"); spaces();
+                if (!rest.empty()) reject();
+                return m;
+            }
+            auto ty = type(word);
+            auto local = identifier();
+            expect("=");
+            m.body += ty + " " + local + " = " + expression() + "; ";
+            expect(";");
+            bind(local);
+        }
+    }
 };
+} // namespace pal_contract
 
 static string proof_dependencies() {
     if (!getenv("PAL_ROOT") && !getenv("HOME")) throw runtime_error("missing PAL_ROOT");
@@ -54,15 +192,11 @@ static string proof_dependencies() {
 
 inline string contract(const fs::path &path, bool full, const fs::path &bin) {
     auto source = read_file(path);
-    std::smatch parts;
-    const std::regex grammar(
-        R"pal(#include <stdint.h>\n#include "pal.h"\nuint32_t (tmc_[a-z][a-z0-9_]{0,60})\(uint32_t x\)\n)pal"
-        R"(    _ensures\(return == \(([^\n]+)\)\)\n\{\n    return ([^\n]+);\n\}\n)");
     if (fs::exists(path.parent_path() / "pal.h") || fs::exists(".tmc/pal.h") ||
-        source.size() > 2048 || !std::regex_match(source, parts, grammar) ||
-        !Expression(parts[2].str()).valid() || !Expression(parts[3].str()).valid())
+        source.size() > 65536)
         throw runtime_error("unsupported PAL module");
-    string name = parts[1];
+    auto module = pal_contract::Parser(source).parse();
+    const string &name = module.name;
     if (!full) {
         auto script = bin / "tmc-prove";
         auto key = digest("pal1" + digest(source) + digest(read_file(script)) +
@@ -80,9 +214,8 @@ inline string contract(const fs::path &path, bool full, const fs::path &bin) {
             }
             // PALの翻訳と独立に、実際にリンクする式の等価性も検査する。
             Temp miter(".tmc", ".i");
-            miter.write("void compare(unsigned x) { __CPROVER_assert((" + parts[3].str() +
-                        ") == (" + parts[2].str() + "), \"contract\"); }\n");
-            if (run({program("cbmc"), miter.path, "--function", "compare"}, log.path) ||
+            miter.write(module.equivalence());
+            if (run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log.path) ||
                 read_file(log.path).find("VERIFICATION SUCCESSFUL") == string::npos) {
                 std::cerr << read_file(log.path);
                 throw runtime_error("CBMC equivalence proof failed");
@@ -91,6 +224,5 @@ inline string contract(const fs::path &path, bool full, const fs::path &bin) {
             std::cout << "PROVED " << name << '\n';
         }
     }
-    return "_Static_assert(sizeof(unsigned)==4, \"uint32\");\nunsigned " + name +
-           "(unsigned x) { return " + parts[full ? 3 : 2].str() + "; }\n";
+    return pal_contract::typedefs() + module.function(name, !full);
 }

@@ -39,3 +39,62 @@ with TemporaryDirectory() as tmp:
         module.write_text(source.replace("(13u * x) + (17u * x)", bad))
         assert "unsupported" in check("correct", 2)
 print("PAL contract checks passed")
+
+with TemporaryDirectory() as tmp:
+    module = Path(tmp) / "mix.c"
+    caller = Path(tmp) / "caller.c"
+
+    def verify(entry, code=0, full=False):
+        args = [root / "build/tmc", "--pal", module, caller, entry]
+        if full:
+            args.insert(1, "--full")
+        p = run(args, cwd=tmp, text=True, capture_output=True)
+        assert p.returncode == code, (module.read_text(), p.returncode, p.stdout, p.stderr)
+        return p.stdout + p.stderr
+
+    good = (root / "examples/pal_mix.c").read_text()
+    module.write_text(good)
+    caller.write_text((root / "examples/pal_caller.c").read_text())
+    verify("check_mix", full=True)
+    assert "PROVED" in verify("check_mix")
+    assert "PAL HIT" in verify("bad_mix", 10)
+    for replacement in ["left++", "f(right)", "left = right", "missing", "value", "left && right"]:
+        module.write_text(good.replace("value = left ^ right", "value = " + replacement))
+        assert "unsupported" in verify("check_mix", 2)
+    for width in [8, 16, 32, 64]:
+        for arity in [1, 2]:
+            ty = f"uint{width}_t"
+            params = f"{ty} a" + (f", {ty} b" if arity == 2 else "")
+            args = "a, b" if arity == 2 else "a"
+            expr = "a & b" if arity == 2 else "a"
+            module.write_text(f'''#include <stdint.h>
+#include "pal.h"
+{ty} join({params}) _ensures(return == ({expr})) {{ return {expr}; }}''')
+            caller.write_text(f'''#include <stdint.h>
+{ty} join({params});
+void valid({params}) {{ __CPROVER_assert(join({args}) == ({expr}), "result"); }}
+void invalid({params}) {{ __CPROVER_assert(join({args}) == 0, "zero"); }}
+''')
+            verify("valid", full=True)
+            verify("invalid", 10, full=True)
+            if arity == 2:
+                if width < 32:
+                    # 小整数のビット演算はintに昇格するので事後条件で元の幅を指定する。
+                    module.write_text(module.read_text().replace(
+                        "return == (a & b)", f"return == (({ty})(a & b))"))
+                assert "PROVED" in verify("valid")
+                assert "PAL HIT" in verify("invalid", 10)
+    module.write_text('''#include <stdint.h>
+#include "pal.h"
+int32_t largest(int32_t a, int32_t b)
+_ensures(return == ((a > b) ? a : b)) { return a > b ? a : b; }
+''')
+    caller.write_text('''#include <stdint.h>
+int32_t largest(int32_t, int32_t);
+void valid(int32_t a, int32_t b) { __CPROVER_assert(largest(a,b) >= b, "largest"); }
+void invalid(int32_t a, int32_t b) { __CPROVER_assert(largest(a,b) == b, "b"); }
+''')
+    verify("valid", full=True)
+    assert "PROVED" in verify("valid")
+    assert "PAL HIT" in verify("invalid", 10)
+print("PAL multiple widths and arities passed")
