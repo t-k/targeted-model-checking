@@ -54,3 +54,49 @@ with tempfile.TemporaryDirectory() as temp:
             assert single.returncode==(0 if name=="ok" else {"pass":0,"fail":10,"unknown":124}[outcome])
             assert (work/(name+".out")).read_bytes()==str(single.returncode).encode()+b"\n"+single.stdout,row
 print("Clang bitcode and verification parity passed",len(rows))
+
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    source = work/"many.c"
+    source.write_text("void ok(void){} void fail(void){__CPROVER_assert(0,\"bad\");}"
+                      "void missing(void); void unknown(void){missing();}")
+    args = [bin_dir/"tmc","--engine","llvm","--stats",source,"ok","fail","unknown"]
+    for mode in ("external","batch"):
+        env = dict(os.environ,TMC_CLANG=mode)
+        p = run(args, cwd=work, env=env, capture_output=True)
+        assert p.returncode==124 and b"PASS ok" in p.stdout and b"FAIL fail" in p.stdout,p
+        if mode=="external":
+            baseline=p.stdout
+        else:
+            assert p.stdout==baseline and b"clang batch" in p.stderr,p
+        q = run(args,cwd=work,env=env,capture_output=True)
+        assert q.returncode==124 and q.stdout==p.stdout.replace(b"PASS ok",b"HIT ok"),q
+    assert not list((work/".tmc").glob("tmp.*"))
+    source.write_text("invalid C")
+    assert run(args,cwd=work,env=env,capture_output=True).returncode==2
+    assert not list((work/".tmc").glob("tmp.*"))
+print("Multi-entry warm reuse, error and status parity passed")
+
+# 親が正常な終了と全応答を確認するまで、どの入口の成功も公開しない。
+with tempfile.TemporaryDirectory() as temp:
+    import shutil
+    import sys
+    work=Path(temp)
+    shutil.copy2(bin_dir/"tmc",work/"tmc")
+    helper=work/"tmc-clang"
+    helper.write_text(f"#!{sys.executable}\n"+"""from pathlib import Path
+import sys
+mode=Path('mode').read_text()
+Path(sys.argv[-5]).write_bytes(b'BC\\xc0\\xde')
+Path(sys.argv[-3]).write_text('0\\nPASS first\\n'+'e'*64+'\\n')
+if mode=='crash': sys.exit(1)
+Path(sys.argv[-1]).write_text({'bad':'0\\nPASS second\\ninvalid\\n','fake':'0\\nHIT second\\n'+'b'*64+'\\n','empty':''}[mode])
+""")
+    helper.chmod(0o700)
+    (work/"test.c").write_text("void first(void){} void second(void){}")
+    for mode in ("bad","crash","fake","empty"):
+        (work/"mode").write_text(mode)
+        p=run([work/"tmc","--engine","llvm","test.c","first","second"],cwd=work,
+              env=dict(os.environ,TMC_CLANG="batch"),capture_output=True)
+        assert p.returncode==2 and not list((work/".tmc").iterdir()),p
+print("Malformed batch and interrupted publication checks passed")

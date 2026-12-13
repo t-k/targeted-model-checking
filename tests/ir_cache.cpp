@@ -12,6 +12,9 @@ int main() {
         assert(line == (expected ? original.substr(0, original.find('\n') + 1) : original));
     };
     string hit = "HIT check\n" + hash + "\n";
+    string preview = "PASS check\n"+hash+"\n";
+    assert(ir::acceptSlice(preview,engine.path,"8","check",false));
+    assert(preview=="PASS check\n");
     test(hit, false);
     test("PASS check", false);
     test("PASS wrong\n" + hash + "\n", false);

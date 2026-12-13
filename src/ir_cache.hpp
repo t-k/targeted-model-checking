@@ -15,7 +15,8 @@ inline bool knownSlice(const string &key) {
 }
 
 // 検証器の正常終了を確認したドライバだけが結果を公開する。
-inline bool acceptSlice(string &report, const fs::path &engine, const string &bound, const string &entry) {
+inline bool acceptSlice(string &report, const fs::path &engine, const string &bound, const string &entry,
+                        bool commit = true) {
     auto split = report.find('\n');
     if (split == string::npos)
         return false;
@@ -33,7 +34,7 @@ inline bool acceptSlice(string &report, const fs::path &engine, const string &bo
     if (hit) {
         if (!knownSlice(key))
             return false;
-    } else {
+    } else if (commit) {
         publish(fs::path(".tmc") / (key + ".slice"), digest("pass:" + key));
     }
     report.resize(split + 1);

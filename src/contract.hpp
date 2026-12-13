@@ -248,7 +248,7 @@ inline string contract(const fs::path &path, bool full, const fs::path &bin,bool
             Temp miter(".tmc", independent?".c":".i");
             miter.write(module.equivalence());
             if(independent) {
-                if(ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin))
+                if(ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin,{},nullptr,false))
                     throw runtime_error("LLVM equivalence proof failed");
             } else if (run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log.path) ||
                 read_file(log.path).find("VERIFICATION SUCCESSFUL") == string::npos) {

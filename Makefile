@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -162,7 +162,11 @@ build/returns: tests/returns.cpp src/ir_return.hpp | build
 build/range: tests/range.cpp src/ir_range.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-test-ir: all build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+build/batch: tests/batch.cpp src/ir_batch.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
+test-ir: all build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+	build/batch
 	build/range
 	build/returns
 	build/forward
@@ -171,12 +175,13 @@ test-ir: all build/range build/returns build/forward build/cond build/race build
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns range; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns range clang; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
 	build/ir_math build/math.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" PREFIX="$(PREFIX)" python3 tests/ir_driver.py build/driver.tsv
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/clang.py
 	python3 tests/returns.py
 	python3 tests/ir.py
 	python3 tests/impact.py
@@ -205,8 +210,13 @@ sanitize-ir: build/tmc
 	pict-check tests/returns.pict tests/returns.seed.tsv build/returns.tsv
 	pict tests/range.pict /e:tests/range.seed.tsv >build/range.tsv
 	pict-check tests/range.pict tests/range.seed.tsv build/range.tsv
+	pict tests/clang.pict /e:tests/clang.seed.tsv >build/clang.tsv
+	pict-check tests/clang.pict tests/clang.seed.tsv build/clang.tsv
 	cp build/tmc build/san-ir/
-	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp src/ir_main.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) -c src/ir.cpp -o build/san-ir/ir.o
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir_main.cpp build/san-ir/ir.o $(IR_LIBS) -o build/san-ir/tmc-ir
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/clang.cpp build/san-ir/ir.o $(IR_LIBS) -lclang-cpp -o build/san-ir/tmc-clang
+	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/clang.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/returns.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/impact.py

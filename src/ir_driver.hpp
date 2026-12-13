@@ -1,5 +1,6 @@
 #pragma once
 #include "ir_cache.hpp"
+#include "ir_batch.hpp"
 #include <memory>
 #include <z3.h>
 
@@ -8,7 +9,7 @@ namespace ir {
 // パスの異なる一時ヘッダがデバッグ情報を変えないよう、宣言の出所を固定する。
 inline int drive(const std::vector<fs::path> &sources, const std::vector<string> &flags,
                  const std::vector<string> &entries, const string &bound, bool stats, const fs::path &bin,
-                 const string &library = {}, std::vector<string> *deferred = nullptr) {
+                 const string &library = {}, std::vector<string> *deferred = nullptr, bool allowBatch = true) {
     if (sources.empty() || entries.empty())
         return 2;
     fs::create_directories(".tmc");
@@ -20,7 +21,10 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                "void __CPROVER_assume(_Bool);\n");
 
     auto clang = fs::path(LLVM_ROOT) / "bin/clang";
-    auto engine = bin / "tmc-ir";
+    auto mode = getenv("TMC_CLANG");
+    bool combined = allowBatch && library.empty() && fs::exists(bin/"tmc-clang") &&
+                    (!mode || string_view(mode) != "external") && !getenv("CCC_OVERRIDE_OPTIONS");
+    auto engine = bin / (combined ? "tmc-clang" : "tmc-ir");
     // 寿命マーカーを得るためにO1のフロントエンドを使い、LLVMの最適化パスは無効にする。
     std::vector<string> options{clang, "-emit-llvm", "-c", "-O1", "-Xclang", "-disable-llvm-passes",
                                 "-D__CPROVER__=1", "-ffp-contract=off", "-fno-builtin", "-fno-discard-value-names", "-gline-tables-only",
@@ -42,9 +46,51 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     // 各翻訳単位を一度だけコンパイルし、照合したビットコードそのものを全入口で共有する。
     std::vector<std::unique_ptr<Temp>> bitcode;
     string identity = "tmc-ir-v1" + digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(bound);
+    std::vector<std::pair<int,string>> results;
+    auto record = [&](const fs::path &path) {
+        auto data = read_file(path);
+        // Darwinではビットコードの先頭にLLVMのラッパーヘッダが付く。
+        if (data.compare(0, 4, "BC\xc0\xde") != 0 && data.compare(0, 4, "\xde\xc0\x17\x0b") != 0)
+            throw runtime_error("missing LLVM bitcode");
+        identity += digest(data);
+    };
+    if (combined) {
+        if (stats)
+            std::cerr << "clang batch units=" << sources.size() << " entries=" << entries.size() << '\n';
+        std::vector<string> command{engine, bound, stats ? "1" : "0", std::to_string(options.size()),
+                                    std::to_string(sources.size())};
+        command.insert(command.end(),options.begin(),options.end());
+        for (auto &source : sources) {
+            bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
+            command.insert(command.end(),{fs::absolute(source),bitcode.back()->path});
+        }
+        std::vector<std::unique_ptr<Temp>> replies;
+        for (auto &entry : entries) {
+            replies.push_back(std::make_unique<Temp>(".tmc"));
+            command.insert(command.end(),{entry,replies.back()->path});
+        }
+        if (run(command,log.path)) {
+            std::cerr << "tmc: clang batch failed\n";
+            return 2;
+        }
+        for (auto &bc : bitcode)
+            record(bc->path);
+        // 全応答を確認してから公開する。途中の不正な応答で先頭だけが成功として残らないようにする。
+        for (size_t i=0; i<entries.size(); ++i) {
+            auto text = read_file(replies[i]->path);
+            int rc = batchCode(text,entries[i]);
+            auto report = text.substr(text.find('\n')+1);
+            auto copy = report;
+            if (rc==2 || (rc==0 && !acceptSlice(copy,engine,bound,entries[i],false))) {
+                std::cerr << "tmc: invalid result for " << entries[i] << '\n';
+                return 2;
+            }
+            results.emplace_back(rc,std::move(report));
+        }
+    }
     // 終了順によらず入力順でリンクする。途中で失敗した場合も一時ファイルより先に子を回収する。
     constexpr size_t batch = 4;
-    for (size_t start = 0; start < sources.size(); start += batch) {
+    for (size_t start = 0; !combined && start < sources.size(); start += batch) {
         std::vector<std::unique_ptr<Child>> jobs;
         for (size_t i = start; i < sources.size() && i < start + batch; ++i) {
             bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
@@ -57,11 +103,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                 std::cerr << "tmc: clang failed for " << sources[start + i] << '\n';
                 return 2;
             }
-            auto data = read_file(bitcode[start + i]->path);
-            // Darwinではビットコードの先頭にLLVMのラッパーヘッダが付く。
-            if (data.compare(0, 4, "BC\xc0\xde") != 0 && data.compare(0, 4, "\xde\xc0\x17\x0b") != 0)
-                throw runtime_error("missing LLVM bitcode");
-            identity += digest(data);
+            record(bitcode[start+i]->path);
         }
     }
 
@@ -77,7 +119,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     }
 
     int status = 0;
-    for (auto &entry : entries) {
+    for (size_t index=0; index<entries.size(); ++index) {
+        const auto &entry = entries[index];
         auto key = digest(identity + digest(entry));
         auto file = fs::path(".tmc") / (key + ".ir");
         auto marker = digest("pass:" + key);
@@ -85,11 +128,18 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             std::cout << "HIT " << entry << '\n';
             continue;
         }
-        std::vector<string> cmd{engine, bound, stats ? "1" : "0", entry};
-        for (auto &bc : bitcode)
-            cmd.push_back(bc->path);
-        int rc = run(cmd, log.path);
-        string report = read_file(log.path);
+        int rc;
+        string report;
+        if (combined) {
+            rc = results[index].first;
+            report = std::move(results[index].second);
+        } else {
+            std::vector<string> cmd{engine, bound, stats ? "1" : "0", entry};
+            for (auto &bc : bitcode)
+                cmd.push_back(bc->path);
+            rc = run(cmd, log.path);
+            report = read_file(log.path);
+        }
         if (rc == 0 && acceptSlice(report, engine, bound, entry)) {
             publish(file, marker);
         } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
