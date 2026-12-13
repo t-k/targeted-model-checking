@@ -2,68 +2,65 @@
 #include <unistd.h>
 #include <cerrno>
 #include <cassert>
+#include <csignal>
 
-// 親が先に設定した状態と、隔離に失敗した状態を別々に再現する。
-static bool isolated, finished;
 enum class Observation { Missing, Matching, Other, Denied };
-static Observation observation=Observation::Missing;
-static int result;
+enum class Death { None, Before, After };
+static Observation observation;
+static Death death;
+static pid_t child;
+
 static pid_t simulatedGet(pid_t pid) {
-    if (!finished)
-        return getpgid(pid);
-    if (observation==Observation::Matching)
-        return pid;
-    if (observation==Observation::Other)
-        return getpgrp();
-    errno = observation==Observation::Denied ? EPERM : ESRCH;
+    assert(pid == 0);
+    if (observation == Observation::Matching)
+        return getpgid(0);
+    if (observation == Observation::Other)
+        return getppid();
+    errno = observation == Observation::Denied ? EPERM : ESRCH;
     return -1;
 }
 static int simulatedSet(pid_t pid, pid_t group) {
-    if (pid && finished) {
-        // 親の設定より先に子が終了し、終了値だけが回収可能になった状態を作る。
-        siginfo_t info{};
-        assert(waitid(P_PID,pid,&info,WEXITED|WNOWAIT)==0 && info.si_pid==pid);
-        errno = ESRCH;
-        return -1;
-    }
-    if (pid)
-        return setpgid(pid, group);
-    if (isolated)
-        assert(setpgid(0, 0) == 0 || getpgrp() == getpid());
-    errno = EPERM;
+    assert(pid > 0 && pid == group);
+    child = pid;
+    if (death != Death::Before)
+        assert(setpgid(pid, group) == 0);
+    if (death == Death::None)
+        return 0;
+    // 通知前に待機中の子が死亡した状態を、設定の前後で再現する。
+    assert(kill(pid, SIGKILL) == 0);
+    siginfo_t info{};
+    assert(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0 && info.si_pid == pid);
+    if (death == Death::After)
+        return 0;
+    errno = ESRCH;
     return -1;
 }
-static pid_t simulatedGroup() { return isolated ? getpgrp() : getppid(); }
 
 #define getpgid simulatedGet
 #define setpgid simulatedSet
-#define getpgrp simulatedGroup
 #include "budget.hpp"
-#undef getpgrp
 #undef setpgid
 #undef getpgid
 
-int main() {
-    auto work = [](int, char **) {
-        assert(getpgrp() == getpid());
-        return result;
+static void check(int code, int expected) {
+    auto work = [](int value, char **) {
+        return getpgrp() == getpid() ? value : 99;
     };
-    isolated = true;
-    for (int code : {10,0,2,124}) {
-        result=code;
-        finished=false;
-        assert(supervised(5000, 0, nullptr, work)==code);
-        finished=true;
-        assert(supervised(5000, 0, nullptr, work)==code);
+    assert(supervised(5000, code, nullptr, work) == expected);
+    assert(child > 0 && waitpid(child, nullptr, WNOHANG) == -1 && errno == ECHILD);
+}
+
+int main() {
+    observation = Observation::Matching;
+    for (int code : {10, 0, 2, 124})
+        check(code, code);
+    for (auto phase : {Death::Before, Death::After}) {
+        death = phase;
+        check(10, 2);
     }
-    result=10;
-    observation=Observation::Matching;
-    assert(supervised(5000, 0, nullptr, work)==10);
-    observation=Observation::Other;
-    assert(supervised(5000, 0, nullptr, work)==2);
-    observation=Observation::Denied;
-    assert(supervised(5000, 0, nullptr, work)==2);
-    finished=false;
-    isolated = false;
-    assert(supervised(5000, 0, nullptr, work) == 2);
+    death = Death::None;
+    for (auto state : {Observation::Other, Observation::Denied, Observation::Missing}) {
+        observation = state;
+        check(10, 2);
+    }
 }
