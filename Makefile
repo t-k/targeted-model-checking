@@ -186,6 +186,28 @@ sanitize-simd: | build
 	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc tests/simd.cpp build/reuse-san.o -o build/simd-san
 	build/simd-san
 
+PGS_DIR ?= $(HOME)/work/proof-guided-sanitizer
+TF_DIR ?= $(HOME)/work/targeted-fuzzing
+PULSE_EQUIV ?= $(HOME)/work/pulse-equiv
+FUZZ_TIME ?= 10
+.PHONY: pequiv sanitize-pgs fuzz
+pequiv:
+	PULSE_EQUIV="$(PULSE_EQUIV)" python3 proof/pequiv_verify.py
+
+sanitize-pgs: | build
+	$(PGS_DIR)/bin/pgs-verify -std=c11 -O2 src/reuse.c -o build/reuse.cert.json
+	$(PGS_DIR)/bin/pgs-cc --pgs-cert=build/reuse.cert.json --pgs-stats=build/reuse.pgs.stats.json -std=c11 -O2 -c src/reuse.c -o build/reuse-pgs.o
+	$(PGS_DIR)/bin/pgs-cc --pgs-cert=build/reuse.cert.json -std=c11 -O2 tests/kernel.c build/reuse-pgs.o -o build/kernel-pgs
+	$(PGS_DIR)/bin/pgs-cxx --pgs-cert=build/reuse.cert.json -std=c++17 -O2 -Isrc tests/simd.cpp build/reuse-pgs.o -o build/simd-pgs
+	build/kernel-pgs
+	build/simd-pgs
+
+fuzz: | build
+	$(TF_DIR)/bin/tf-cxx -std=c++17 -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc -I$(PREFIX)/include tests/fuzz_pal_parser.cpp -L$(PREFIX)/lib -lcrypto -o build/fuzz_pal_parser
+	$(TF_DIR)/bin/tf-cxx -std=c++17 -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc -I$(PREFIX)/include tests/fuzz_batch.cpp -L$(PREFIX)/lib -lcrypto -o build/fuzz_batch
+	build/fuzz_pal_parser -max_total_time=$(FUZZ_TIME) -max_len=1024
+	build/fuzz_batch -max_total_time=$(FUZZ_TIME) -max_len=1024
+
 LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto

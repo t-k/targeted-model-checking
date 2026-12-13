@@ -688,8 +688,11 @@ testにはPython 3、pict、pict-check、goto-cc、goto-instrumentと各ソル�
 ```sh
 PATH="$(dirname "$(command -v java)"):/usr/bin:/opt/homebrew/bin:$PATH" make CC=/usr/bin/clang CXX=/usr/bin/clang++ test proof
 PATH="/usr/bin:/opt/homebrew/bin:$PATH" make sanitize mutation mutation-ir
+PATH="/usr/bin:/opt/homebrew/bin:$PATH" make pequiv sanitize-pgs fuzz
 PATH="/usr/bin:/opt/homebrew/bin:$PATH" make bench bench-stress
 ```
+
+`pequiv`はPulseEquivで`src/simd.hpp`（ARM64 NEON）と`src/reuse.c`（逐次比較）および`src/generated/TmcCore.h`の抽出C関数群の出荷LLVM IR等価性をF*検証済みLRATチェッカーで検証します。`sanitize-pgs`はproof-guided-sanitizerでPAL証明済みの`same_clause`内部のASan+UBSan検査を境界チェック2件へ置き換えて高速化します（`tests/simd.cpp --bench`の逐次比較で標準ASan+UBSanの146.65msに対して36.89ms）。`fuzz`はtargeted-fuzzing（`libtf_fuzzer`）で未検証層のPAL契約パーサ（`src/pal_parser.hpp`）とバッチ応答パーサ（`src/ir_batch.hpp`）をファジングします。
 
 tests/clang.pyは同じ作業ディレクトリで外部Clangと一括起動のビットコードおよび判定を照合します。proof/Batch.tlaは翻訳、応答確認、中断、結果の公開をモデル化しています。
 
