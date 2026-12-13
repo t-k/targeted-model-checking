@@ -28,7 +28,11 @@ kernel: | build
 build/simd: tests/simd.cpp src/simd.hpp build/reuse.o
 	$(CXX) $(CXXFLAGS) -Isrc $< build/reuse.o -o $@
 
-test: all kernel build/simd test-ir
+build/group: tests/group.cpp src/budget.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
+test: all kernel build/simd test-ir build/group
+	build/group
 	pict tests/simd.pict /e:tests/simd.seed.tsv > build/simd.tsv
 	pict-check tests/simd.pict tests/simd.seed.tsv build/simd.tsv
 	build/simd build/simd.tsv
@@ -132,3 +136,7 @@ sanitize-ir: build/tmc
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/impact.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/float.py
+
+.PHONY: mutation-ir
+mutation-ir: | build
+	PREFIX="$(PREFIX)" LLVM_ROOT="$(LLVM_ROOT)" sh tests/mutation_ir.sh

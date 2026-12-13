@@ -79,7 +79,7 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
     if (pid < 0)
         return error("tmc: fork");
     if (pid == 0) {
-        if (setpgid(0, 0))
+        if (setpgid(0, 0) && getpgrp() != getpid())
             _exit(error("tmc: worker setpgid"));
         signals.restore();
         int rc = worker(argc, argv);
