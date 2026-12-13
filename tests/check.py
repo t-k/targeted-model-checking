@@ -68,3 +68,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "UNSAT reuse" not in solve(["-1", "2"], 10)
     assert "UNSAT reuse" not in solve(["1 2", "-1"], 10)
 print("CBMC differential and SAT reuse checks passed")
+
+with tempfile.TemporaryDirectory() as tmp:
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import combinations, product
+
+    work = pathlib.Path(tmp)
+    (work / "case.c").write_text(source.replace('#include "mask.h"', '#define MASK 1u'))
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _: run(tmc, "case.c", "check"), range(4)))
+    assert "HIT check" in check()
+    run(tmc, "case.c", "missing", code=2)
+    run(tmc, "--unwind", "0", "case.c", code=2)
+    run(tmc, "--full", "case.c", "check")
+    assert not list((work / ".tmc").glob("tmp.*"))
+
+    assert "UNSAT reuse" not in solve(["1", "-1"], 20)
+    assert "UNSAT reuse" in solve(["1", "-1"], 20)
+    universe = [(1,), (-1,), (2,), (-2,), (1, 2), (-1, -2)]
+    for n in range(1, len(universe)+1):
+        for formula in combinations(universe, n):
+            possible = any(all(any(bits[abs(l)-1] == (l > 0) for l in clause)
+                               for clause in formula) for bits in product((False, True), repeat=2))
+            solve([" ".join(map(str, clause)) for clause in formula], 10 if possible else 20)
+print("Parallel publication and 63 CNF truth tables passed")

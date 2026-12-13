@@ -32,6 +32,8 @@ static bool clauses(string_view data, Clauses &set) {
 }
 
 static bool contains(string_view current, string_view prior) {
+    // 完全一致なら節集合の割り当てを省く。
+    if (Equal{}(current, prior)) return true;
     Clauses old, fresh;
     if (!clauses(prior, old) || !clauses(current, fresh)) return false;
     for (auto clause : old)
