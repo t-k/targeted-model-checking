@@ -28,11 +28,32 @@ inline Executor::Arrays Executor::grid(Arrays initial,const Events &events,Prove
                 auto inv=inverse(uint32_t(step));
                 auto distance=point.extract(bit+31,bit)-start;
                 auto candidate=simplify((z3::lshr(distance,bv(inv.shift))*bv(inv.factor))&bv(inv.mask));
-                auto restore=replace(candidate,point,write.index);
-                try {
-                    prove(z3::implies(write.guard,restore==axes[i]));
-                } catch (const Unsupported &) {
-                    continue;
+                auto valid=[&](const z3::expr &guess) {
+                    auto restore=replace(guess,point,write.index);
+                    try {
+                        prove(z3::implies(write.guard,restore==axes[i]));
+                        return true;
+                    } catch (const Unsupported &) {
+                        return false;
+                    }
+                };
+                if (!valid(candidate)) {
+                    // 行優先や列優先の1次元表現では、大きい刻みの寄与を剰余で除いてから割る。
+                    std::set<uint32_t> strides;
+                    for (size_t j=0;j<axes.size();++j) {
+                        auto sample=zero;
+                        sample[j]=bv(1);
+                        uint64_t distance;
+                        if (simplify(substitute(coord,axes,sample)-start).is_numeral_u64(distance))
+                            strides.insert(distance);
+                    }
+                    auto upper=strides.upper_bound(step);
+                    auto offset=point.extract(bit+31,bit)-start;
+                    if (upper!=strides.end())
+                        offset=z3::urem(offset,bv(*upper));
+                    candidate=simplify(z3::udiv(offset,bv(step)));
+                    if (!valid(candidate))
+                        continue;
                 }
                 ordinals.push_back(candidate);
                 break;

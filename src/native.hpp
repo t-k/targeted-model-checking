@@ -185,7 +185,7 @@ class Executor : public Cursor {
     z3::expr path;
     Report &report;
     bool active, induct, int_main = false;
-    bool probe = false;
+    bool probe = false, firstTrial = false;
     unsigned loopWork = 0;
     unsigned unwind;
     z3::expr bv(uint32_t n) { return ctx.bv_val(n, 32); }
@@ -511,6 +511,9 @@ inline void Executor::loop(bool counted, unsigned depth) {
     require(++loopWork <= 4096);
     if (recording)
         recording->nested = true;
+    // 初回の内側ループ以降では配列の要約がまだないため、実際の検査まで反例を保留する。
+    if (firstTrial && !arrays.empty())
+        probe=true;
     ++loopLevel;
     auto saved = arrays;
     auto entryArrays = saved;
@@ -596,10 +599,11 @@ inline void Executor::loop(bool counted, unsigned depth) {
     auto entered = normal(binary(cmp, initial.at(index), Value{limit}).bits != bv(0));
     // 閉形式を作れない場合でも、実際に到達する初回の違反は失わない。
     auto before = report;
-    if (!saved.empty())
-        probe=true;
+    auto priorTrial=firstTrial;
+    firstTrial=true;
     path = outer && entered;
     run();
+    firstTrial=priorTrial;
     path = outer;
     if (entered.is_false() || !report.trace.empty()) {
         recording=parent;
