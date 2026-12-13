@@ -1,0 +1,4 @@
+Publish: store,exchange,fetch,cas
+Observe: load,fetch,fail
+Address: symbolic,fixedReader,fixedWriter
+Match: same,other,either

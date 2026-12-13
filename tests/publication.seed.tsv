@@ -1,0 +1,6 @@
+Publish	Observe	Address	Match
+store	load	symbolic	same
+store	load	symbolic	either
+cas	fail	fixedReader	same
+exchange	fetch	fixedWriter	other
+fetch	load	fixedWriter	either
