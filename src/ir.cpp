@@ -1,5 +1,7 @@
 #include "ir_math.hpp"
 #include "ir_atomic.hpp"
+#include "ir_threads.hpp"
+#include "ir_state.hpp"
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
 #include <llvm/Bitcode/BitcodeWriter.h>
@@ -41,6 +43,7 @@ struct Frame {
 };
 
 struct State {
+    Threads<Frame> threads;
     Memory mem;
     std::vector<Frame> frames;
     expr guard;
@@ -67,6 +70,9 @@ class Machine {
     const Instruction *current = nullptr;
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats;
+    bool pointerHandles = false;
+    Seen seen;
+    unsigned alternatives = 0, revisits = 0;
     unsigned fixedCount = 0, roundTrips = 0;
     struct ExactConversion {
         expr encoded, original;
@@ -118,6 +124,12 @@ class Machine {
         if (current) {
             if (auto loc = current->getDebugLoc())
                 out << loc->getFilename().str() << ":" << loc.getLine() << ":" << loc.getCol() << "\n";
+        }
+        if (!s.threads.trace.empty()) {
+            out << "  schedule: 0";
+            for (auto id : s.threads.trace)
+                out << " " << id;
+            out << "\n";
         }
         for (auto &f : s.frames)
             out << "  in " << f.function->getName().str() << "\n";
@@ -403,6 +415,8 @@ class Machine {
         limit(covered, "unresolved function pointer");
         resume(first);
     }
+    bool schedule();
+    void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
     bool execute();
 
@@ -416,6 +430,7 @@ class Machine {
                 targets.push_back(&f);
                 code.emplace(&f, bv((uint64_t(1) << 63) | targets.size(), 128));
             }
+        pointerHandles = m.getTargetTriple().isOSDarwin();
         loadGlobals(m);
         std::vector<expr> arguments;
         for (auto &a : entry->args()) {
@@ -426,7 +441,18 @@ class Machine {
         for (;;) {
             ++paths;
             try {
-                while (execute()) {
+                for (;;) {
+                    auto *pc = frame().pc;
+                    bool running = execute();
+                    if (!running && s.threads.active == 0) {
+                        for (size_t i=1; i<s.threads.workers.size(); ++i)
+                            need(s.threads.workers[i].result.has_value(),"entry returned with live threads");
+                        break;
+                    }
+                    if (!running || !s.threads.ready(s.threads.active) ||
+                        (s.threads.workers.size()>1 && sharedEvent(pc)))
+                        if (!schedule())
+                            break;
                 }
             } catch (const Infeasible &) {
             }
@@ -440,12 +466,19 @@ class Machine {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                       << " queries=" << queries << " fixed=" << fixedCount
-                      << " roundtrips=" << roundTrips << "\n";
+                      << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " revisits=" << revisits << "\n";
     }
 };
 
+#include "ir_pthread.inc"
+
 void Machine::external(const CallInst &call, const Function &f, const std::vector<expr> &a) {
     auto name = f.getName();
+    name.consume_front("\01_");
+    if (name.starts_with("pthread_")) {
+        pthreadCall(call,name,a);
+        return;
+    }
     auto ret = [&](const expr &e) {
         need(width(e) == bits(call.getType()), "return width");
         bind(&call, e);
@@ -713,8 +746,13 @@ bool Machine::execute() {
         for (auto &p : frame().locals)
             s.mem.release(p);
         s.frames.pop_back();
-        if (!dest)
+        if (!dest) {
+            if (s.threads.active) {
+                need(result && width(*result)==128,"thread result");
+                s.threads.workers[s.threads.active].result = *result;
+            }
             return false;
+        }
         if (result)
             bind(dest, *result);
     } else if (auto *inst = dyn_cast<BranchInst>(current)) {
@@ -722,7 +760,7 @@ bool Machine::execute() {
             enter(inst->getSuccessor(0), inst->getParent());
         else {
             auto cond = eval(inst->getCondition()) != 0;
-            if (!join(*inst, cond))
+            if (s.threads.workers.size()>1 || !join(*inst, cond))
                 choose({{cond, inst->getSuccessor(0)}, {!cond, inst->getSuccessor(1)}});
         }
     } else if (auto *inst = dyn_cast<SwitchInst>(current)) {

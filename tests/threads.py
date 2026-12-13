@@ -46,3 +46,57 @@ check(atomic+'void check(void){atomic_store_explicit(&n,1,memory_order_relaxed);
 check(atomic+'void check(void){unsigned y=atomic_load_explicit(&n,memory_order_acquire);}',124)
 check(atomic+'void check(void){atomic_store(&n,1); __CPROVER_assert(n==2,"wrong");}',10)
 print("Sequentially consistent atomics and weak compare-exchange passed",flush=True)
+
+# 小さいプログラムの全順序から、到達可能な最終値を独立に計算する。
+def outcomes(op, workers):
+    def explore(total, stages):
+        if not stages:
+            return {total}
+        results = set()
+        for i, snapshot in enumerate(stages):
+            rest = stages[:i]+stages[i+1:]
+            if op=="split" and snapshot is None:
+                results |= explore(total,rest+[total])
+            else:
+                results |= explore((total if snapshot is None else snapshot)+1,rest)
+        return results
+    return explore(0,[None]*workers)
+
+
+header = "#include <pthread.h>\n#include <stdatomic.h>\n"
+for row in (root/"build/threads.tsv").read_text().splitlines()[1:]:
+    op, workers, expect = row.split()
+    n = 1 if workers=="one" else 2
+    test = {"exact":f"count=={n}", "bounded":f"count>=1 && count<={n}", "wrong":"count==0"}[expect]
+    verdict = all({"exact":value==n,"bounded":1<=value<=n,"wrong":value==0}[expect]
+                  for value in outcomes(op,n))
+    decl = "atomic_uint count;"
+    update = "atomic_fetch_add(&count,1);"
+    if op=="split":
+        update = "unsigned x=atomic_load(&count); atomic_store(&count,x+1);"
+    if op=="mutex":
+        decl = "unsigned count; pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;"
+        update = "pthread_mutex_lock(&m); count++; pthread_mutex_unlock(&m);"
+    program = header + decl + "void *worker(void *p){"+update+"return p;}void check(void){"
+    program += "".join(f"pthread_t t{i};pthread_create(&t{i},0,worker,0);" for i in range(n))
+    program += "".join(f"pthread_join(t{i},0);" for i in range(n))
+    out=check(program+f'__CPROVER_assert({test},"counter");}}',0 if verdict else 10)
+    if not verdict:
+        assert "schedule" in out,out
+    print(row,flush=True)
+demo=(root/"examples/threads.c").read_text()
+check(demo+"void check(void){exact();}")
+check(demo+"void check(void){lost();}",10)
+check(header+"""void *f(void *p){*(int *)p=42;return p;}
+void check(void){int x=0; void *result; pthread_t t;
+pthread_create(&t,0,f,&x);pthread_join(t,&result);
+__CPROVER_assert(result==&x && x==42,"join");}""")
+check(header+"""pthread_mutex_t m;void check(void){
+pthread_mutex_init(&m,0);pthread_mutex_lock(&m);pthread_mutex_lock(&m);}""",10)
+check(header+"""pthread_mutex_t m;void check(void){
+pthread_mutex_init(&m,0);pthread_mutex_lock(&m);pthread_mutex_unlock(&m);pthread_mutex_destroy(&m);}""")
+check(header+"""pthread_mutex_t m=PTHREAD_MUTEX_INITIALIZER;
+void check(void){pthread_mutex_unlock(&m);}""",10)
+check(header+"""void *f(void *x){return 0;}
+void check(void){pthread_t t; pthread_create(&t,0,f,0);pthread_join(t,0);pthread_join(t,0);}""",10)
+print("Thread scheduling, join and mutex checks passed")

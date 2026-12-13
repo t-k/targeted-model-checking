@@ -1,0 +1,85 @@
+#pragma once
+#include <set>
+#include <unordered_map>
+
+namespace ir {
+// 同じ深さの分岐点だけを照合する。祖先への循環を既検査の経路として閉じない。
+// ハッシュだけでは判定せず、Z3の式は参照を保持してAST番号の再利用を防ぐ。
+class Seen {
+    std::set<std::vector<uint64_t>> keys;
+    std::unordered_map<unsigned,z3::expr> pinned;
+    size_t words = 0;
+  public:
+    template<class State> bool duplicate(const State &s) {
+        if (words >= 2000000 || pinned.size() >= 100000)
+            return false;
+        auto &t = s.threads;
+        std::vector<uint64_t> key;
+        auto put = [&](uint64_t x) { key.push_back(x); };
+        auto ptr = [&](const auto *p) { put(reinterpret_cast<uintptr_t>(p)); };
+        auto term = [&](const z3::expr &x) {
+            pinned.try_emplace(x.id(),x);
+            put(x.id());
+        };
+        put(t.trace.size());
+        term(s.guard);
+        put(s.fixed.size());
+        for (auto &kv : s.fixed) {
+            term(kv.first);
+            term(kv.second);
+        }
+        put(s.mem.regions().size());
+        for (auto &o : s.mem.regions()) {
+            term(o.size);
+            term(o.live);
+            term(o.bytes);
+            term(o.tags);
+            put(static_cast<unsigned>(o.storage));
+            put(o.alignment);
+            put(o.readonly);
+        }
+        put(t.locks.size());
+        for (auto &[address,lock] : t.locks) {
+            put(address);
+            put(lock.owner.value_or(UINT32_MAX));
+            put(lock.destroyed);
+        }
+        put(t.workers.size());
+        for (unsigned i=0;i<t.workers.size();++i) {
+            auto &w = t.workers[i];
+            put(w.joining.value_or(UINT32_MAX));
+            put(w.locking.value_or(UINT64_MAX));
+            put(w.joined);
+            put(w.result.has_value());
+            if (w.result)
+                term(*w.result);
+            // 分岐の直前はどのスレッドも選択し直すので、直前の実行者は結果に影響しない。
+            auto &frames = i==t.active ? s.frames : w.paused;
+            put(frames.size());
+            for (auto &frame : frames) {
+                ptr(frame.function);
+                ptr(frame.pc);
+                ptr(frame.caller);
+                put(frame.values.size());
+                for (auto &[v,x] : frame.values) {
+                    ptr(v);
+                    term(x);
+                }
+                put(frame.iterations.size());
+                for (auto &[block,n] : frame.iterations) {
+                    ptr(block);
+                    put(n);
+                }
+                put(frame.locals.size());
+                for (auto &p : frame.locals)
+                    term(p);
+            }
+        }
+        auto size = key.size();
+        if (!keys.insert(std::move(key)).second)
+            return true;
+        words += size;
+        return false;
+    }
+};
+} // namespace ir

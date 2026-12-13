@@ -1,0 +1,80 @@
+#pragma once
+#include <llvm/IR/IntrinsicInst.h>
+#include <map>
+#include <optional>
+#include <vector>
+
+namespace ir {
+// スタック領域のアドレスを別の場所へ渡していなければ、その操作で実行順を分ける必要はない。
+inline bool privateSlot(const llvm::Value *address) {
+    using namespace llvm;
+    if (!isa<AllocaInst>(address))
+        return false;
+    for (auto *user : address->users()) {
+        if (auto *load = dyn_cast<LoadInst>(user)) {
+            if (load->isSimple())
+                continue;
+        } else if (auto *store = dyn_cast<StoreInst>(user)) {
+            if (store->isSimple() && store->getPointerOperand() == address &&
+                store->getValueOperand() != address)
+                continue;
+        } else if (auto *call = dyn_cast<IntrinsicInst>(user)) {
+            if (call->getIntrinsicID() == Intrinsic::lifetime_start ||
+                call->getIntrinsicID() == Intrinsic::lifetime_end)
+                continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+inline bool sharedEvent(const llvm::Instruction *inst) {
+    using namespace llvm;
+    if (auto *load = dyn_cast<LoadInst>(inst))
+        return !privateSlot(load->getPointerOperand());
+    if (auto *store = dyn_cast<StoreInst>(inst))
+        return !privateSlot(store->getPointerOperand());
+    if (auto *call = dyn_cast<CallInst>(inst)) {
+        auto *f = call->getCalledFunction();
+        if (!f || !f->isDeclaration())
+            return false;
+        if (f->getIntrinsicID() == Intrinsic::lifetime_start || f->getIntrinsicID() == Intrinsic::lifetime_end)
+            return !privateSlot(call->getArgOperand(call->arg_size()-1));
+        return true;
+    }
+    return isa<AtomicRMWInst,AtomicCmpXchgInst,FenceInst,ReturnInst>(inst);
+}
+
+template<class Frame> struct Threads {
+    struct Worker {
+        std::vector<Frame> paused;
+        std::optional<z3::expr> result;
+        std::optional<unsigned> joining;
+        std::optional<uint64_t> locking;
+        bool joined = false;
+    };
+    struct Lock {
+        std::optional<unsigned> owner;
+        bool destroyed = false;
+    };
+    std::vector<Worker> workers{1};
+    std::map<uint64_t,Lock> locks;
+    unsigned active = 0;
+    std::vector<unsigned> trace;
+    bool ready(unsigned id) const {
+        auto &w = workers.at(id);
+        return !w.result && (!w.joining || workers.at(*w.joining).result) &&
+               (!w.locking || !locks.at(*w.locking).owner);
+    }
+    void select(unsigned id, std::vector<Frame> &frames) {
+        if (id != active) {
+            workers[active].paused.swap(frames);
+            active = id;
+            workers[active].paused.swap(frames);
+        }
+        workers[id].joining.reset();
+        workers[id].locking.reset();
+        trace.push_back(id);
+    }
+};
+} // namespace ir

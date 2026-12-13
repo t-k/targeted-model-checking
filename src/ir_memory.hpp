@@ -57,6 +57,7 @@ class Memory {
     }
 
   public:
+    const std::vector<Object> &regions() const { return objects; }
     void merge(const z3::expr &condition, const Memory &yes) {
         need(objects.size() == yes.objects.size(), "incompatible object counts");
         for (size_t i = 0; i < objects.size(); ++i) {
