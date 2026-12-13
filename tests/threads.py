@@ -213,7 +213,7 @@ condition_error("pthread_cond_wait(&c,&m);","not owned")
 condition_error("pthread_cond_destroy(&c);pthread_cond_signal(&c);","destroyed condition")
 condition_error("pthread_mutex_lock(&m);pthread_cond_signal(&c);pthread_cond_wait(&c,&m);","deadlock")
 check(cond+"void check(void){pthread_cond_destroy(&c);pthread_cond_init(&c,0);pthread_cond_signal(&c);}")
-check(cond+"void check(void){pthread_mutex_lock(&m);pthread_cond_timedwait(&c,&m,0);}",124)
+condition_error("pthread_mutex_lock(&m);pthread_cond_timedwait(&c,&m,0);","invalid deadline")
 waiting = cond+"""pthread_mutex_t n=PTHREAD_MUTEX_INITIALIZER;
 void *worker(void *p){pthread_mutex_lock(&m);ready=1;pthread_cond_wait(&c,&m);
 pthread_mutex_unlock(&m);return p;}

@@ -1,0 +1,4 @@
+Second: past,epoch,future
+Nano: negative,zero,one,last,invalid
+Notify: none,signal,broadcast
+Init: static,dynamic

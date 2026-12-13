@@ -1,0 +1,6 @@
+Second	Nano	Notify	Init
+epoch	zero	none	static
+future	last	signal	dynamic
+future	invalid	broadcast	static
+past	one	signal	static
+epoch	one	none	dynamic
