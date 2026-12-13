@@ -180,3 +180,17 @@ define void @check() {
   ret void
 }""", 10, "assertion")
 print("Raw IR insertvalue/extractvalue checks passed")
+# エントリ関数が小型構造体を値引数として直接受け取るケース（CBMCと照合）。
+check("""
+struct Pair { unsigned a, b; };
+void check(struct Pair p) {
+    __CPROVER_assume(p.a < 100 && p.b < 100);
+    A(p.a + p.b < 200);
+}""")
+check("""
+struct Pair { unsigned a, b; };
+void check(struct Pair p) {
+    __CPROVER_assume(p.a < 100 && p.b < 100);
+    A(p.a + p.b < 150);
+}""", 10)
+print("Entry aggregate argument checks passed")

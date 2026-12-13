@@ -286,3 +286,9 @@ let oddInverse (odd:W.t)
     lemma_newton_step a (W.v x4) 65536 1
   );
   x5
+
+// Aggregate値の部分ビット範囲が全体の幅に収まり、幅が正であることを折り返しなしで判定する。
+let aggregateBounds (offset width limit:W.t)
+  : Tot (r:bool{r <==> W.v width > 0 /\ W.v offset + W.v width <= W.v limit}) =
+  let wide = FStar.Int.Cast.uint32_to_uint64 in
+  W.gt width 0ul && U.lte (U.add (wide offset) (wide width)) (wide limit)

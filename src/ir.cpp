@@ -979,9 +979,32 @@ class Machine {
         pointerHandles = m.getTargetTriple().isOSDarwin();
         loadGlobals(m);
         std::vector<expr> arguments;
+        auto hasPointer = [](auto &self, Type *t) -> bool {
+            if (t->isPointerTy())
+                return true;
+            if (auto *st = dyn_cast<StructType>(t)) {
+                for (unsigned i = 0; i < st->getNumElements(); ++i)
+                    if (self(self, st->getElementType(i)))
+                        return true;
+            } else if (auto *arr = dyn_cast<ArrayType>(t)) {
+                return self(self, arr->getElementType());
+            }
+            return false;
+        };
         for (auto &a : entry->args()) {
-            need(a.getType()->isIntegerTy() || a.getType()->isFloatingPointTy(), "pointer or aggregate entry argument");
-            arguments.push_back(fresh(a.getName().str(), bits(a.getType())));
+            if (a.hasByValAttr()) {
+                auto *ty = a.getParamByValType();
+                need(ty && ty->isSized(), "unsupported byval entry argument");
+                auto sz = sizeOf(ty);
+                need(sz > 0 && sz <= UINT32_MAX, "invalid byval entry size");
+                unsigned align = std::max<unsigned>(1, a.getParamAlign().valueOrOne().value());
+                arguments.push_back(s.mem.allocate(bv(sz, 64), Storage::Stack, align));
+            } else if (a.getType()->isIntegerTy() || a.getType()->isFloatingPointTy() ||
+                       (a.getType()->isAggregateType() && !hasPointer(hasPointer, a.getType()))) {
+                arguments.push_back(fresh(a.getName().str(), bits(a.getType())));
+            } else {
+                throw std::domain_error("pointer or aggregate entry argument");
+            }
         }
         push(entry, nullptr, arguments);
         for (;;) {
@@ -1637,7 +1660,8 @@ bool Machine::execute(bool inArm) {
         }
     } else if (auto *inst = dyn_cast<ExtractValueInst>(current)) {
         auto [bitOff, fieldTy] = aggregateSlice(inst->getAggregateOperand()->getType(), inst->getIndices());
-        unsigned fw = bits(fieldTy);
+        unsigned total = bits(inst->getAggregateOperand()->getType()), fw = bits(fieldTy);
+        need(TmcCore_aggregateBounds(bitOff, fw, total), "aggregate slice bounds");
         if (auto it = frame().aggPtrs.find(inst->getAggregateOperand()); it != frame().aggPtrs.end()) {
             std::map<unsigned, expr> sub;
             for (auto &[off, p] : it->second) {
@@ -1655,6 +1679,7 @@ bool Machine::execute(bool inArm) {
     } else if (auto *inst = dyn_cast<InsertValueInst>(current)) {
         auto [bitOff, fieldTy] = aggregateSlice(inst->getType(), inst->getIndices());
         unsigned total = bits(inst->getType()), fw = bits(fieldTy);
+        need(TmcCore_aggregateBounds(bitOff, fw, total), "aggregate slice bounds");
         auto agg = arg(0), ins = arg(1);
         need(width(ins) == fw, "insertvalue width");
         expr res = ins;

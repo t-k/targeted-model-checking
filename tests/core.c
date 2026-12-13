@@ -242,3 +242,9 @@ void check_odd_inverse(void) {
         x = x * (2u - odd * x);
     assert(TmcCore_oddInverse(odd) == x);
 }
+
+void check_aggregate_bounds(void) {
+    uint32_t offset,width,limit;
+    assert(TmcCore_aggregateBounds(offset,width,limit)==
+           (width>0 && (uint64_t)offset+width<=limit));
+}

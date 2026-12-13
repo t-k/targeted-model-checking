@@ -236,6 +236,11 @@ static inline uint32_t TmcCore_oddInverse(uint32_t odd)
   return x4 * (2U - odd * x4);
 }
 
+static inline bool TmcCore_aggregateBounds(uint32_t offset, uint32_t width, uint32_t limit)
+{
+  return width > 0U && (uint64_t)offset + (uint64_t)width <= (uint64_t)limit;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

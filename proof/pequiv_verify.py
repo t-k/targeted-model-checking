@@ -66,6 +66,9 @@ uint32_t check_argLayout(bool byval, bool sret, bool has_call, bool call_byval, 
     return TmcCore_argLayout(byval, sret, has_call, call_byval, call_sret, size, call_size);
 }
 uint32_t check_oddInverse(uint32_t odd) { return (odd & 1u) ? (uint32_t)(odd * TmcCore_oddInverse(odd)) : 1u; }
+bool check_aggregateBounds(uint32_t offset, uint32_t width, uint32_t limit) {
+    return TmcCore_aggregateBounds(offset, width, limit);
+}
 """)
     ref_c.write_text("""
 #include <stdbool.h>
@@ -107,11 +110,15 @@ uint32_t check_argLayout(bool byval, bool sret, bool has_call, bool call_byval, 
     return (byval && sret) || !match ? 3u : (!byval && !sret) ? 0u : !ok_size ? 3u : (byval ? 1u : 2u);
 }
 uint32_t check_oddInverse(uint32_t odd) { (void)odd; return 1u; }
+bool check_aggregateBounds(uint32_t offset, uint32_t width, uint32_t limit) {
+    return width > 0 && (uint64_t)offset + width <= limit;
+}
 """)
     for fn in (
         "check_separate", "check_stackDepth", "check_stackMatches", "check_tail",
         "check_prefix", "check_offsetFits", "check_negMagnitude", "check_quotientStep",
         "check_interval", "check_fitsArray", "check_argLayout", "check_oddInverse",
+        "check_aggregateBounds",
     ):
         r = subprocess.run(
             ["python3", pequiv, "--mode", "checked",
@@ -120,4 +127,4 @@ uint32_t check_oddInverse(uint32_t odd) { (void)odd; return 1u; }
             capture_output=True, text=True,
         )
         assert r.returncode == 0 and "Equal (checked)" in r.stdout, (fn, r.returncode, r.stdout, r.stderr)
-    print("PulseEquiv TmcCore extracted C == reference C (checked, 12 functions) passed")
+    print("PulseEquiv TmcCore extracted C == reference C (checked, 13 functions) passed")
