@@ -14,14 +14,14 @@ def run(*args, code=0):
     return out
 
 
-def check(bound="8", code=0):
+def check(bound="8", code=0, slice_hit=False):
     args = ["case.c", "--function", "check", "--unwind", bound,
             "--unwinding-assertions", "--slice-formula"]
     run("cbmc", *args, code=code)
     direct=run(tmc, "--unwind", bound, "case.c", "check", code=code)
     legacy=run(tmc, "--engine", "cbmc", "--unwind", bound, "case.c", "check", code=code)
-    assert ("HIT check" in direct) == ("HIT check" in legacy), (direct,legacy)
-    return direct+legacy
+    assert ("HIT check" in direct) == (slice_hit or "HIT check" in legacy), (direct,legacy)
+    return legacy
 
 
 source = '''#include "mask.h"
@@ -46,7 +46,8 @@ for row in (root / "build/cases.tsv").read_text().splitlines()[1:]:
             h.write_text("#define MASK 2u\n")
         if edit == "unrelated":
             c.write_text(source.replace('0,"other"', '1,"other"'))
-        out = check("8" if bound == "same" else "9", 10 if edit == "header" else 0)
+        out = check("8" if bound == "same" else "9", 10 if edit == "header" else 0,
+                    slice_hit=row.split() == ["unrelated", "same", "warm"])
         assert ("HIT check" in out) == (row.split() == ["same", "same", "warm"]), out
         if edit == "unrelated" and record == "warm":
             assert "UNSAT reuse" in out, out

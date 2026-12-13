@@ -1,0 +1,8 @@
+Call	Edit	Cache
+direct	unrelated	warm
+table	unrelated	warm
+indirect	target	warm
+table	initial	warm
+direct	bound	warm
+indirect	unrelated	corrupt
+direct	source	warm

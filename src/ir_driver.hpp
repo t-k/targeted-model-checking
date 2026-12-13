@@ -1,5 +1,5 @@
 #pragma once
-#include "common.hpp"
+#include "ir_cache.hpp"
 #include <memory>
 #include <z3.h>
 
@@ -88,7 +88,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             cmd.push_back(bc->path);
         int rc = run(cmd, log.path);
         string report = read_file(log.path);
-        if (rc == 0 && report == "PASS " + entry + "\n") {
+        if (rc == 0 && acceptSlice(report, engine, bound, entry)) {
             publish(file, marker);
         } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
             if (!status)

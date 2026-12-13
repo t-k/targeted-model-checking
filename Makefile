@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/common.hpp src/contract.hpp src/native.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/native.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -53,6 +53,7 @@ proof: all | build
 	tla2tools -metadir build/compile-states proof/Compile.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
 	tla2tools -metadir build/states proof/Cache.tla
+	tla2tools -metadir build/impact-states proof/Impact.tla
 	cbmc src/reuse.c tests/kernel.c --unwind 9 --unwinding-assertions
 	sh proof/verify.sh
 	python3 tests/contracts.py
@@ -85,23 +86,28 @@ sanitize-simd: | build
 
 LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
-IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22
+IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/tmc-ir: src/ir.cpp src/ir_memory.hpp src/ir_math.hpp | build
+build/tmc-ir: src/ir.cpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_math.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
 build/ir_math: tests/ir_math.cpp src/ir_math.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
+build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/common.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
+
 .PHONY: test-ir
-test-ir: all build/ir_math
-	@set -e; for name in ir driver math transfer; do \
+test-ir: all build/ir_math build/ir_cache
+	cd build && ./ir_cache
+	@set -e; for name in ir driver math transfer impact; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
 	build/ir_math build/math.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" PREFIX="$(PREFIX)" python3 tests/ir_driver.py build/driver.tsv
 	python3 tests/ir.py
+	python3 tests/impact.py
 
 .PHONY: sanitize-ir
 sanitize: sanitize-ir
@@ -111,6 +117,9 @@ sanitize-ir: build/tmc
 	pict-check tests/ir.pict tests/ir.seed.tsv build/ir.tsv
 	pict tests/transfer.pict /e:tests/transfer.seed.tsv >build/transfer.tsv
 	pict-check tests/transfer.pict tests/transfer.seed.tsv build/transfer.tsv
+	pict tests/impact.pict /e:tests/impact.seed.tsv >build/impact.tsv
+	pict-check tests/impact.pict tests/impact.seed.tsv build/impact.tsv
 	cp build/tmc build/san-ir/
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/impact.py

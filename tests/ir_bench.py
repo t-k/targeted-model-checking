@@ -80,3 +80,26 @@ with tempfile.TemporaryDirectory() as work:
         samples.append((time.perf_counter()-start, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
     reference("units", [path, *units[1::2]], repeats=5)
     print("units wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))
+
+samples = []
+for _ in range(5):
+    with tempfile.TemporaryDirectory() as work:
+        unit = Path(work)/"library.c"
+        cmd = [tmc, "--engine", "independent", "--stats", "--unwind", "9", "--unit", unit,
+               root/"tests/kernel.c"]
+        source = (root/"src/reuse.c").read_text()
+        for value in [1, 2]:
+            unit.write_text(source + f"\nunsigned other(unsigned x){{return x+{value}u;}}")
+            before = resource.getrusage(resource.RUSAGE_CHILDREN)
+            start = time.perf_counter()
+            p = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=30)
+            elapsed = time.perf_counter()-start
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            assert p.returncode == 0, p
+            if value == 1:
+                assert "PASS main" in p.stdout, p
+            else:
+                if len(sys.argv)==1:
+                    assert "HIT main" in p.stdout and "slice hit" in p.stderr, p
+                samples.append((elapsed, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+print("unrelated edit wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))

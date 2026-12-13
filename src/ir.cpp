@@ -1,4 +1,10 @@
 #include "ir_math.hpp"
+#include "ir_cache.hpp"
+#include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/DebugInfo.h>
+#include <llvm/Transforms/IPO/GlobalDCE.h>
+#include <llvm/Transforms/IPO/Internalize.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 #include "ir_memory.hpp"
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/IR/Constants.h>
@@ -620,9 +626,36 @@ int driver(int argc, char **argv) {
         std::cerr << "entry not defined: " << argv[3] << "\n";
         return 2;
     }
-    Machine machine(module->getDataLayout(), std::stoul(argv[1]), string(argv[2]) == "1");
+    need(!module->getGlobalVariable("llvm.global_ctors") &&
+             !module->getGlobalVariable("llvm.global_dtors"), "global constructors or destructors");
+    // リンク後の参照をたどる。関数テーブルや大域初期値からの参照も残る。
+    auto count = module->size();
+    internalizeModule(*module, [&](const GlobalValue &g) { return &g == entry; });
+    ModuleAnalysisManager analyses;
+    GlobalDCEPass().run(*module, analyses);
+    if (verifyModule(*module, &errs()))
+        return 2;
+    bool stats = string(argv[2]) == "1";
+    if (stats)
+        std::cerr << "llvm functions=" << count << " retained=" << module->size() << "\n";
+    // 行番号の変化は検査結果に影響しない。反例を表示する実行用IRには位置情報を残す。
+    auto fingerprint = [&] {
+        auto copy = CloneModule(*module);
+        StripDebugInfo(*copy);
+        SmallVector<char, 0> data;
+        raw_svector_ostream stream(data);
+        WriteBitcodeToFile(*copy, stream);
+        return digest(string_view(data.data(), data.size()));
+    }();
+    if (knownSlice(sliceKey(argv[0], argv[1], argv[3], fingerprint))) {
+        if (stats)
+            std::cerr << "llvm slice hit\n";
+        std::cout << "HIT " << argv[3] << "\n" << fingerprint << "\n";
+        return 0;
+    }
+    Machine machine(module->getDataLayout(), std::stoul(argv[1]), stats);
     machine.run(*module, entry);
-    std::cout << "PASS " << argv[3] << "\n";
+    std::cout << "PASS " << argv[3] << "\n" << fingerprint << "\n";
     return 0;
 }
 } // namespace ir

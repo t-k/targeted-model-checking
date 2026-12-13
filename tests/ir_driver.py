@@ -43,7 +43,9 @@ if entry=="unknown":
 if entry=="error":
     print("PASS error")
     sys.exit(2)
-print("PASS " + ("wrong" if entry=="malformed" else entry))
+print(("HIT " if entry=="unproved" else "PASS ") + ("wrong" if entry=="malformed" else entry))
+if entry!="bare":
+    print(("z" if entry=="invalid" else "a")*(63 if entry=="short" else 64))
 ''')
     runner.chmod(0o700)
     (work/"inc").mkdir()
@@ -86,6 +88,9 @@ void pass(int x) {
         hit = edit=="same" and limit=="same" and rc==0
         assert ("HIT pass" in output) == hit, (output, row)
         assert (work/"runs").read_text().count("\n") == before + int(not hit)
+    for verdict in ("unproved","invalid","short","bare"):
+        drive(verdict,code=2)
+        drive(verdict,code=2)
     assert "Trace for fail" in drive("fail", "pass", code=10)
     assert "HIT pass" in drive("pass")
     runner.write_text(runner.read_text()+"\n")
@@ -144,6 +149,7 @@ Path(f"done{i}").touch()
 from pathlib import Path
 assert [Path(f).read_bytes()[-1] for f in sys.argv[4:]] == list(range(6))
 print("PASS check")
+print("c"*64)
 ''')
     solver.chmod(0o700)
     flag=work/"fail"

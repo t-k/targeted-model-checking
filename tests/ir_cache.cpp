@@ -1,0 +1,37 @@
+#include "ir_cache.hpp"
+#include <cassert>
+
+int main() {
+    fs::create_directories(".tmc");
+    Temp engine(".tmc");
+    engine.write("test");
+    string hash(64, 'a');
+    auto test = [&](string line, bool expected, string bound = "8", string entry = "check") {
+        auto original = line;
+        assert(ir::acceptSlice(line, engine.path, bound, entry) == expected);
+        assert(line == (expected ? original.substr(0, original.find('\n') + 1) : original));
+    };
+    string hit = "HIT check\n" + hash + "\n";
+    test(hit, false);
+    test("PASS check", false);
+    test("PASS wrong\n" + hash + "\n", false);
+    test("FAIL check\n" + hash + "\n", false);
+    test("PASS check\n" + hash + "0", false);
+    test("PASS check\n" + hash + "0\n", false);
+    test("PASS check\n" + hash.substr(1) + "\n", false);
+    test("PASS check\n" + hash.substr(1) + "g\n", false);
+    test(hit, false);
+    test("PASS check\n" + hash + "\n", true);
+    test(hit, true);
+    test(hit, false, "9");
+    test("HIT other\n" + hash + "\n", false, "8", "other");
+    test("HIT check\n" + string(64, 'b') + "\n", false);
+    auto key = ir::sliceKey(engine.path, "8", "check", hash);
+    engine.write("changed");
+    test(hit, false);
+    engine.write("test");
+    auto record = fs::path(".tmc") / (key + ".slice");
+    publish(record, "broken");
+    test(hit, false);
+    fs::remove(record);
+}
