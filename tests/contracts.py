@@ -107,3 +107,15 @@ with TemporaryDirectory() as tmp:
             cwd=tmp, text=True, capture_output=True)
     assert p.returncode==0, p
 print("PAL joint linking passed")
+
+with TemporaryDirectory() as tmp:
+    mock = Path(tmp)/"cbmc"
+    mock.write_text("#!/bin/sh\ntouch cbmc-invoked\nexit 2\n")
+    mock.chmod(0o700)
+    env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+    for entry, status in [("check_mix", 0), ("bad_mix", 10), ("check_mix", 0)]:
+        p=run([root/"build/tmc","--engine","independent","--pal",root/"examples/pal_mix.c",
+               root/"examples/pal_caller.c",entry],cwd=tmp,env=env,capture_output=True,text=True)
+        assert p.returncode==status and not (Path(tmp)/"cbmc-invoked").exists(),p
+    assert "PAL HIT mix" in p.stdout and "HIT check_mix" in p.stdout,p
+print("Independent PAL equivalence and caller checks passed")

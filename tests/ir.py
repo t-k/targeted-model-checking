@@ -114,3 +114,19 @@ with TemporaryDirectory() as tmp:
     check(body('unsigned a[1];unsigned *p=a; if(n){p[1]=1;}else{*p=2;}'),10)
     check(body('unsigned a[1];unsigned *p=a; if(n){p[0]=1;}else{p[1]=2;}'),10)
 print("IR branch merging and both-side safety checks passed")
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    case = work/"program.c"
+    case.write_text((root/"examples/memory.c").read_text())
+    mock = work/"cbmc"
+    mock.write_text("#!/bin/sh\ntouch cbmc-invoked\nexit 2\n")
+    mock.chmod(0o700)
+    env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}")
+    for args in [[], ["--engine", "independent"]]:
+        r=run([tmc,*args,case,"valid","invalid"],cwd=tmp,env=env,text=True,capture_output=True)
+        assert r.returncode==10 and "FAIL invalid" in r.stdout and not (work/"cbmc-invoked").exists(),r
+    r=run([tmc,"--engine","independent","-D__CPROVER__","--unwind","9","--unit",
+           root/"src/reuse.c",root/"tests/kernel.c"],cwd=tmp,env=env,text=True,capture_output=True)
+    assert r.returncode==0 and not (work/"cbmc-invoked").exists(),r
+print("Standalone CLI and TMC's own C kernel passed")

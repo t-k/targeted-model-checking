@@ -60,7 +60,7 @@ static int worker(int argc, char **argv) try {
     }
     backend.smt = engine == "smt";
     bool irEnabled = engine == "llvm" || engine == "independent";
-    if ((irEnabled && (full || backend.needs_goto() || !modules.empty())) ||
+    if ((irEnabled && (full || backend.needs_goto())) ||
         (!irEnabled && engine != "auto" && engine != "native" && engine != "cbmc" && !backend.smt) ||
         (full && (engine == "native" || backend.smt || backend.needs_goto())) || i == argc ||
         bound.empty() || bound.size() > 9 || bound[0] == '0' ||
@@ -89,26 +89,31 @@ static int worker(int argc, char **argv) try {
                 std::cerr << "native: unsupported translation unit or inconclusive solver\n";
         }
     }
-    if (irEnabled) {
-        if (induct)
-            std::cerr << "llvm: bounded verification, unwind=" << bound << '\n';
-        backend.units.insert(backend.units.begin(), src);
-        return ir::drive(backend.units, backend.flags, entries, bound, stats, self.parent_path());
-    }
     if (engine == "native") {
         std::cerr << "UNKNOWN native\n";
         return 124;
     }
+    bool attemptIR = irEnabled || (engine=="auto" && !full && !backend.needs_goto());
+    string library;
+    for(auto &module:modules)
+        library+=contract(module,full,self.parent_path(),attemptIR)+"\n";
+    int status=0;
+    if(attemptIR) {
+        if(induct || stats) std::cerr<<"llvm: bounded verification, unwind="<<bound<<'\n';
+        auto sources=backend.units;
+        sources.insert(sources.begin(),src);
+        std::vector<string> deferred;
+        status=ir::drive(sources,backend.flags,entries,bound,stats,self.parent_path(),library,
+                         irEnabled?nullptr:&deferred);
+        if(irEnabled || deferred.empty() || status==2) return status;
+        entries=std::move(deferred);
+    }
     if (stats || induct)
         std::cerr << "cbmc: bounded verification, unwind=" << bound << '\n';
     Temp log(".tmc");
-    string library;
-    for (auto &module : modules)
-        library += contract(module, full, self.parent_path()) + "\n";
     backend.prepare(src, library, self.parent_path(), bound);
     auto base = full ? string() : "tmc2" + digest(read_file(self)) + digest(backend.identity);
 
-    int status = 0;
     for (auto &entry : entries) {
         auto key = digest(base + entry);
         auto file = fs::path(".tmc") / (key + ".ok");

@@ -86,7 +86,7 @@ inline fs::path program(const string &name) {
     throw runtime_error("missing executable: " + name);
 }
 
-inline int run(const std::vector<string> &args, const fs::path &output) {
+inline int run(const std::vector<string> &args, const fs::path &output, const fs::path &input = {}) {
     std::vector<char *> argv;
     for (auto &a : args)
         argv.push_back(const_cast<char *>(a.c_str()));
@@ -96,6 +96,7 @@ inline int run(const std::vector<string> &args, const fs::path &output) {
     if (pid < 0)
         throw runtime_error("fork");
     if (!pid) {
+        if (!input.empty() && !freopen(input.c_str(), "rb", stdin)) _exit(126);
         if (!freopen(output.c_str(), "wb", stdout))
             _exit(126);
         execv(argv[0], argv.data());

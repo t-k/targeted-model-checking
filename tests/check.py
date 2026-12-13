@@ -18,7 +18,9 @@ def check(bound="8", code=0):
     args = ["case.c", "--function", "check", "--unwind", bound,
             "--unwinding-assertions", "--slice-formula"]
     run("cbmc", *args, code=code)
-    return run(tmc, "--unwind", bound, "case.c", "check", code=code)
+    direct=run(tmc, "--unwind", bound, "case.c", "check", code=code)
+    legacy=run(tmc, "--engine", "cbmc", "--unwind", bound, "case.c", "check", code=code)
+    return direct+legacy
 
 
 source = '''#include "mask.h"

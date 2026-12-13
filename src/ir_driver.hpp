@@ -7,7 +7,8 @@ namespace ir {
 
 // パスの異なる一時ヘッダがデバッグ情報を変えないよう、宣言の出所を固定する。
 inline int drive(const std::vector<fs::path> &sources, const std::vector<string> &flags,
-                 const std::vector<string> &entries, const string &bound, bool stats, const fs::path &bin) {
+                 const std::vector<string> &entries, const string &bound, bool stats, const fs::path &bin,
+                 const string &library = {}, std::vector<string> *deferred = nullptr) {
     if (sources.empty() || entries.empty())
         return 2;
     fs::create_directories(".tmc");
@@ -33,6 +34,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         throw runtime_error("missing macOS SDK path");
     options.insert(options.end(), {"-isysroot", sdk});
 #endif
+    auto baseOptions=options;
     options.insert(options.end(), flags.begin(), flags.end());
 
     // 各翻訳単位を一度だけコンパイルし、照合したビットコードそのものを全入口で共有する。
@@ -51,6 +53,17 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         if (data.compare(0, 4, "BC\xc0\xde") != 0 && data.compare(0, 4, "\xde\xc0\x17\x0b") != 0)
             throw runtime_error("missing LLVM bitcode");
         identity += digest(data);
+        bitcode.push_back(std::move(bc));
+    }
+
+    if(!library.empty()) {
+        // 呼び出し側のマクロで検証済みの要約が変わらないように別の翻訳単位にする。
+        Temp text(".tmc",".c");
+        text.write(library);
+        auto bc=std::make_unique<Temp>(".tmc",".bc");
+        baseOptions.insert(baseOptions.end(),{"-o",bc->path,"-x","c","-"});
+        if(run(baseOptions,log.path,text.path)) return 2;
+        identity+="summary"+digest(read_file(bc->path));
         bitcode.push_back(std::move(bc));
     }
 
@@ -73,6 +86,10 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
             if (!status)
                 status = 10;
+        } else if (rc==124 && deferred) {
+            std::cerr << "tmc: CBMC fallback for " << entry << " after " << report;
+            deferred->push_back(entry);
+            continue;
         } else if (rc == 124) {
             status = 124;
         } else {

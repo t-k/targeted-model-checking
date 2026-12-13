@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "ir_driver.hpp"
 #include <cctype>
 #include <set>
 #include <type_traits>
@@ -202,13 +203,14 @@ class Parser {
 };
 } // namespace pal_contract
 
-static string proof_dependencies() {
+static string proof_dependencies(const fs::path &bin,bool independent) {
     if (!getenv("PAL_ROOT") && !getenv("HOME"))
         throw runtime_error("missing PAL_ROOT");
     fs::path root = getenv("PAL_ROOT") ? string(getenv("PAL_ROOT"))
                                        : string(getenv("HOME")) + "/.local/share/toolchains/pal";
     std::set<fs::path> files{root / "test/include/pal.h", program("pal"), program("fstar.exe"),
-                             program("cbmc")};
+                             independent ? bin/"tmc-ir" : program("cbmc")};
+    if(independent) files.insert(fs::path(LLVM_ROOT)/"bin/clang");
     for (auto &f : fs::recursive_directory_iterator(root / "pulse"))
         if (f.is_regular_file())
             files.insert(f.path());
@@ -221,7 +223,7 @@ static string proof_dependencies() {
     return digest(hashes);
 }
 
-inline string contract(const fs::path &path, bool full, const fs::path &bin) {
+inline string contract(const fs::path &path, bool full, const fs::path &bin,bool independent=false) {
     auto source = read_file(path);
     if (fs::exists(path.parent_path() / "pal.h") || fs::exists(".tmc/pal.h") || source.size() > 65536)
         throw runtime_error("unsupported PAL module");
@@ -230,7 +232,7 @@ inline string contract(const fs::path &path, bool full, const fs::path &bin) {
     if (!full) {
         auto script = bin / "tmc-prove";
         auto key = digest("pal1" + digest(source) + digest(read_file(script)) +
-                          digest(read_file(bin / "tmc")) + proof_dependencies());
+                          digest(read_file(bin / "tmc")) + proof_dependencies(bin,independent));
         auto record = fs::path(".tmc") / (key + ".pal");
         auto expected = digest("proved:" + key);
         if (fs::exists(record) && read_file(record) == expected) {
@@ -243,9 +245,12 @@ inline string contract(const fs::path &path, bool full, const fs::path &bin) {
                 throw runtime_error("PAL proof failed");
             }
             // PALの翻訳と独立に、実際にリンクする式の等価性も検査する。
-            Temp miter(".tmc", ".i");
+            Temp miter(".tmc", independent?".c":".i");
             miter.write(module.equivalence());
-            if (run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log.path) ||
+            if(independent) {
+                if(ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin))
+                    throw runtime_error("LLVM equivalence proof failed");
+            } else if (run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log.path) ||
                 read_file(log.path).find("VERIFICATION SUCCESSFUL") == string::npos) {
                 std::cerr << read_file(log.path);
                 throw runtime_error("CBMC equivalence proof failed");
