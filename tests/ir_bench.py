@@ -1,4 +1,4 @@
-"""節比較カーネルのIR検査を、キャッシュを空にして測定する。"""
+"""同じ入力の初回検査を独自エンジンとCBMCで測定する。"""
 from pathlib import Path
 import resource
 import statistics
@@ -6,6 +6,19 @@ import subprocess
 import sys
 import tempfile
 import time
+
+def reference(label, sources, entry="check", bound=8, repeats=3):
+    times = []
+    for _ in range(repeats):
+        with tempfile.TemporaryDirectory() as cwd:
+            start = time.perf_counter()
+            p = subprocess.run(["cbmc", *sources, "--function", entry, "--unwind", str(bound),
+                                "--unwinding-assertions", "--slice-formula"],
+                               cwd=cwd, capture_output=True, text=True, timeout=30)
+            times.append(time.perf_counter()-start)
+            assert p.returncode == 0 and "VERIFICATION SUCCESSFUL" in p.stdout, p
+    print(f"{label} cbmc={statistics.median(times):.5f}s")
+
 
 root = Path(__file__).resolve().parents[1]
 tmc = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else root/"build/tmc"
@@ -21,6 +34,7 @@ for _ in range(3):
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         assert result.returncode==0 and "PASS main" in result.stdout, result
         samples.append((elapsed, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+reference("kernel", [root/"tests/kernel.c", root/"src/reuse.c"], "main", 9)
 print(result.stderr.strip())
 print("kernel wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))
 
@@ -37,6 +51,7 @@ with tempfile.TemporaryDirectory() as work:
                            capture_output=True, cwd=cwd, text=True)
         assert p.returncode==0 and "PASS check" in p.stdout,p
         samples.append(time.perf_counter()-start)
+    reference("range", [path])
     print("range wall=%.5fs" % statistics.median(samples))
 
 with tempfile.TemporaryDirectory() as work:
@@ -63,4 +78,5 @@ with tempfile.TemporaryDirectory() as work:
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         assert p.returncode==0 and "PASS check" in p.stdout,p
         samples.append((time.perf_counter()-start, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
+    reference("units", [path, *units[1::2]], repeats=5)
     print("units wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))
