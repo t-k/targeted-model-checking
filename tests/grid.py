@@ -123,3 +123,7 @@ check('unsigned a[3][4]={0};for(unsigned i=0;i<3;i++){for(unsigned j=0;j<4;j++){
 check('unsigned a[4294967295u][4294967295u];a[0][0]=1;',124,False)
 check('unsigned a[3][4]={0};for(unsigned i=0;i<3;i++){for(unsigned j=0;j<4;j++){'
       'a[i][j]=i+j;}}__CPROVER_assert(a[2][3]==0,"wrong");',10)
+
+for body in ['__CPROVER_assert(a[0]!=0u,"first");}', '}__CPROVER_assert(a[0]!=0u,"after");']:
+    check('unsigned a[1]={0};unsigned s=1;for(unsigned i=0;i<4;++i){for(unsigned j=0;j<1;++j){'
+          + body + 's+=s;}',10)

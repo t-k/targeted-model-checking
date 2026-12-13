@@ -66,7 +66,7 @@ inline Value Executor::load(const string &name, const z3::expr &at) {
 }
 
 inline void Executor::store(const string &name, const z3::expr &at, const z3::expr &value) {
-
+    ++stores;
     if (recording)
         recording->accesses.push_back({name, at, path, value, recording->axes});
     auto &element = arrays.at(name).element;

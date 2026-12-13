@@ -184,6 +184,7 @@ class Executor : public Cursor {
     Report &report;
     bool active, induct, int_main = false;
     bool probe = false, firstTrial = false;
+    uint64_t stores = 0;
     unsigned loopWork = 0;
     unsigned unwind;
     z3::expr bv(uint32_t n) { return ctx.bv_val(n, 32); }
@@ -513,9 +514,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
     require(++loopWork <= 4096);
     if (recording)
         recording->nested = true;
-    // 初回の内側ループ以降では配列の要約がまだないため、実際の検査まで反例を保留する。
-    if (firstTrial && !arrays.empty())
-        probe = true;
+    auto priorStores = stores;
     ++loopLevel;
     auto saved = arrays;
     auto entryArrays = saved;
@@ -683,7 +682,8 @@ inline void Executor::loop(bool counted, unsigned depth) {
     for (auto &[name, v] : vars)
         if (!z3::eq(v.bits, nextState.at(name).bits))
             prove(normal(v.bits - nextState.at(name).bits) == bv(0));
-    probe = wasProbe;
+    // 内側の初回は実際の値で検査できる。書き込み後の反復と後続文は、外側で分離を証明するまで保留する。
+    probe = wasProbe || (priorTrial && stores != priorStores);
 
     auto finalArrays = saved;
     if (parent) {
