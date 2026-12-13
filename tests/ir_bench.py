@@ -304,3 +304,31 @@ pthread_create(&t,0,worker,0);""" + f"a[{pos}]=1;pthread_join(t,0);}}")
             assert p.returncode == expected and ("data race" if expected else "PASS check") in p.stdout,p
             assert "scanBytes=0 " in p.stderr and "residues=0 " not in p.stderr,p
     print(f"threadscan offset={pos} wall={statistics.median(samples):.5f}s")
+
+# アドレスの組数だけを増やし、同期関係の分割と探索経路が増えないことを確認する。
+reference_counts = None
+for count in (2, 256, 65536):
+    samples = []
+    for _ in range(9):
+        with tempfile.TemporaryDirectory() as work:
+            src = Path(work)/"publication.c"
+            src.write_text("""#include <pthread.h>
+#include <stdatomic.h>
+atomic_uint flag[COUNT];
+unsigned payload=7,i,j;
+void *worker(void *p){if(atomic_load(&flag[j])) __CPROVER_assert(payload==7,"value");return p;}
+void check(unsigned x){pthread_t t;i=x%COUNT;j=(x>>16)%COUNT;
+pthread_create(&t,0,worker,0);payload=7;atomic_store(&flag[i],1);pthread_join(t,0);}
+""".replace("COUNT",str(count)))
+            start = time.perf_counter()
+            p = subprocess.run([tmc,"--engine","independent","--stats",src,"check"],
+                               cwd=work,capture_output=True,text=True,timeout=20)
+            samples.append(time.perf_counter()-start)
+            assert p.returncode == 0 and "PASS check" in p.stdout,p
+            counts = tuple(int(p.stderr.split(" "+key+"=")[1].split()[0])
+                           for key in ("paths","acquireSplits","alternatives"))
+            if reference_counts is None:
+                reference_counts = counts
+            assert counts == reference_counts and counts[1] > 0,p
+    print(f"publication count={count} wall={statistics.median(samples):.5f}s "
+          f"paths={counts[0]} acquireSplits={counts[1]} alternatives={counts[2]}")
