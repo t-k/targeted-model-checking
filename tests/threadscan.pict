@@ -1,0 +1,4 @@
+Op: strlen,strnlen,strcmp,strncmp,strchr,memchr,memcmp
+Write: inside,last,after
+Order: race,join,mutex
+Size: small,large

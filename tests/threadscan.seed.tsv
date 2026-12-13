@@ -1,0 +1,7 @@
+Op	Write	Order	Size
+strlen	last	race	small
+memchr	after	race	large
+strcmp	inside	mutex	large
+memcmp	last	race	large
+strncmp	after	join	small
+strnlen	last	race	large
