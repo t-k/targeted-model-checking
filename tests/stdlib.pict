@@ -1,0 +1,3 @@
+Func: strcpy,strncpy,strcat,strncat,stpcpy,strrchr,strdup,aligned
+Case: valid,overflow,edge
+Outcome: pass,fail

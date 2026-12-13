@@ -1,0 +1,195 @@
+// C標準ライブラリの文字列操作・アラインメント割当・算術・終了関数。
+bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector<expr> &a) {
+    auto ret = [&](const expr &e) {
+        need(width(e) == bits(call.getType()), "return width");
+        bind(&call, e);
+    };
+    // 文字列長をNUL終端または上限limitまで安全に求める（読み取り境界とポインタタグを検証）。
+    auto stringLen = [&](const expr &p, const expr &limitVal) -> expr {
+        bool concurrent = s.threads.workers.size() > 1;
+        auto lim = resize(limitVal, 64).simplify();
+        auto result = lim;
+        auto live = ctx.bool_val(true);
+        for (uint64_t i = 0; i < 256; ++i) {
+            auto active = (live && z3::ult(bv(i, 64), lim)).simplify();
+            if (!possible(s.guard && active))
+                return result.simplify();
+            auto cur = z3::concat(p.extract(127, 32), (p.extract(31, 0) + bv(i, 32)).simplify()).simplify();
+            check(!active || s.mem.valid(cur, 1, 1, false), "string read out of bounds");
+            if (concurrent)
+                access(cur, bv(1, 64), true, false, false);
+            auto b = s.mem.load(cur, 1, false, [&](auto cond, auto why) { limit(!active || cond, why); });
+            auto isNul = (b == 0).simplify();
+            result = z3::ite(active && isNul, bv(i, 64), result).simplify();
+            live = (live && !isNul).simplify();
+            if (!possible(s.guard && live))
+                return result.simplify();
+        }
+        need(!possible(s.guard && live && z3::ult(bv(256, 64), lim)), "string length budget");
+        return result.simplify();
+    };
+    auto checkNoOverlap = [&](const expr &p1, const expr &n1, const expr &p2, const expr &n2) {
+        auto same = p1.extract(63, 32) == p2.extract(63, 32);
+        auto a1 = resize(p1.extract(31, 0), 64), a2 = resize(p2.extract(31, 0), 64);
+        auto separate = z3::ule(a1 + n1, a2) || z3::ule(a2 + n2, a1);
+        check(!same || n1 == 0 || n2 == 0 || separate, "overlapping string copy");
+    };
+
+    if (name == "strcpy" || name == "stpcpy" || name == "__strcpy_chk" || name == "__stpcpy_chk") {
+        bool fortified = name.ends_with("_chk");
+        bool returnsEnd = name == "stpcpy" || name == "__stpcpy_chk";
+        need(a.size() == (fortified ? 3u : 2u) && width(a[0]) == 128 && width(a[1]) == 128 &&
+             (!fortified || width(a[2]) <= 64), "strcpy signature");
+        auto len = stringLen(a[1], bv(UINT64_MAX, 64));
+        auto total = (len + bv(1, 64)).simplify();
+        if (fortified)
+            check(z3::ule(total, resize(a[2], 64)), "strcpy destination bounds");
+        check(s.mem.valid(a[0], total, 1, true), "strcpy destination bounds");
+        checkNoOverlap(a[0], total, a[1], total);
+        if (s.threads.workers.size() > 1)
+            access(a[0], total, false, true, false);
+        s.mem.transfer(a[0], a[1], total, false);
+        if (returnsEnd) {
+            auto end = z3::concat(a[0].extract(127, 32),
+                                  (a[0].extract(31, 0) + resize(len, 32)).simplify()).simplify();
+            ret(end);
+        } else {
+            ret(a[0]);
+        }
+        return true;
+    }
+    if (name == "strncpy" || name == "__strncpy_chk") {
+        bool fortified = name.ends_with("_chk");
+        need(a.size() == (fortified ? 4u : 3u) && width(a[0]) == 128 && width(a[1]) == 128 &&
+             width(a[2]) <= 64 && (!fortified || width(a[3]) <= 64), "strncpy signature");
+        auto n = resize(a[2], 64).simplify();
+        auto len = stringLen(a[1], n);
+        auto copyLen = z3::ite(z3::ult(len, n), len + bv(1, 64), n).simplify();
+        if (fortified)
+            check(z3::ule(n, resize(a[3], 64)), "strncpy destination bounds");
+        check(n == 0 || s.mem.valid(a[0], n, 1, true), "strncpy destination bounds");
+        checkNoOverlap(a[0], n, a[1], copyLen);
+        if (s.threads.workers.size() > 1)
+            access(a[0], n, false, true, false);
+        s.mem.transfer(a[0], a[1], copyLen, false);
+        auto rem = (n - copyLen).simplify();
+        auto tailPtr = z3::concat(a[0].extract(127, 32),
+                                  (a[0].extract(31, 0) + resize(copyLen, 32)).simplify()).simplify();
+        s.mem.transfer(tailPtr, bv(0, 8), rem, true);
+        ret(a[0]);
+        return true;
+    }
+    if (name == "strcat" || name == "strncat" || name == "__strcat_chk" || name == "__strncat_chk") {
+        bool fortified = name.ends_with("_chk");
+        bool bounded = name == "strncat" || name == "__strncat_chk";
+        unsigned expected = 2u + unsigned(bounded) + unsigned(fortified);
+        need(a.size() == expected && width(a[0]) == 128 && width(a[1]) == 128 &&
+             (!bounded || width(a[2]) <= 64) && (!fortified || width(a.back()) <= 64), "strcat signature");
+        auto dlen = stringLen(a[0], bv(UINT64_MAX, 64));
+        auto slen = stringLen(a[1], bounded ? resize(a[2], 64) : bv(UINT64_MAX, 64));
+        auto dstEnd = z3::concat(a[0].extract(127, 32),
+                                 (a[0].extract(31, 0) + resize(dlen, 32)).simplify()).simplify();
+        auto writeLen = (slen + bv(1, 64)).simplify();
+        auto totalLen = (dlen + writeLen).simplify();
+        if (fortified)
+            check(z3::ule(totalLen, resize(a.back(), 64)), "strcat destination bounds");
+        check(s.mem.valid(dstEnd, writeLen, 1, true), "strcat destination bounds");
+        checkNoOverlap(a[0], totalLen, a[1], writeLen);
+        if (s.threads.workers.size() > 1)
+            access(dstEnd, writeLen, false, true, false);
+        s.mem.transfer(dstEnd, a[1], slen, false);
+        auto nulPos = z3::concat(a[0].extract(127, 32),
+                                 (a[0].extract(31, 0) + resize(dlen + slen, 32)).simplify()).simplify();
+        s.mem.write(nulPos, bv(0, 8), false);
+        ret(a[0]);
+        return true;
+    }
+    if (name == "strrchr") {
+        need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) <= 64, "strrchr signature");
+        bool concurrent = s.threads.workers.size() > 1;
+        auto target = resize(a[1], 8).simplify();
+        auto found = bv(0, 128);
+        auto live = ctx.bool_val(true);
+        for (uint64_t i = 0; i < 256; ++i) {
+            if (!possible(s.guard && live))
+                break;
+            auto cur = z3::concat(a[0].extract(127, 32), (a[0].extract(31, 0) + bv(i, 32)).simplify()).simplify();
+            check(!live || s.mem.valid(cur, 1, 1, false), "strrchr read out of bounds");
+            if (concurrent)
+                access(cur, bv(1, 64), true, false, false);
+            auto b = s.mem.load(cur, 1, false, [&](auto cond, auto why) { limit(!live || cond, why); });
+            found = z3::ite(live && b == target, cur, found).simplify();
+            live = (live && b != 0).simplify();
+        }
+        need(!possible(s.guard && live), "strrchr length budget");
+        ret(found);
+        return true;
+    }
+    if (name == "strdup" || name == "strndup") {
+        bool bounded = name == "strndup";
+        need(a.size() == (bounded ? 2u : 1u) && width(a[0]) == 128 &&
+             (!bounded || width(a[1]) <= 64), "strdup signature");
+        auto len = stringLen(a[0], bounded ? resize(a[1], 64) : bv(UINT64_MAX, 64));
+        auto allocSize = (len + bv(1, 64)).simplify();
+        limit(z3::ule(allocSize, bv(UINT32_MAX, 64)), "allocation exceeds object model");
+        auto p = s.mem.allocate(resize(allocSize, 128), Storage::Heap, 16, false);
+        auto ok = fresh("allocation", 1) != 0;
+        s.mem.object(p).live = ok;
+        s.mem.transfer(p, a[0], len, false);
+        auto nulPos = z3::concat(p.extract(127, 32), resize(len, 32)).simplify();
+        s.mem.write(nulPos, bv(0, 8), false);
+        ret(z3::ite(ok, p, bv(0, 128)));
+        return true;
+    }
+    if (name == "aligned_alloc") {
+        need(a.size() == 2 && width(a[0]) <= 64 && width(a[1]) <= 64 && call.getType()->isPointerTy(),
+             "aligned_alloc signature");
+        auto alignVal = concrete(resize(a[0], 64));
+        check(ctx.bool_val(alignVal > 0 && (alignVal & (alignVal - 1)) == 0 && alignVal <= 4096),
+              "invalid aligned_alloc alignment");
+        auto n = resize(a[1], 128);
+        check(z3::urem(n, bv(alignVal, 128)) == 0, "aligned_alloc size multiple");
+        limit(z3::ule(n, bv(UINT32_MAX, 128)), "allocation exceeds object model");
+        auto p = s.mem.allocate(n, Storage::Heap, unsigned(alignVal), false);
+        auto ok = fresh("allocation", 1) != 0;
+        s.mem.object(p).live = ok;
+        ret(z3::ite(ok, p, bv(0, 128)));
+        return true;
+    }
+    if (name == "posix_memalign") {
+        need(a.size() == 3 && width(a[0]) == 128 && width(a[1]) <= 64 && width(a[2]) <= 64 &&
+             call.getType()->isIntegerTy(32), "posix_memalign signature");
+        auto alignVal = concrete(resize(a[1], 64));
+        if (alignVal < 8 || (alignVal & (alignVal - 1)) != 0 || alignVal > 4096) {
+            ret(bv(22, 32)); // EINVAL
+            return true;
+        }
+        check(s.mem.valid(a[0], 8, 8, true), "posix_memalign output pointer");
+        auto n = resize(a[2], 128);
+        limit(z3::ule(n, bv(UINT32_MAX, 128)), "allocation exceeds object model");
+        auto p = s.mem.allocate(n, Storage::Heap, unsigned(alignVal), false);
+        auto ok = fresh("allocation", 1) != 0;
+        s.mem.object(p).live = ok;
+        auto cur = s.mem.load(a[0], 8, true, [&](auto cond, auto why) { limit(cond, why); });
+        s.mem.write(a[0], z3::ite(ok, p, cur).simplify(), true);
+        ret(z3::ite(ok, bv(0, 32), bv(12, 32))); // 0 or ENOMEM
+        return true;
+    }
+    if (name == "abs" || name == "labs" || name == "llabs" || name == "imaxabs") {
+        need(a.size() == 1 && call.getType()->isIntegerTy(), "abs signature");
+        unsigned w = width(a[0]);
+        auto minVal = z3::shl(bv(1, w), bv(w - 1, w));
+        check(a[0] != minVal, "signed abs overflow");
+        ret(z3::ite(z3::slt(a[0], bv(0, w)), -a[0], a[0]).simplify());
+        return true;
+    }
+    if (name == "abort") {
+        check(ctx.bool_val(false), "abort");
+        return true;
+    }
+    if (name == "exit" || name == "_Exit") {
+        s.frames.clear();
+        return true;
+    }
+    return false;
+}

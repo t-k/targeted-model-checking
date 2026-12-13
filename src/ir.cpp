@@ -1023,6 +1023,7 @@ class Machine {
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
     void consumeStep() { need(++steps <= 250000, "instruction budget"); }
     expr scan(const CallInst &, StringRef, const std::vector<expr> &);
+    bool stdlibCall(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
     bool execute(bool inArm = false);
 
@@ -1117,6 +1118,7 @@ class Machine {
 
 #include "ir_access.inc"
 #include "ir_scan.inc"
+#include "ir_stdlib.inc"
 #include "ir_pthread.inc"
 #include "ir_loop.inc"
 
@@ -1380,6 +1382,8 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 2, "overflow operands");
         auto result = overflow(f.getIntrinsicID(), a[0], a[1]);
         bind(&call, z3::concat(result.second, result.first));
+    } else if (stdlibCall(call, name, a)) {
+        return;
     } else if ((name.starts_with("__VERIFIER_nondet_") || name.starts_with("__CPROVER_nondet_") ||
                 name.starts_with("nondet_")) && a.empty() &&
                (call.getType()->isIntegerTy() || call.getType()->isFloatingPointTy())) {

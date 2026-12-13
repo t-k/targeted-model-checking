@@ -15,7 +15,7 @@ if not pequiv.exists():
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     # 1. src/simd.hpp (equal_bytes, NEON/SSE2) vs src/reuse.c (same_clause, scalar)
-    for n in (1, 15, 16, 17, 32, 33):
+    for n in (0, 1, 15, 16, 17, 32, 33):
         opt = work / f"opt_{n}.cpp"
         ref = work / f"ref_{n}.c"
         opt_ll = work / f"opt_{n}.ll"
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
             capture_output=True, text=True,
         )
         assert r.returncode == 0 and "Equal (checked)" in r.stdout, (n, r.returncode, r.stdout, r.stderr)
-    print("PulseEquiv SIMD equal_bytes == same_clause (checked, n=1,15,16,17,32,33) passed")
+    print("PulseEquiv SIMD equal_bytes == same_clause (checked, n=0,1,15,16,17,32,33) passed")
 
     # 2. KaRaMeL抽出C (src/generated/TmcCore.h) vs 参照Cの出荷LLVM IR等価性
     krml_c = work / "krml.c"

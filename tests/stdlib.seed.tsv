@@ -1,0 +1,10 @@
+Func	Case	Outcome
+strcpy	valid	pass
+strcpy	overflow	fail
+strncpy	edge	pass
+strcat	overflow	fail
+strncat	valid	pass
+stpcpy	valid	pass
+strrchr	edge	pass
+strdup	valid	pass
+aligned	valid	pass
