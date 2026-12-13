@@ -50,6 +50,11 @@ class Seen {
             auto [lo,hi,worker,writing,atomic] = access;
             put(lo); put(hi); put(worker); put(writing); put(atomic); put(time);
         }
+        put(t.ranges.size());
+        for (const auto &r : t.ranges) {
+            term(r.start); term(r.end);
+            put(r.worker); put(r.stamp); put(r.write);
+        }
         put(t.races.released.size());
         for (auto &[region,released] : t.races.released) {
             put(region.first); put(region.second);

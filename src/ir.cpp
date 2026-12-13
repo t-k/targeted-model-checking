@@ -16,6 +16,7 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 #include "ir_memory.hpp"
 #include <llvm/Analysis/LoopInfo.h>
+#include <llvm/Analysis/MemoryBuiltins.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -771,14 +772,10 @@ class Machine {
         pending.pop_back();
     }
     bool schedule();
+    void access(const expr &p, const expr &size, bool read, bool write, bool atomic);
     void access(const expr &p, uint64_t n, bool read, bool write, bool atomic) {
-        auto &t = s.threads;
-        if (t.workers.size()==1 || !n)
-            return;
-        auto at = concrete(resize(p,64));
-        need(t.races.history.size()<16384,"access history budget");
-        bool safe = t.races.access(t.workers[t.active].clock,t.active,at,n,read,write,atomic);
-        check(ctx.bool_val(safe),"data race");
+        if (s.threads.workers.size() > 1 && n)
+            access(p, bv(n), read, write, atomic);
     }
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
     void consumeStep() { need(++steps <= 250000, "instruction budget"); }
@@ -852,6 +849,7 @@ class Machine {
     }
 };
 
+#include "ir_access.inc"
 #include "ir_scan.inc"
 #include "ir_pthread.inc"
 #include "ir_loop.inc"
@@ -884,6 +882,9 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
     } else if (name == "__CPROVER_assert") {
         need(a.size() == 2, "assert signature");
         check(a[0] != 0, "assertion");
+    } else if (f.getIntrinsicID() == Intrinsic::assume) {
+        need(a.size() == 1 && !call.hasOperandBundles(), "assume bundles");
+        check(a[0] != 0, "violated LLVM assumption");
     } else if (name == "__CPROVER_assume") {
         need(a.size() == 1, "assume signature");
         s.guard = (s.guard && a[0] != 0).simplify();
@@ -953,20 +954,22 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         }
         check(overflowed || s.mem.freeable(a[0]), "invalid realloc");
         limit(overflowed || z3::ule(size,bv(UINT32_MAX)), "allocation exceeds object model");
-        if (s.threads.workers.size() > 1 && !z3::eq(a[0],bv(0,128))) {
-            auto &old = s.mem.object(a[0]);
-            access(a[0],concrete(old.size),true,true,false);
-        }
         auto success = (!overflowed && fresh("allocation",1) != 0).simplify();
         // サイズ0でNULLを返す場合、解放と旧領域の維持の両方を調べる。
         auto release = ctx.bool_val(name == "reallocf");
         auto zero = (!overflowed && size == 0).simplify();
         if (!release.is_true() && !zero.is_false())
             release = zero && fresh("release_zero",1) != 0;
+        if (s.threads.workers.size() > 1) {
+            auto retired = z3::ite(success || release, s.mem.heapSize(a[0]), bv(0));
+            access(a[0], retired, true, true, false);
+        }
         ret(s.mem.reallocate(a[0],size,success,release));
     } else if (name == "free") {
         need(a.size() == 1 && width(a.front()) == 128, "free signature");
         check(s.mem.freeable(a[0]), "invalid free");
+        if (s.threads.workers.size() > 1)
+            access(a[0], s.mem.heapSize(a[0]), false, true, false);
         s.mem.release(a[0]);
     } else if (name == "strlen" || name == "strnlen" || name == "strchr" || name == "memchr" ||
                name == "memcmp" || name == "strcmp" || name == "strncmp") {
@@ -994,10 +997,9 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
                       "overlapping memcpy");
         }
         if (s.threads.workers.size()>1) {
-            auto size = concrete(n);
             if (!fill)
-                access(src,size,true,false,false);
-            access(dest,size,false,true,false);
+                access(src,n,true,false,false);
+            access(dest,n,false,true,false);
         }
         s.mem.transfer(dest, src, n, fill);
         if (!call.getType()->isVoidTy())
@@ -1338,6 +1340,18 @@ int Program::driver(const string &name, std::ostream &out) {
     internalizeModule(*module, [&](const GlobalValue &g) { return &g == entry; });
     ModuleAnalysisManager analyses;
     GlobalDCEPass().run(*module, analyses);
+    // 検査付きの標準関数が参照するオブジェクトサイズをLLVMの規則で展開する。
+    SmallVector<IntrinsicInst *> sizes;
+    for (auto &f : *module)
+        if (f.getIntrinsicID() == Intrinsic::objectsize)
+            for (auto *user : f.users())
+                if (auto *inst = dyn_cast<IntrinsicInst>(user))
+                    sizes.push_back(inst);
+    for (auto *inst : sizes) {
+        auto *value = lowerObjectSizeCall(inst, module->getDataLayout(), nullptr, true);
+        inst->replaceAllUsesWith(value);
+        inst->eraseFromParent();
+    }
     if (verifyModule(*module, &errs()))
         return 2;
     if (stats)

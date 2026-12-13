@@ -100,6 +100,20 @@ static inline uint32_t TmcCore_midpoint(uint32_t lo, uint32_t hi)
   return lo + (hi - lo) / 2U;
 }
 
+static inline bool
+TmcCore_unordered(
+  bool same,
+  bool writing,
+  bool other_write,
+  bool atomic,
+  bool other_atomic,
+  uint32_t stamp,
+  uint32_t observed
+)
+{
+  return !same && (writing || other_write) && !(atomic && other_atomic) && observed < stamp;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

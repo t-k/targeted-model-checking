@@ -105,3 +105,9 @@ let midpoint (lo:W.t) (hi:W.t{W.v lo < W.v hi})
   : Tot (r:W.t{W.v lo <= W.v r /\ W.v r < W.v hi /\
                W.v r = W.v lo + (W.v hi - W.v lo) / 2}) =
   W.add lo (W.div (W.sub hi lo) 2ul)
+
+// 範囲が重なるか調べる必要があるのは、同期でまだ観測していない別スレッドの操作だけ。
+let unordered (same writing other_write atomic other_atomic:bool) (stamp observed:W.t)
+  : Tot (r:bool{r <==> ~same /\ (writing \/ other_write) /\ ~(atomic /\ other_atomic) /\
+                         W.v observed < W.v stamp}) =
+  not same && (writing || other_write) && not (atomic && other_atomic) && W.lt observed stamp

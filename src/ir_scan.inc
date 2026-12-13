@@ -12,14 +12,27 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
              (!bounded || arg(args)->isIntegerTy(64)) &&
              (search ? call.getType()->isPointerTy() : call.getType()->isIntegerTy(length ? 64 : 32)),
          "byte scan signature");
-    need(!sampling && s.threads.workers.size() == 1, "concurrent or sampled byte scan");
+    need(!sampling, "sampled byte scan");
+    bool concurrent = s.threads.workers.size() > 1;
     auto n = bounded ? a[args].simplify() : bv(UINT64_MAX);
     if (name == "memcmp") {
         for (unsigned j = 0; j < 2; ++j)
             check(n == 0 || s.mem.valid(a[j], n, 1, false), "memcmp bounds");
+        // memcmpは同じアドレスでも指定された両範囲を検査する。
+        if (concurrent) {
+            access(a[0], n, true, false, false);
+            if (!z3::eq(a[0], a[1]))
+                access(a[1], n, true, false, false);
+        }
         if (z3::eq(a[0], a[1]))
             return bv(0, 32);
     }
+    bool track = concurrent && name != "memcmp";
+    auto record = [&](const expr &count) {
+        access(a[0], count, true, false, false);
+        if (pair)
+            access(a[1], count, true, false, false);
+    };
     auto target = search ? resize(a[1], 8).simplify() : bv(0, 8);
     auto result = length ? n : bv(0, search ? 128 : 32);
     auto live = ctx.bool_val(true);
@@ -95,6 +108,8 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             if (status == z3::unsat) {
                 check(first != span || span == n, "byte scan bounds");
                 ++scanSummaries;
+                if (track)
+                    record(z3::ite(first == span, span, first + bv(1)));
                 return value;
             }
             if (status == z3::unknown)
@@ -143,6 +158,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
     };
     if (auto summary = summarize())
         return *summary;
+    auto consumed = n;
     for (unsigned i = 0; ; ++i) {
         auto within = z3::ult(bv(i), n).simplify();
         if (within.is_false() || live.is_false())
@@ -174,11 +190,15 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
         auto stop = stopped(x, y);
         if (stop.is_false())
             continue;
+        if (track)
+            consumed = z3::ite(active && stop, bv(i + 1), consumed);
         choices.emplace_back(within && stop, answer(bv(i), p, x, y));
         if (stop.is_true())
             break;
         live = live && !stop;
     }
+    if (track)
+        record(consumed);
     // 後ろから選択式を作ると、最初の停止位置が最優先になる。
     for (auto it = choices.rbegin(); it != choices.rend(); ++it)
         result = z3::ite(it->first, it->second, result);

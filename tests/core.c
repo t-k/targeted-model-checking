@@ -8,6 +8,9 @@ int main(void) {
     uint64_t a,b,w,p,q;
     uint32_t n,m;
     bool same,store,load;
+    bool write,other_write,atomic,other_atomic;
+    assert(TmcCore_unordered(same,write,other_write,atomic,other_atomic,n,m)==
+           (!same && (write || other_write) && !(atomic && other_atomic) && n>m));
     if (n<m) {
         uint32_t mid=TmcCore_midpoint(n,m);
         assert(n<=mid && mid<m);

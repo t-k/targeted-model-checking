@@ -66,6 +66,12 @@ template<class Frame> struct Threads {
     std::map<uint64_t,Lock> locks;
     std::map<uint64_t,bool> destroyedConditions;
     Races races;
+    struct Range {
+        z3::expr start, end;
+        unsigned worker, stamp;
+        bool write;
+    };
+    std::vector<Range> ranges;
     std::optional<unsigned> atomicOwner;
     Clock closed;
     unsigned active = 0;

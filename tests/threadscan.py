@@ -19,6 +19,9 @@ def check(reader, writer, race, setup="", order="race", size=16, reverse=False):
     main = join + writer if order == "join" else writer + join
     source = f"""#include <pthread.h>
 #include <string.h>
+#include <stdlib.h>
+extern void *reallocarray(void *,size_t,size_t);
+char *heap;
 #define A(x) __CPROVER_assert(x,"value")
 char a[{size}], b[{size}];
 size_t n;
@@ -82,5 +85,15 @@ for reverse in (False, True):
 for pos in (5000, 6024):
     out = check("A(strlen(a)==n);",f"a[{pos}]=1;",pos==5000,
                 "n=5001+x%1023; memset(a,1,sizeof a); a[n]=0;",size=8192)
-    assert "scanSummaries=1 " in out, out
+    assert int(out.split("scanSummaries=")[1].split()[0]) > 0 and "scanBytes=0 " in out, out
+
+check("A(__builtin_object_size(a+4,0)==12);","b[1]=1;",False)
+check("A(__builtin_dynamic_object_size(a+n,0)==16-n);","b[2]=1;",False,"n=x%16;")
+alloc = "heap=malloc(1+(x&7)); __CPROVER_assume(heap!=0); heap[0]=1;"
+check("A(heap[0]==1);","A(reallocarray(heap,x,2)==0);",False,
+      alloc+"__CPROVER_assume(x>((size_t)-1)/2);")
+check("free(heap);","A(heap[0]==1);",True,alloc)
+check("free(heap);","A(heap[0]==1);",False,alloc,order="join",reverse=True)
+check("A(heap[0]==1);","A(reallocarray(heap,x,2)==0);",False,
+      "heap=malloc(8); __CPROVER_assume(heap!=0); heap[0]=1; __CPROVER_assume(x>((size_t)-1)/2);")
 print("Concurrent scans and symbolic access ranges passed")

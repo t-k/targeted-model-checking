@@ -184,6 +184,15 @@ class Memory {
         });
         return ok.simplify();
     }
+    // 解放対象は部分領域ではなく、ポインタの由来に対応する割当て全体。
+    z3::expr heapSize(const z3::expr &p) const {
+        auto size = p.ctx().bv_val(0, 64);
+        each(p, [&](unsigned i, const z3::expr &match) {
+            if (objects[i].storage == Storage::Heap)
+                size = z3::ite(match, objects[i].size, size);
+        });
+        return size.simplify();
+    }
     z3::expr freeable(const z3::expr &p) const {
         auto ok = p == 0;
         each(p, [&](unsigned i, const z3::expr &match) {

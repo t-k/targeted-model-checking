@@ -112,6 +112,7 @@ proof: all core-check | build
 	$(LEAN) proof/Threads.lean
 	tla2tools -metadir build/loop-states proof/Loop.tla
 	tla2tools -metadir build/threads-states proof/Threads.tla
+	tla2tools -metadir build/threadscan-states proof/ThreadScan.tla
 	tla2tools -metadir build/forward-states proof/Forward.tla
 	tla2tools -metadir build/condition-states proof/Condition.tla
 	tla2tools -metadir build/memory-states proof/Memory.tla
@@ -159,7 +160,7 @@ IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -l
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_scan.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_access.inc src/ir_scan.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp build/ir.o
@@ -202,7 +203,7 @@ build/forward: tests/forward.cpp src/ir_forward.hpp | build
 build/cond: tests/cond.cpp src/ir_cond.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-build/race: tests/race.cpp src/ir_race.hpp | build
+build/race: tests/race.cpp src/ir_race.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
 build/atomic: tests/atomic.cpp src/ir_atomic.hpp src/ir_memory.hpp src/ir_forward.hpp | build

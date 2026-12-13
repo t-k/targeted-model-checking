@@ -35,3 +35,18 @@ end Tmc.Threads
 -- 作成時の時計を子が受け取っても、その直後の出力先書込みにはまだ同期していない。
 theorem Tmc.Threads.creatorOutput (snapshot : Nat) :
     snapshot < snapshot + 1 ∧ max snapshot (snapshot + 1) = snapshot + 1 := by omega
+
+-- 停止位置を含む読取りと、長さで制限した範囲は同じ位置集合を表す。
+theorem Tmc.Threads.scanSpan (first limit pos : Nat) :
+    pos < (if first < limit then first + 1 else limit) ↔ pos < limit ∧ pos ≤ first := by
+  split <;> omega
+
+-- 空区間が含まれるときも、実際に共有するバイトがある場合に限って重なる。
+theorem Tmc.Threads.overlap (a b n m : Nat) :
+    (n ≠ 0 ∧ m ≠ 0 ∧ a < b + m ∧ b < a + n) ↔
+      ∃ i, a ≤ i ∧ i < a + n ∧ b ≤ i ∧ i < b + m := by
+  constructor
+  · intro h
+    exact ⟨max a b, by omega⟩
+  · rintro ⟨i, h⟩
+    omega

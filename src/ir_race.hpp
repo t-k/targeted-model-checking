@@ -1,4 +1,5 @@
 #pragma once
+#include "generated/TmcCore.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -20,8 +21,8 @@ struct Clock {
 inline bool conflicts(uint64_t start, uint64_t end, bool write, bool atomic, unsigned thread,
                       uint64_t lo, uint64_t hi, bool writing, bool indivisible, unsigned worker,
                       unsigned time, unsigned observed) {
-    return worker != thread && !(atomic && indivisible) && (write || writing) &&
-           lo < end && start < hi && time > observed;
+    return TmcCore_unordered(worker == thread, write, writing, atomic, indivisible, time, observed) &&
+           lo < end && start < hi;
 }
 
 struct Races {
