@@ -63,3 +63,38 @@ stats = check(helper + 'void check(unsigned x){unsigned s=0;' + calls +
               '__CPROVER_assert(s>=80 && s<=140,"range");}', reference=False)
 assert "returns=20" in stats and int(re.search(r"steps=(\d+)", stats)[1]) < 1000, stats
 print("Repeated calls and parked returns passed")
+
+check(helper+'unsigned g(unsigned n){switch(n){case 2:return 42;default:return f(n);}}'
+      'void check(unsigned n){unsigned r=g(n);__CPROVER_assert(r==(n==2?42:n==1?7:4),"nested");}')
+stats = check('unsigned f(unsigned x){switch(x){case 1:return 1;case 2:return 2;case 3:return 3;default:return 0;}}'
+              'void check(unsigned x){unsigned r=f(x);__CPROVER_assert(r==(x<=3?x:0),"multi");}')
+assert "returns=3 " in stats, stats
+stats = check('unsigned f(unsigned x){switch(x){case 1:__CPROVER_atomic_begin();__CPROVER_atomic_end();'
+              'return 1;default:return 2;}}void check(unsigned x){unsigned r=f(x);'
+              '__CPROVER_assert(r==(x==1?1:2),"sync");}')
+assert "returns=0 " in stats, stats
+stats = check('void check(unsigned x){__CPROVER_assume(x<5);for(unsigned j=0;j<6;j++){x++;}'
+              '__CPROVER_assert(x<11,"constant");}')
+assert "queries=1 " in stats, stats
+check('void check(unsigned x){__CPROVER_assume(x<5);for(unsigned j=0;j<10;j++){x++;}}',10)
+check('void check(unsigned x){__CPROVER_assume(x<5);for(unsigned j=0;j<6;j++){x++;}'
+      '__CPROVER_assert(x<10,"constant bad");}',10)
+stats = check('#include <stdlib.h>\nunsigned f(unsigned x,void *p){switch(x){case 1:free(p);return 1;'
+              'default:return 2;}}void check(unsigned x){void *p=malloc(4);__CPROVER_assume(p!=0);'
+              'unsigned r=f(x,p);if(r==2){free(p);}__CPROVER_assert(r==(x==1?1:2),"lifetime");}')
+assert "returns=0 " in stats, stats
+
+if os.uname().sysname == "Darwin":
+    for kind in ("mutex", "cond"):
+        stats = check(f"""#include <pthread.h>
+#include <string.h>
+pthread_{kind}_t m=PTHREAD_{kind.upper()}_INITIALIZER;
+void f(unsigned x){{switch(x){{case 1:return;default:memset(&m,0,sizeof m);}}}}
+void check(unsigned x){{f(x);__CPROVER_assume(x==1);pthread_{kind}_init(&m,0);}}""", 10, False)
+        assert "returns=0 " in stats, stats
+stats = check("""#include <pthread.h>
+pthread_mutex_t a=PTHREAD_MUTEX_INITIALIZER,b=PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t *f(unsigned x){switch(x){case 1:return &a;default:return &b;}}
+void check(unsigned x){pthread_mutex_unlock(f(x));}""", 10, False)
+assert "returns=0 " in stats, stats
+print("Constant branches, lifetime and synchronization checks passed")

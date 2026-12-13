@@ -74,6 +74,8 @@ proof: all | build
 	$(LEAN) proof/Simd.lean
 	$(LEAN) proof/Induction.lean
 	$(LEAN) proof/Grid.lean
+	$(LEAN) proof/Returns.lean
+	tla2tools -metadir build/returns-states proof/Returns.tla
 	tla2tools -metadir build/grid-states proof/Grid.tla
 	$(LEAN) proof/Array.lean
 	tla2tools -metadir build/array-states proof/Array.tla
@@ -123,7 +125,7 @@ LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/tmc-ir: src/ir.cpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/tmc-ir: src/ir.cpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
@@ -148,19 +150,24 @@ build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/common.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
 .PHONY: test-ir
-test-ir: all build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+build/returns: tests/returns.cpp src/ir_return.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
+test-ir: all build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+	build/returns
 	build/forward
 	build/cond
 	build/race
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
 	build/ir_math build/math.tsv
 	LLVM_ROOT="$(LLVM_ROOT)" PREFIX="$(PREFIX)" python3 tests/ir_driver.py build/driver.tsv
+	python3 tests/returns.py
 	python3 tests/ir.py
 	python3 tests/impact.py
 	python3 tests/float.py
@@ -184,8 +191,11 @@ sanitize-ir: build/tmc
 	pict-check tests/cond.pict tests/cond.seed.tsv build/cond.tsv
 	pict tests/forward.pict /e:tests/forward.seed.tsv >build/forward.tsv
 	pict-check tests/forward.pict tests/forward.seed.tsv build/forward.tsv
+	pict tests/returns.pict /e:tests/returns.seed.tsv >build/returns.tsv
+	pict-check tests/returns.pict tests/returns.seed.tsv build/returns.tsv
 	cp build/tmc build/san-ir/
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/returns.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/impact.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/float.py

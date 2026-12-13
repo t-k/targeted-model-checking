@@ -2,6 +2,7 @@
 #include "ir_atomic.hpp"
 #include "ir_threads.hpp"
 #include "ir_state.hpp"
+#include "ir_return.hpp"
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
 #include <llvm/Bitcode/BitcodeWriter.h>
@@ -38,6 +39,7 @@ struct Frame {
     std::map<const Value *, expr> values;
     std::map<const BasicBlock *, unsigned> iterations;
     std::vector<expr> locals;
+    uint64_t invocation = 0, syncAtEntry = 0;
 
     Frame(const Function *f, const CallInst *call)
         : function(f), pc(&f->getEntryBlock().front()), caller(call) {}
@@ -46,6 +48,7 @@ struct Frame {
 struct State {
     Threads<Frame> threads;
     bool reschedule = false;
+    uint64_t syncEpoch = 0, parked = 0;
     Memory mem;
     std::vector<Frame> frames;
     expr guard;
@@ -72,7 +75,8 @@ class Machine {
     const Instruction *current = nullptr;
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats;
-    bool pointerHandles = false;
+    uint64_t calls = 0, returns = 0;
+    bool pointerHandles = false, combineReturns = true;
     Seen seen;
     unsigned alternatives = 0, revisits = 0;
     unsigned forwarded = 0, fixedCount = 0, roundTrips = 0;
@@ -293,6 +297,8 @@ class Machine {
             loops.emplace(f, std::make_unique<LoopInfo>(tree));
         }
         s.frames.emplace_back(f, call);
+        frame().invocation = ++calls;
+        frame().syncAtEntry = s.syncEpoch;
         for (auto &arg : f->args()) {
             auto &x = args.at(arg.getArgNo());
             need(!arg.hasByValAttr() && !arg.hasStructRetAttr() && width(x) == bits(arg.getType()),
@@ -321,8 +327,6 @@ class Machine {
     // 両腕が直線的に同一点へ到達する場合、別々に安全性を検査してから合流する。
     // 呼び出し・生存期間の変化・ループの出入りはこの経路には含めない。
     bool join(const BranchInst &branch, const expr &cond) {
-        if (cond.simplify().is_true() || cond.simplify().is_false())
-            return false;
         auto *from = branch.getParent();
         auto *left = branch.getSuccessor(0), *right = branch.getSuccessor(1);
         auto *li = loops.at(frame().function).get();
@@ -420,6 +424,53 @@ class Machine {
         limit(covered, "unresolved function pointer");
         resume(first);
     }
+    // 同じ呼出しの未探索の枝の下に復帰を一つ保留する。残りがすべて到達不能でも通常の探索で再開する。
+    void collect(uint64_t id, uint64_t epoch, const CallInst *dest, bool hasValue) {
+        if (!combineReturns || s.threads.workers.size() != 1 || s.syncEpoch != epoch)
+            return;
+        size_t base = pending.size();
+        while (base) {
+            const auto &next = pending[base-1];
+            if (next.parked || next.frames.empty() ||
+                !canCombine(id, next.frames.back().invocation, next.threads.workers.size(), epoch, next.syncEpoch))
+                break;
+            --base;
+        }
+        if (base && canCombine(id, pending[base-1].parked, pending[base-1].threads.workers.size(),
+                               epoch, pending[base-1].syncEpoch)) {
+            auto &other = pending[base-1];
+            const auto &a = s.mem.regions(), &b = other.mem.regions();
+            if (a.size() != b.size())
+                return;
+            for (size_t i=0; i<a.size(); ++i)
+                if (a[i].storage != b[i].storage || a[i].alignment != b[i].alignment ||
+                    a[i].readonly != b[i].readonly || !z3::eq(a[i].size,b[i].size) ||
+                    !z3::eq(a[i].live,b[i].live))
+                    return;
+            // 分岐条件は互いに排他的。各経路固有の定数代入を呼出し元で共有しない。
+            s.mem.merge(other.guard, other.mem);
+            if (hasValue) {
+                auto &value = frame().values.at(dest);
+                value = z3::ite(other.guard, other.frames.back().values.at(dest), value).simplify();
+            }
+            s.fixed.clear();
+            s.guard = (s.guard || other.guard).simplify();
+            ++returns;
+            if (base == pending.size()) {
+                pending.pop_back();
+                return;
+            }
+            s.parked = id;
+            other = std::move(s);
+        } else {
+            if (base == pending.size() || pending.size() >= 2048)
+                return;
+            s.parked = id;
+            pending.insert(pending.begin()+base, std::move(s));
+        }
+        s = std::move(pending.back());
+        pending.pop_back();
+    }
     bool schedule();
     void access(const expr &p, uint64_t n, bool read, bool write, bool atomic) {
         auto &t = s.threads;
@@ -444,6 +495,13 @@ class Machine {
                 targets.push_back(&f);
                 code.emplace(&f, bv((uint64_t(1) << 63) | targets.size(), 128));
             }
+        // 同期オブジェクトの識別と静的初期化子の判定には、合流前の具体的な値が必要。
+        for (auto &f : m) {
+            auto name = f.getName();
+            name.consume_front("\01_");
+            if (name.starts_with("pthread_"))
+                combineReturns = false;
+        }
         pointerHandles = m.getTargetTriple().isOSDarwin();
         loadGlobals(m);
         std::vector<expr> arguments;
@@ -481,12 +539,13 @@ class Machine {
                 break;
             s = std::move(pending.back());
             pending.pop_back();
+            s.parked = 0;
         }
     }
     ~Machine() {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
-                      << " queries=" << queries << " fixed=" << fixedCount
+                      << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
                       << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " revisits=" << revisits << "\n";
     }
 };
@@ -497,6 +556,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
     auto name = f.getName();
     name.consume_front("\01_");
     if (name.starts_with("pthread_")) {
+        ++s.syncEpoch;
         pthreadCall(call,name,a);
         return;
     }
@@ -505,6 +565,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         bind(&call, e);
     };
     if (name == "__CPROVER_atomic_begin" || name == "__CPROVER_atomic_end") {
+        ++s.syncEpoch;
         auto &t = s.threads;
         auto &clock = t.workers[t.active].clock;
         if (name=="__CPROVER_atomic_begin") {
@@ -809,6 +870,7 @@ bool Machine::execute() {
             push(f, inst, arguments);
     } else if (auto *inst = dyn_cast<ReturnInst>(current)) {
         auto *dest = frame().caller;
+        auto id = frame().invocation, epoch = frame().syncAtEntry;
         std::optional<expr> result;
         if (inst->getReturnValue())
             result = arg(0);
@@ -824,12 +886,16 @@ bool Machine::execute() {
         }
         if (result)
             bind(dest, *result);
+        collect(id, epoch, dest, result.has_value());
     } else if (auto *inst = dyn_cast<BranchInst>(current)) {
         if (inst->isUnconditional())
             enter(inst->getSuccessor(0), inst->getParent());
         else {
-            auto cond = eval(inst->getCondition()) != 0;
-            if (s.threads.workers.size()>1 || !join(*inst, cond))
+            auto cond = (eval(inst->getCondition()) != 0).simplify();
+            // 現在の経路をそのまま進める場合は再照会も状態のコピーも不要。
+            if (cond.is_true() || cond.is_false())
+                enter(inst->getSuccessor(cond.is_true() ? 0 : 1), inst->getParent());
+            else if (s.threads.workers.size()>1 || !join(*inst, cond))
                 choose({{cond, inst->getSuccessor(0)}, {!cond, inst->getSuccessor(1)}});
         }
     } else if (auto *inst = dyn_cast<SwitchInst>(current)) {
