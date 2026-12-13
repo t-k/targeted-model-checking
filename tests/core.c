@@ -72,6 +72,14 @@ void check_arm_call(void) {
     assert(accepted==(declared && !bundles && (((assertion || overflow) && arity==2) || (assumption && arity==1))));
 }
 
+void check_coefficient(void) {
+    uint64_t x,mask;
+    uint64_t n=TmcCore_negMagnitude(x,mask);
+    assert((n!=0)==(x<=mask && x>mask/2));
+    if (n!=0)
+        assert(n-1==mask-x);
+}
+
 void check_quotient(void) {
     uint8_t flags;
     uint32_t threshold,q;
@@ -107,6 +115,7 @@ int main(void) {
     check_widen();
     check_arm();
     check_arm_call();
+    check_coefficient();
     check_quotient();
     check_calls();
     check_disjoint();

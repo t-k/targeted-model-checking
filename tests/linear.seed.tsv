@@ -1,0 +1,5 @@
+Property	Bits	Result
+offset	32	pass
+separate	64	pass
+wrap	64	fail
+offset	64	fail
