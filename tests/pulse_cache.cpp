@@ -14,6 +14,10 @@ int main() {
     auto sign = [&](string data) { publish(marker,digest("current"+data)); };
     auto entry = [](string name) { return digest(name)+digest("ok"); };
     assert(!checkedLibrary({}) && !checkedLibrary(dir));
+    fs::create_symlink(dir,dir);
+    assert(!checkedLibrary(dir));
+    assert(!checkedLibrary(dir/"nested"));
+    fs::remove(dir);
     fs::create_directory(dir);
     assert(!checkedLibrary(dir));
     sign("");
@@ -27,6 +31,9 @@ int main() {
     publish(dir/second,"ok");
     sign(entry(second));
     assert(checkedLibrary(dir));
+    fs::create_directory(dir/"complete.tmp");
+    assert(!checkedLibrary(dir));
+    fs::remove(dir/"complete.tmp");
     fs::create_directory(dir/first);
     assert(!checkedLibrary(dir));
     fs::remove(dir/first);

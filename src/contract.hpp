@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "generated/TmcCore.h"
 #include "ir_driver.hpp"
 #include "pal_parser.hpp"
 #include "pulse_cache.hpp"
@@ -45,6 +46,7 @@ struct Proof {
     // 例外時にも子の回収が入力とログの削除より先になるようにする。
     std::optional<Temp> generated, log;
     std::optional<Child> child;
+    bool reused = false;
 
     void start(const fs::path &script, const string &source, ProofKeys &keys) {
         Temp input(".tmc",".c");
@@ -62,7 +64,8 @@ struct Proof {
         auto key = digest("pulse1" + keys.pulse + digest(module.name) + digest(text));
         pulseRecord = fs::path(".tmc") / (key + ".pulse");
         pulseExpected = digest("verified:" + key);
-        if (fs::exists(pulseRecord) && read_file(pulseRecord)==pulseExpected)
+        reused = fs::exists(pulseRecord) && read_file(pulseRecord)==pulseExpected;
+        if (reused)
             return;
         if (!keys.checked)
             keys.checked = checkedLibrary(keys.prepared);
@@ -77,25 +80,27 @@ struct Proof {
             std::cout << "PAL HIT " << module.name << '\n';
             return;
         }
-        if (!child)
+        if (reused)
             std::cout << "PULSE HIT " << module.name << '\n';
-        else if (child->finish()) {
+        bool verified = child && child->finish()==0;
+        if (child && !verified) {
             std::cerr << read_file(log->path);
             throw runtime_error("PAL proof failed");
         }
         // PALの翻訳と独立に、実際にリンクする式の等価性も検査する。
         Temp miter(".tmc", independent ? ".c" : ".i");
         miter.write(module.equivalence());
-        if (independent) {
-            if (ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin,{},nullptr,false))
-                throw runtime_error("LLVM equivalence proof failed");
-        } else if (run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log->path) ||
-                   read_file(log->path).find("VERIFICATION SUCCESSFUL") == string::npos) {
-            std::cerr << read_file(log->path);
-            throw runtime_error("CBMC equivalence proof failed");
+        bool equivalent = independent
+            ? ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin,{},nullptr,false)==0
+            : run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log->path)==0 &&
+              read_file(log->path).find("VERIFICATION SUCCESSFUL") != string::npos;
+        auto publication = TmcCore_palPublish(reused,verified,equivalent);
+        if (!publication) {
+            if (!independent)
+                std::cerr << read_file(log->path);
+            throw runtime_error(independent ? "LLVM equivalence proof failed" : "CBMC equivalence proof failed");
         }
-        // 生成物が同一でもC側の照合には別の入力と検証器を使う。
-        if (child)
+        if (publication==2)
             publish(pulseRecord, pulseExpected);
         publish(record, expected);
         std::cout << "PROVED " << module.name << '\n';

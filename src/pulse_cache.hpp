@@ -22,7 +22,7 @@ inline string environmentKey(const fs::path &root) {
 // 事前検証は任意。不完全な記録は通常のF*検証へ戻す。
 inline bool checkedLibrary(const fs::path &dir) {
     try {
-        if (dir.empty() || !fs::is_directory(dir) || fs::is_symlink(dir) || !fs::is_regular_file(dir/"complete"))
+        if (fs::is_symlink(dir))
             return false;
         std::set<string> files;
         for (auto &item : fs::directory_iterator(dir)) {

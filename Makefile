@@ -12,7 +12,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/generated/TmcCore.h src/ir_driver.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -87,12 +87,13 @@ core-check: all | build
 	sh proof/extract.sh check
 	cbmc -Isrc tests/core.c --function main
 	cbmc -Isrc tests/core.c --function check_receipt
+	cbmc -Isrc tests/core.c --function check_pal_publish
 	cbmc -Isrc tests/core.c --function check_access
 	cbmc -Isrc tests/core.c --function check_interval
 	cbmc -Isrc tests/core.c --function check_prefix
 	cbmc -Isrc tests/core.c --function check_tail --z3
 	# 独立な表明で分岐が掛け合わされないように、CBMCのmainで呼ぶ各関数を別の入口にする。
-	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_calls check_disjoint check_receipt check_access check_interval check_prefix check_tail
+	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_prefix check_tail
 
 .PHONY: pal-cache
 build/tmc-prepare-pal: tools/prepare_pal.py | build

@@ -97,6 +97,15 @@ void check_receipt(void) {
     assert(decision<=2);
 }
 
+void check_pal_publish(void) {
+    uint8_t flags;
+    bool reused=(flags&1)!=0,verified=(flags&2)!=0,equivalent=(flags&4)!=0;
+    uint32_t publication=TmcCore_palPublish(reused,verified,equivalent);
+    assert((publication!=0)==(equivalent && (reused!=verified)));
+    assert((publication==2)==(equivalent && verified && !reused));
+    assert(publication<=2);
+}
+
 void check_access(void) {
     uint32_t off,lo,hi,width,align,available;
     uint64_t size;

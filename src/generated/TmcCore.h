@@ -132,6 +132,14 @@ TmcCore_privateUse(uint32_t kind, bool simple, bool destination, bool exports)
   return kind == 0U ? simple : kind == 1U && simple && destination && !exports;
 }
 
+static inline uint32_t TmcCore_palPublish(bool reused, bool verified, bool equivalent)
+{
+  if (equivalent)
+    return TmcCore_receipt(verified, reused, true, true);
+  else
+    return 0U;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

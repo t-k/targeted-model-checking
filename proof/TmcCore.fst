@@ -134,3 +134,11 @@ let privateUse (kind:W.t) (simple destination exports:bool)
   : Tot (r:bool{r <==> simple /\ (W.v kind = 0 \/ (W.v kind = 1 /\ destination /\ ~exports))}) =
   if W.eq kind 0ul then simple
   else W.eq kind 1ul && simple && destination && not exports
+
+// Cの等価性とPulseの証拠が一つそろった場合に限り公開する。
+// 1はCの記録のみ、2は新たに検証したPulseの記録も公開する。
+let palPublish (reused verified equivalent:bool)
+  : Tot (r:W.t{W.v r <= 2 /\
+    (W.v r <> 0 <==> equivalent /\ (reused <> verified)) /\
+    (W.v r = 2 <==> equivalent /\ verified /\ ~reused)}) =
+  if equivalent then receipt verified reused true true else 0ul
