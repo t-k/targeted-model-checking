@@ -43,7 +43,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             for (auto &p : fr.locals)
                 s.mem.release(p);
         s.frames.clear();
-        workers[id].result=a[0];
+        finishWorker(a[0]);
         return;
     }
     need(call.getType()->isIntegerTy(32),"pthread return type");
@@ -67,6 +67,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         auto handle = bv(base+workers.size(), pointerHandles ? 128 : 64);
         // 子が引き継ぐのは作成前の履歴だけ。作成側の出力先は別の共有書込みとして扱う。
         workers.emplace_back();
+        startTls(workers.size()-1);
         workers.back().clock = workers[id].clock;
         access(a[0],8,false,true,false);
         s.mem.write(a[0],handle,pointerHandles);

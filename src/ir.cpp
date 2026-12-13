@@ -74,6 +74,8 @@ class Machine {
     std::vector<State> pending;
     const DataLayout &layout;
     std::map<const GlobalVariable *, expr> globals;
+    std::map<const GlobalVariable *, size_t> tlsSlots;
+    std::vector<const GlobalVariable *> tlsVariables;
     std::map<const Function *, std::unique_ptr<LoopInfo>> loops;
     std::map<string, expr> inputs;
     std::map<std::pair<unsigned,unsigned>,expr> wakeInputs;
@@ -272,6 +274,10 @@ class Machine {
             return code.at(f);
         }
         if (auto *g = dyn_cast<GlobalVariable>(v)) {
+            if (g->isThreadLocal()) {
+                need(tlsSlots.count(g) && !s.frames.empty(), "unresolved thread-local");
+                return s.threads.workers.at(s.threads.active).tls.at(tlsSlots.at(g));
+            }
             need(globals.count(g), "unresolved global");
             return globals.at(g);
         }
@@ -323,24 +329,48 @@ class Machine {
         } else
             throw std::domain_error("global type");
     }
+    expr allocateGlobal(const GlobalVariable &g) {
+        auto n = sizeOf(g.getValueType());
+        need(n <= UINT32_MAX, "large global");
+        return s.mem.allocate(bv(n), Storage::Global, g.getAlign().valueOrOne().value(),
+                              g.getInitializer()->isNullValue());
+    }
+    void initializeGlobal(const GlobalVariable &g, const expr &p) {
+        if (!g.getInitializer()->isNullValue())
+            initialize(p, g.getInitializer());
+        s.mem.object(p).readonly = g.isConstant();
+    }
+    void startTls(unsigned id) {
+        auto &slots = s.threads.workers[id].tls;
+        slots.reserve(tlsVariables.size());
+        for (auto *g : tlsVariables) {
+            slots.push_back(allocateGlobal(*g));
+            initializeGlobal(*g, slots.back());
+        }
+    }
+    void finishWorker(const expr &result) {
+        auto &w = s.threads.workers[s.threads.active];
+        for (auto &p : w.tls)
+            s.mem.release(p);
+        w.tls.clear();
+        w.result = result;
+    }
     void loadGlobals(Module &m) {
         need(!m.getGlobalVariable("llvm.global_ctors") && !m.getGlobalVariable("llvm.global_dtors"),
              "global constructors or destructors");
         for (auto &g : m.globals()) {
             if (!g.hasInitializer())
                 continue;
-            need(!g.isThreadLocal() && g.getAddressSpace() == 0, "global storage");
-            auto n = sizeOf(g.getValueType());
-            need(n <= UINT32_MAX, "large global");
-            auto align = g.getAlign().valueOrOne().value();
-            globals.emplace(
-                &g, s.mem.allocate(bv(n), Storage::Global, align, g.getInitializer()->isNullValue()));
+            need(g.getAddressSpace() == 0, "global storage");
+            if (g.isThreadLocal()) {
+                tlsSlots.emplace(&g, tlsVariables.size());
+                tlsVariables.push_back(&g);
+            } else
+                globals.emplace(&g, allocateGlobal(g));
         }
-        for (auto &[g, p] : globals) {
-            if (!g->getInitializer()->isNullValue())
-                initialize(p, g->getInitializer());
-            s.mem.object(p).readonly = g->isConstant();
-        }
+        for (auto &[g, p] : globals)
+            initializeGlobal(*g, p);
+        startTls(0);
     }
     // 比較の両辺が生きている間だけAST番号から区間を引く。合流した経路の共通部分は一度だけたどる。
     struct Intervals {
@@ -921,6 +951,10 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             t.closed=clock;
             t.atomicOwner.reset();
         }
+    } else if (f.getIntrinsicID() == Intrinsic::threadlocal_address) {
+        need(a.size()==1 && isa<GlobalVariable>(call.getArgOperand(0)) &&
+             cast<GlobalVariable>(call.getArgOperand(0))->isThreadLocal(), "thread-local address");
+        ret(a[0]);
     } else if (name == "__CPROVER_assert") {
         need(a.size() == 2, "assert signature");
         check(a[0] != 0, "assertion");
@@ -1296,7 +1330,7 @@ bool Machine::execute(bool inArm) {
         if (!dest) {
             if (s.threads.active) {
                 need(result && width(*result)==128,"thread result");
-                s.threads.workers[s.threads.active].result = *result;
+                finishWorker(*result);
             }
             return false;
         }

@@ -50,6 +50,7 @@ inline bool sharedEvent(const llvm::Instruction *inst) {
 template<class Frame> struct Threads {
     struct Worker {
         std::vector<Frame> paused;
+        std::vector<z3::expr> tls;
         std::optional<z3::expr> result;
         std::optional<unsigned> joining;
         std::optional<uint64_t> locking;
