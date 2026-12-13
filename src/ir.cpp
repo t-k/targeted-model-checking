@@ -798,6 +798,21 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         auto ok = fresh("allocation", 1) != 0;
         s.mem.object(p).live = ok;
         ret(z3::ite(ok, p, bv(0, 128)));
+    } else if (name == "realloc") {
+        need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) == 64 &&
+             call.getType()->isPointerTy(), "realloc signature");
+        auto size = a[1].simplify();
+        check(s.mem.freeable(a[0]), "invalid realloc");
+        limit(z3::ule(size, bv(UINT32_MAX)), "allocation exceeds object model");
+        if (s.threads.workers.size() > 1 && !z3::eq(a[0],bv(0,128))) {
+            auto &old = s.mem.object(a[0]);
+            access(a[0],concrete(old.size),true,true,false);
+        }
+        auto success = fresh("allocation",1) != 0;
+        // サイズ0でNULLを返す場合、解放と旧領域の維持の両方を調べる。
+        auto releaseZero = (size == 0).simplify().is_false() ? ctx.bool_val(false)
+                                                             : fresh("release_zero",1) != 0;
+        ret(s.mem.reallocate(a[0],size,success,releaseZero));
     } else if (name == "free") {
         need(a.size() == 1 && width(a.front()) == 128, "free signature");
         check(s.mem.freeable(a[0]), "invalid free");

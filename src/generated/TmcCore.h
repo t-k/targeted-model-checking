@@ -68,6 +68,11 @@ TmcCore_interval(uint64_t a, uint64_t b, uint64_t c, uint64_t d, bool strict)
   return strict ? b < c ? 1U : d <= a ? 2U : 0U : b <= c ? 1U : d < a ? 2U : 0U;
 }
 
+static inline bool TmcCore_prefix(uint64_t old_size, uint64_t new_size)
+{
+  return new_size <= old_size;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

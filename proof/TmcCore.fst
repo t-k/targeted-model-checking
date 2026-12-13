@@ -61,3 +61,8 @@ let interval (a b c d:U.t) (strict:bool)
     (if U.lt b c then 1ul else if U.lte d a then 2ul else 0ul)
   else
     (if U.lte b c then 1ul else if U.lt d a then 2ul else 0ul)
+
+// 再割り当て後の全バイトが従来の範囲内であれば配列の式を共有できる。
+let prefix (old_size new_size:U.t)
+  : Tot (r:bool{r <==> (forall (i:nat). i < U.v new_size ==> i < U.v old_size)}) =
+  U.lte new_size old_size

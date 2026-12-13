@@ -189,6 +189,39 @@ class Memory {
             objects[i].live = (objects[i].live && !match).simplify();
         });
     }
+    // 新しい領域番号を割り当て、成功した場合だけ先頭部分を観測可能にする。
+    // 配列の式は不変なので、失敗時の旧領域への書き込みとは独立している。
+    z3::expr reallocate(const z3::expr &p, const z3::expr &size, const z3::expr &success,
+                        const z3::expr &releaseZero) {
+        auto &c = p.ctx();
+        auto next = allocate(size, Storage::Heap, 16);
+        auto &dest = objects.back();
+        dest.live = success;
+        auto retire = (success || (size == 0 && releaseZero)).simplify();
+        each(p, [&](unsigned i, const z3::expr &match) {
+            auto &old = objects[i];
+            if (&old == &dest || old.storage != Storage::Heap || old.live.is_false())
+                return;
+            auto selected = match.simplify();
+            if (selected.is_false())
+                return;
+            old.live = (old.live && !(selected && retire)).simplify();
+            auto previous = old.size.simplify();
+            uint64_t from, to;
+            bool share = previous.is_numeral_u64(from) && size.is_numeral_u64(to) &&
+                         TmcCore_prefix(from,to);
+            auto preserve = [&](const z3::expr &prior, const z3::expr &fresh) {
+                if (share)
+                    return selected.is_true() ? prior : z3::ite(selected,prior,fresh);
+                auto index = z3::expr(c,Z3_mk_fresh_const(c,"prefix",c.bv_sort(32)));
+                auto inside = selected && z3::ult(resize(index,64),previous);
+                return z3::lambda(index,z3::ite(inside,z3::select(prior,index),z3::select(fresh,index)));
+            };
+            dest.bytes = preserve(old.bytes,dest.bytes);
+            dest.tags = preserve(old.tags,dest.tags);
+        });
+        return z3::ite(success,next,c.bv_val(0,128));
+    }
     // 大きな添字が下位ビットへの切り詰めで有効になるのを防ぐ。
     template <class Check>
     z3::expr advance(const z3::expr &p, const z3::expr &delta, Check check) const {

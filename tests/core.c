@@ -47,7 +47,9 @@ void check_interval(void) {
 
 void check_prefix(void) {
     uint64_t old_size,new_size,index;
-    uint64_t count=TmcCore_prefix(old_size,new_size);
+    bool share=TmcCore_prefix(old_size,new_size);
+    assert(share==(old_size>=new_size));
+    uint64_t count=share ? new_size : old_size;
     assert(count<=old_size && count<=new_size);
     assert(count==old_size || count==new_size);
     assert((index<count)==(index<old_size && index<new_size));
