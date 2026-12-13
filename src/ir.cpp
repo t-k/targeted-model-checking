@@ -74,6 +74,7 @@ class Machine {
     std::vector<State> pending;
     const DataLayout &layout;
     std::map<const GlobalVariable *, expr> globals;
+    Visibility visibility;
     std::map<const GlobalVariable *, size_t> tlsSlots;
     std::vector<const GlobalVariable *> tlsVariables;
     std::map<const Function *, std::unique_ptr<LoopInfo>> loops;
@@ -363,6 +364,7 @@ class Machine {
                 continue;
             need(g.getAddressSpace() == 0, "global storage");
             if (g.isThreadLocal()) {
+                visibility.inspectTls(g);
                 tlsSlots.emplace(&g, tlsVariables.size());
                 tlsVariables.push_back(&g);
             } else
@@ -551,7 +553,7 @@ class Machine {
             for (auto &inst : *arm)
                 // 並行実行で合流する腕は共有イベントも書き込みも含まない。
                 if (isa<CallBase, AllocaInst>(inst) ||
-                    (s.threads.workers.size()>1 && (sharedEvent(&inst) || inst.mayWriteToMemory())))
+                    (s.threads.workers.size()>1 && (visibility.sharedEvent(&inst) || inst.mayWriteToMemory())))
                     return nullptr;
             return br->getSuccessor(0);
         };
@@ -900,7 +902,7 @@ class Machine {
                         break;
                     }
                     if (!running || !s.threads.ready(s.threads.active) ||
-                        (s.threads.workers.size()>1 && sharedEvent(pc)))
+                        (s.threads.workers.size()>1 && visibility.sharedEvent(pc)))
                         if (!schedule())
                             break;
                 }
@@ -1174,7 +1176,7 @@ bool Machine::execute(bool inArm) {
         bool pointer = inst->getValueOperand()->getType()->isPointerTy();
         check(s.mem.valid(p, pointer ? 8 : (w + 7) / 8, inst->getAlign().value(), true),
               "invalid write");
-        if (s.threads.workers.size()>1 && !privateSlot(inst->getPointerOperand()))
+        if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand()))
             access(p,pointer ? 8 : (w+7)/8,false,true,inst->isAtomic());
         if (writes)
             writes->emplace_back(p,value);
@@ -1187,7 +1189,7 @@ bool Machine::execute(bool inArm) {
         auto w = bits(inst->getType()), n = pointer ? 8 : (w + 7) / 8;
         auto p = arg(0);
         check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
-        if (s.threads.workers.size()>1 && !privateSlot(inst->getPointerOperand())) {
+        if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand())) {
             if (inst->isAtomic())
                 acquireAt(p,n);
             access(p,n,true,false,inst->isAtomic());

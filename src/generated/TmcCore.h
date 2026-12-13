@@ -126,6 +126,12 @@ static inline uint32_t TmcCore_deadline(uint64_t sec, uint64_t ns)
                         : 9223372036854775808ULL <= sec ? 1U : sec == 0ULL && ns == 0ULL ? 1U : 0U;
 }
 
+static inline bool
+TmcCore_privateUse(uint32_t kind, bool simple, bool destination, bool exports)
+{
+  return kind == 0U ? simple : kind == 1U && simple && destination && !exports;
+}
+
 
 #define TmcCore_H_DEFINED
 #endif /* TmcCore_H */

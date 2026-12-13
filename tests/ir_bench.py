@@ -356,3 +356,26 @@ void check(void){struct timespec d={2147483647,0};pthread_t t;pthread_mutex_lock
             steps = int(p.stderr.split(" steps=")[1].split()[0])
             paths = int(p.stderr.split(" paths=")[1].split()[0])
     print(f"timedwait count={count} wall={statistics.median(samples):.5f}s steps={steps} paths={paths}")
+
+# アドレスが外に出ないTLS変数の更新回数を増やしても実行順の候補は増えない。
+tls_paths = None
+for count in (1,4,12):
+    samples = []
+    for _ in range(5):
+        with tempfile.TemporaryDirectory() as work:
+            src = Path(work)/"tls.c"
+            src.write_text("""#include <pthread.h>
+_Thread_local unsigned n;
+void update(void){"""+"++n;"*count+f'__CPROVER_assert(n=={count},"value");'+"""}
+void *worker(void *p){update();return p;}
+void check(void){pthread_t t;pthread_create(&t,0,worker,0);update();pthread_join(t,0);}""")
+            start = time.perf_counter()
+            p = subprocess.run([tmc,"--engine","independent","--stats",src,"check"],
+                               cwd=work,capture_output=True,text=True,timeout=20)
+            samples.append(time.perf_counter()-start)
+            assert p.returncode == 0 and "PASS check" in p.stdout,p
+            paths = int(p.stderr.split(" paths=")[1].split()[0])
+            if tls_paths is None:
+                tls_paths = paths
+            assert paths == tls_paths,p
+    print(f"tls count={count} wall={statistics.median(samples):.5f}s paths={paths}")

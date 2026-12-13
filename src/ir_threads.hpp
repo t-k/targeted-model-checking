@@ -4,48 +4,73 @@
 #include <llvm/IR/IntrinsicInst.h>
 #include <map>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 namespace ir {
-// スタック領域のアドレスを別の場所へ渡していなければ、その操作で実行順を分ける必要はない。
-inline bool privateSlot(const llvm::Value *address) {
-    using namespace llvm;
-    if (!isa<AllocaInst>(address))
-        return false;
-    for (auto *user : address->users()) {
-        if (auto *load = dyn_cast<LoadInst>(user)) {
-            if (load->isSimple())
-                continue;
-        } else if (auto *store = dyn_cast<StoreInst>(user)) {
-            if (store->isSimple() && store->getPointerOperand() == address &&
-                store->getValueOperand() != address)
-                continue;
-        } else if (auto *call = dyn_cast<IntrinsicInst>(user)) {
-            if (call->getIntrinsicID() == Intrinsic::lifetime_start ||
-                call->getIntrinsicID() == Intrinsic::lifetime_end)
-                continue;
-        }
+class Visibility {
+    std::unordered_set<const llvm::Value *> privateTls;
+
+    static bool localUse(const llvm::Value *address, const llvm::User *user) {
+        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(user))
+            return TmcCore_privateUse(0,load->isSimple(),false,false);
+        if (auto *store = llvm::dyn_cast<llvm::StoreInst>(user))
+            return TmcCore_privateUse(1,store->isSimple(),store->getPointerOperand()==address,
+                                      store->getValueOperand()==address);
         return false;
     }
-    return true;
-}
 
-inline bool sharedEvent(const llvm::Instruction *inst) {
-    using namespace llvm;
-    if (auto *load = dyn_cast<LoadInst>(inst))
-        return !privateSlot(load->getPointerOperand());
-    if (auto *store = dyn_cast<StoreInst>(inst))
-        return !privateSlot(store->getPointerOperand());
-    if (auto *call = dyn_cast<CallInst>(inst)) {
-        auto *f = call->getCalledFunction();
-        if (!f || !f->isDeclaration())
+  public:
+    // 同じ変数のアドレスが別の関数から公開される可能性も含め、全ての利用を調べる。
+    void inspectTls(const llvm::GlobalVariable &g) {
+        for (auto *user : g.users()) {
+            auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(user);
+            if (!call || call->getIntrinsicID()!=llvm::Intrinsic::threadlocal_address)
+                return;
+            for (auto *use : call->users())
+                if (!localUse(call,use))
+                    return;
+        }
+        privateTls.insert(g.user_begin(),g.user_end());
+    }
+
+    // スタック領域のアドレスを別の場所へ渡していなければ、その操作で実行順を分ける必要はない。
+    bool privateSlot(const llvm::Value *address) const {
+        using namespace llvm;
+        if (!isa<AllocaInst>(address))
+            return !privateTls.empty() && privateTls.count(address);
+        for (auto *user : address->users()) {
+            if (localUse(address,user))
+                continue;
+            if (auto *call = dyn_cast<IntrinsicInst>(user)) {
+                if (call->getIntrinsicID() == Intrinsic::lifetime_start ||
+                    call->getIntrinsicID() == Intrinsic::lifetime_end)
+                    continue;
+            }
             return false;
-        if (f->getIntrinsicID() == Intrinsic::lifetime_start || f->getIntrinsicID() == Intrinsic::lifetime_end)
-            return !privateSlot(call->getArgOperand(call->arg_size()-1));
+        }
         return true;
     }
-    return isa<AtomicRMWInst,AtomicCmpXchgInst,FenceInst,ReturnInst>(inst);
-}
+
+    bool sharedEvent(const llvm::Instruction *inst) const {
+        using namespace llvm;
+        if (auto *load = dyn_cast<LoadInst>(inst))
+            return !privateSlot(load->getPointerOperand());
+        if (auto *store = dyn_cast<StoreInst>(inst))
+            return !privateSlot(store->getPointerOperand());
+        if (auto *call = dyn_cast<CallInst>(inst)) {
+            if (call->getIntrinsicID() == Intrinsic::threadlocal_address)
+                return false;
+            auto *f = call->getCalledFunction();
+            if (!f || !f->isDeclaration())
+                return false;
+            if (f->getIntrinsicID() == Intrinsic::lifetime_start || f->getIntrinsicID() == Intrinsic::lifetime_end)
+                return !privateSlot(call->getArgOperand(call->arg_size()-1));
+            return true;
+        }
+        return isa<AtomicRMWInst,AtomicCmpXchgInst,FenceInst,ReturnInst>(inst);
+    }
+};
 
 template<class Frame> struct Threads {
     struct Worker {

@@ -4,6 +4,13 @@
 #include "generated/TmcCore.h"
 
 // 移行前の実装を参照式として残し、抽出された関数と全入力で比較する。
+void check_private_use(void) {
+    uint32_t kind;
+    bool simple,destination,exports;
+    bool local=kind==0 || (kind==1 && destination && !exports);
+    assert(TmcCore_privateUse(kind,simple,destination,exports)==(simple && local));
+}
+
 void check_deadline(void) {
     uint64_t seconds,nanos;
     unsigned decision=TmcCore_deadline(seconds,nanos);
@@ -69,6 +76,7 @@ void check_disjoint(void) {
 }
 
 int main(void) {
+    check_private_use();
     check_deadline();
     check_acquire();
     check_order();

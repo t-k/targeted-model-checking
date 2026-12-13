@@ -128,3 +128,9 @@ let deadline (sec ns:U.t)
   else if U.lte 9223372036854775808UL sec then 1ul
   else if U.eq sec 0UL && U.eq ns 0UL then 1ul
   else 0ul
+
+// 0はロード、1はストア、その他は未分類。アドレス自体を格納するストアは公開に当たる。
+let privateUse (kind:W.t) (simple destination exports:bool)
+  : Tot (r:bool{r <==> simple /\ (W.v kind = 0 \/ (W.v kind = 1 /\ destination /\ ~exports))}) =
+  if W.eq kind 0ul then simple
+  else W.eq kind 1ul && simple && destination && not exports

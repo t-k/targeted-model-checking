@@ -67,4 +67,22 @@ void check(void){pthread_t t;pthread_create(&t,0,run,0);pthread_join(t,0);A(x==8
 check(base+"""void *run(void *p){A(x==11);x=9;return p;}
 void check(void){pthread_t a,b;pthread_create(&a,0,run,0);pthread_create(&b,0,run,0);
 pthread_join(a,0);pthread_join(b,0);A(x==11);}""")
+
+# 本体とヘルパーの両方で更新しても、他のスレッドから観測できない。
+def paths(n):
+    out = check("_Thread_local unsigned value; void update(void){"+"++value;"*n+
+                f'A(value=={n});'+"} void *run(void *p){update();return p;}"
+                "void check(void){pthread_t t;pthread_create(&t,0,run,0);update();pthread_join(t,0);}")
+    return int(out.split(" paths=")[1].split()[0])
+
+
+assert paths(1)==paths(12)
+check(base+"""int *public;
+void *run(void *p){*public=88;return p;}
+void check(void){pthread_t t;public=&x;pthread_create(&t,0,run,0);x=3;pthread_join(t,0);}""","data race")
+check("""_Thread_local _Atomic int x=1;
+void *run(void *p){x=8;return p;}
+void check(void){pthread_t t;pthread_create(&t,0,run,0);pthread_join(t,0);A(x==1);}""")
+check("""void *run(void *p){*(int*)p=88;return p;}
+void check(void){int local=0;pthread_t t;pthread_create(&t,0,run,&local);local=3;pthread_join(t,0);}""","data race")
 print("TLS initializers, address escape, isolation and lifetime passed")
