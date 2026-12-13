@@ -263,13 +263,17 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert "exits=30 " in result.stderr and "paths=1 " in result.stderr,result
         print(f"sequence limit={limit} wall={statistics.median(samples):.5f}s",result.stderr.splitlines()[-1])
 
-# 同一の4096バイト領域で、全長と短い記号長の初回検査を比較する。
-for label, count, visited in [("full", "4096", 0), ("short", "n", 0)]:
+# 逐次処理との比較用に長さ、終端の表現、領域の大きさを変える。
+for label, body in [
+    ("full", "char a[4096]; memset(a,1,4096); A(strnlen(a,4096)==4096);"),
+    ("short", "char a[4096]; memset(a,1,4096); __CPROVER_assume(n<4); A(strnlen(a,n)==n);"),
+    ("last", "char a[4096]; memset(a,1,4096); a[4095]=0; A(strlen(a)==4095);"),
+    ("symbol", "char a[8192]; memset(a,1,8192); size_t i=5000+n%1024; a[i]=0; A(strlen(a)==i);"),
+    ("long", "char a[1048576]; memset(a,1,sizeof a); memset(a+124519,0,800000); A(strlen(a)==124519);"),
+]:
     with tempfile.TemporaryDirectory() as work:
         src = Path(work)/"scan.c"
-        assumption = "__CPROVER_assume(n<4);" if count == "n" else ""
-        src.write_text('#include <string.h>\nvoid check(size_t n){char a[4096]; memset(a,1,4096);'
-                       + assumption + f'__CPROVER_assert(strnlen(a,{count})=={count},"{label}");}}')
+        src.write_text('#include <string.h>\n#define A(x) __CPROVER_assert(x,"scan")\nvoid check(size_t n){' + body + '}')
         samples = []
         for _ in range(9):
             with tempfile.TemporaryDirectory() as cwd:
@@ -278,5 +282,5 @@ for label, count, visited in [("full", "4096", 0), ("short", "n", 0)]:
                                    cwd=cwd,capture_output=True,text=True,timeout=20)
                 samples.append(time.perf_counter()-start)
                 assert p.returncode == 0 and "PASS check" in p.stdout,p
-                assert f" scanBytes={visited} " in p.stderr,p
+                assert " scanSummaries=1 scanBytes=0 " in p.stderr,p
         print(f"scan {label} wall={statistics.median(samples):.5f}s")

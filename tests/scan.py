@@ -104,3 +104,5 @@ check('void *a[1024]; memset(a,1,sizeof a); a[600]=a; a[700]=0; A(!memchr(a,255,
 stats = check('char a[1048576]; memset(a,1,sizeof a); memset(a+124519,0,800000); A(strlen(a)==124519);')
 assert " scanSummaries=1 scanBytes=0 " in stats, stats
 check('char a[1048576]; memset(a,1,sizeof a); memset(a+124519,0,800000); A(strlen(a)==124520);',10)
+check('char a[8192]; memset(a,1,sizeof a); a[6000]=2; size_t n=6000+(nondet_byte()&1); A(memchr(a,2,n)==(n==6000?0:a+6000));')
+check('char a[8192]; memset(a,1,sizeof a); a[6000]=2; size_t n=6000+(nondet_byte()&1); A(memchr(a,2,n)==a+6000);',10)
