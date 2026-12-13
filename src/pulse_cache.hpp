@@ -27,7 +27,7 @@ inline bool checkedLibrary(const fs::path &dir) {
         std::set<string> files;
         for (auto &item : fs::directory_iterator(dir)) {
             auto name = item.path().filename().string();
-            if (item.is_symlink() || !item.is_regular_file())
+            if (!fs::is_regular_file(item.symlink_status()))
                 return false;
             if (name=="complete")
                 continue;
