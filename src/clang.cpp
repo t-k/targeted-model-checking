@@ -6,6 +6,7 @@
 #include "ir_batch.hpp"
 #include <clang/CodeGen/CodeGenAction.h>
 #include <llvm/Support/ThreadPool.h>
+#include <llvm/Support/VirtualFileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Host.h>
 #include <filesystem>
@@ -14,7 +15,7 @@
 #include <sstream>
 
 // Clang自身にターゲット、SDK、ヘッダ探索順と診断オプションを解決させる。
-static bool compile(std::vector<const char *> args) {
+static bool compile(std::vector<const char *> args, bool summary) {
     auto path = std::filesystem::canonical(args.front()).string();
     clang::DiagnosticOptions opts;
     auto fs = llvm::vfs::getRealFileSystem();
@@ -31,8 +32,24 @@ static bool compile(std::vector<const char *> args) {
     if (!clang::CompilerInvocation::CreateFromArgs(*inv, flags.drop_front(), *diag, path.c_str()))
         return false;
     inv->getFrontendOpts().DisableFree = false;
+    // 使い捨てのファイル名がビットコードや再利用のキーに残らないようにする。
+    if (summary) {
+        auto &inputs = inv->getFrontendOpts().Inputs;
+        if (inputs.size()!=1 || !inputs.front().isFile())
+            return false;
+        // サニタイザーが参照できる名前付きのファイルを、この翻訳単位だけに用意する。
+        constexpr auto name = "/__tmc_virtual__/pal.c";
+        auto memory = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+        if (!memory->addFile(name,0,llvm::MemoryBuffer::getMemBufferCopy(read_file(args.back()),name)))
+            return false;
+        auto overlay = llvm::makeIntrusiveRefCnt<llvm::vfs::OverlayFileSystem>(fs);
+        overlay->pushOverlay(memory);
+        fs = overlay;
+        inputs.front() = clang::FrontendInputFile(name,inputs.front().getKind());
+        inv->getCodeGenOpts().MainFileName = "pal.c";
+    }
     clang::CompilerInstance instance(inv);
-    instance.createVirtualFileSystem();
+    instance.createVirtualFileSystem(fs);
     instance.createDiagnostics();
     // コマンドラインのグローバル設定を再解析せず、各入力に別のLLVMContextを使う。
     if (inv->getFrontendOpts().ProgramAction!=clang::frontend::EmitBC)
@@ -45,7 +62,20 @@ static bool compile(std::vector<const char *> args) {
 int main(int argc, char **argv) try {
     if (argc < 10)
         return 2;
-    auto opts = std::stoul(argv[3]), units = std::stoul(argv[4]);
+    string counts = argv[3];
+    size_t common = 0;
+    if (counts.rfind("pal:",0)==0) {
+        auto split = counts.find(':',4);
+        if (split==string::npos)
+            return 2;
+        common = std::stoul(counts.substr(4,split-4));
+        if (!common)
+            return 2;
+        counts.erase(0,split+1);
+    }
+    auto opts = std::stoul(counts), units = std::stoul(argv[4]);
+    if (common>opts || (common && units<2))
+        return 2;
     if (!opts || !units || opts > unsigned(argc-5) || units > (argc-5-opts)/2)
         return 2;
     int start = 5+opts, end = start+2*units;
@@ -75,8 +105,11 @@ int main(int argc, char **argv) try {
         std::cerr << "clang workers=" << workers << '\n';
     auto translate = [&](int i) {
         auto args = base;
+        bool summary = common && i==end-2;
+        if (summary)
+            args.resize(common);
         args.insert(args.end(), {"-o", argv[i+1], "-x", "c", argv[i]});
-        return compile(args);
+        return compile(args,summary);
     };
     if (workers==1) {
         for (int i=start; i<end; i+=2)

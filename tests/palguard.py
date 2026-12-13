@@ -59,3 +59,34 @@ with tempfile.TemporaryDirectory() as directory:
         module.write_text(original.replace("d != 0u",expr))
         assert "unsupported" in verify("full","test",2)
 print("PAL precondition boundaries, scope and invalidation passed")
+
+with tempfile.TemporaryDirectory() as directory:
+    work = Path(directory)
+    module,other,caller = (work/name for name in ("first.c","other.c","caller.c"))
+    module.write_text(original)
+    other.write_text((root/"examples/scale.c").read_text())
+    caller.write_text(header+"""uint32_t tmc_scale(uint32_t);
+void test(uint32_t a){__CPROVER_assert(quotient(tmc_scale(a),1)==30u*a,"scale");}""")
+    command = [tmc,"--engine","independent","--stats","-Dx=0","-Dd=0","--pal",module,"--pal",other,caller,"test"]
+
+    def multi(status=0,mode="batch"):
+        p = subprocess.run(command,cwd=work,env=dict(os.environ,TMC_CLANG=mode),
+                           capture_output=True,text=True,timeout=90)
+        assert p.returncode==status,(p.stdout,p.stderr)
+        assert all(f.suffix in (".ir",".slice",".pal") for f in (work/".tmc").iterdir()),list((work/".tmc").iterdir())
+        return p.stdout+p.stderr
+
+    out = multi()
+    assert "clang batch units=2" in out and "pal workers=2" in out,out
+    assert out.index("PROVED quotient") < out.index("PROVED tmc_scale")
+    for mode in ("batch","serial","external"):
+        out = multi(mode=mode)
+        assert out.count("PAL HIT ")==2,out
+        if mode!="external":
+            assert "clang cached test" in out,out
+    other.write_text(other.read_text().replace("30u * x","x"))
+    assert "proof failed" in multi(2)
+    assert len(list((work/".tmc").glob("*.pal")))==2
+    other.write_text(original)
+    assert "duplicate PAL" in multi(2)
+print("PAL concurrent proofs, isolated macros and cache reuse passed")

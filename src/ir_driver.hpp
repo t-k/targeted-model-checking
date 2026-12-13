@@ -65,7 +65,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
 
     auto clang = fs::path(LLVM_ROOT) / "bin/clang";
     auto mode = getenv("TMC_CLANG");
-    bool combined = allowBatch && library.empty() && fs::exists(bin/"tmc-clang") &&
+    bool combined = allowBatch && fs::exists(bin/"tmc-clang") &&
                     (!mode || string_view(mode) != "external") && !getenv("CCC_OVERRIDE_OPTIONS");
     auto engine = bin / (combined ? "tmc-clang" : "tmc-ir");
     // 寿命マーカーを得るためにO1のフロントエンドを使い、LLVMの最適化パスは無効にする。
@@ -102,12 +102,23 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         identity += digest(data);
     };
     if (combined) {
+        std::unique_ptr<Temp> summary;
+        auto count = sources.size();
+        auto optionCount = std::to_string(options.size());
+        if (!library.empty()) {
+            // 最後の要約には-Dや-Iを含まない共通オプションだけを渡す。
+            summary = std::make_unique<Temp>(".tmc",".c");
+            summary->write(library);
+            ++count;
+            optionCount = "pal:" + std::to_string(baseOptions.size()) + ":" + optionCount;
+        }
         if (stats)
-            std::cerr << "clang batch units=" << sources.size() << " entries=" << entries.size() << '\n';
-        std::vector<string> command{engine, bound, stats ? "1" : "0", std::to_string(options.size()),
-                                    std::to_string(sources.size())};
+            std::cerr << "clang batch units=" << count << " entries=" << entries.size() << '\n';
+        std::vector<string> command{engine, bound, stats ? "1" : "0", optionCount,
+                                    std::to_string(count)};
         command.insert(command.end(),options.begin(),options.end());
-        for (auto &source : sources) {
+        for (size_t i=0; i<count; ++i) {
+            const auto &source = i<sources.size() ? sources[i] : summary->path;
             bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
             command.insert(command.end(),{fs::absolute(source),bitcode.back()->path});
         }
@@ -169,7 +180,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         }
     }
 
-    if(!library.empty()) {
+    if(!combined && !library.empty()) {
         // 呼び出し側のマクロで検証済みの要約が変わらないように別の翻訳単位にする。
         Temp text(".tmc",".c");
         text.write(library);

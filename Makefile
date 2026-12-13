@@ -119,6 +119,7 @@ proof: all core-check | build
 	tla2tools -metadir build/condition-states proof/Condition.tla
 	tla2tools -metadir build/timedwait-states proof/TimedWait.tla
 	tla2tools -metadir build/tls-states proof/Tls.tla
+	tla2tools -metadir build/palguard-states proof/PalGuard.tla
 	tla2tools -metadir build/memory-states proof/Memory.tla
 	tla2tools -metadir build/resize-states proof/Resize.tla
 	tla2tools -metadir build/compile-states proof/Compile.tla
