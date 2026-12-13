@@ -40,7 +40,10 @@ build/array: tests/array.cpp src/array.hpp | build
 build/trip: tests/trip.cpp src/trip.hpp | build
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Isrc $< -L$(PREFIX)/lib -lz3 -o $@
 
-test: all kernel build/simd test-ir build/group build/trip build/array build/grid
+build/budget: tests/budget.cpp src/budget.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
+test: all kernel build/budget build/simd test-ir build/group build/trip build/array build/grid
 	build/trip
 	build/array
 	build/grid
@@ -61,6 +64,7 @@ test: all kernel build/simd test-ir build/group build/trip build/array build/gri
 	pict-check tests/native.pict tests/native.seed.tsv build/native.tsv
 	python3 tests/native.py
 	python3 tests/differential.py
+	build/budget
 	python3 tests/budget.py
 	pict tests/backend.pict /e:tests/backend.seed.tsv > build/backend.tsv
 	pict-check tests/backend.pict tests/backend.seed.tsv build/backend.tsv

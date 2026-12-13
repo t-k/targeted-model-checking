@@ -75,30 +75,43 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
 #endif
     std::cout.flush();
     std::cerr.flush();
+    // 親だけがプロセスグループを設定する。子はパイプのEOFまで検証を開始しない。
+    int gate[2];
+    if (pipe(gate))
+        return error("tmc: pipe");
     pid_t pid = fork();
-    if (pid < 0)
-        return error("tmc: fork");
+    if (pid < 0) {
+        int rc = error("tmc: fork");
+        close(gate[0]);
+        close(gate[1]);
+        return rc;
+    }
     if (pid == 0) {
-        if (setpgid(0, 0) && getpgrp() != getpid())
-            _exit(error("tmc: worker setpgid"));
+        close(gate[1]);
+        char byte;
+        ssize_t n;
+        do {
+            n = read(gate[0], &byte, 1);
+        } while (n < 0 && errno == EINTR);
+        close(gate[0]);
+        if (n != 0 || getpgid(0) != getpid())
+            _exit(2);
         signals.restore();
         int rc = worker(argc, argv);
         std::cout.flush();
         std::cerr.flush();
         _exit(rc);
     }
-    // 親と子の両方で設定し、子が検証を始める前の中断にも対応する。
+    close(gate[0]);
     if (setpgid(pid, pid)) {
-        pid_t group = getpgid(pid);
-        // 子は自分で隔離を確認してから実行する。既に終了した場合も通常の監視経路で終了値を回収する。
-        if (group != pid && !(group == -1 && errno == ESRCH)) {
-            std::perror("tmc: parent setpgid");
-            kill(pid, SIGKILL);
-            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
-            }
-            return 2;
+        std::perror("tmc: parent setpgid");
+        kill(pid, SIGKILL);
+        close(gate[1]);
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
         }
+        return 2;
     }
+    close(gate[1]);
 
     for (;;) {
         int sig = tmc_budget::interrupted;
