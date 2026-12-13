@@ -1,0 +1,3 @@
+Op: strlen,strnlen,memchr,strchr,memcmp,strcmp,strncmp
+Index: 0,1,2
+Input: literal,symbolic

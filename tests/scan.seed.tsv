@@ -1,0 +1,5 @@
+Op	Index	Input
+strlen	0	literal
+memcmp	2	symbolic
+strchr	1	symbolic
+strncmp	0	symbolic

@@ -8,6 +8,8 @@ int main(void) {
     uint64_t a,b,w,p,q;
     uint32_t n,m;
     bool same,store,load;
+    bool pair,nul;
+    assert(TmcCore_stopByte(pair,nul,n,m)==((pair ? n!=m : n==m) || (nul && n==0)));
     bool upper;
     bool widen=TmcCore_widens(upper,a,b);
     assert(widen==(upper ? a<b : b<a));
