@@ -75,7 +75,7 @@ class Machine {
     bool pointerHandles = false;
     Seen seen;
     unsigned alternatives = 0, revisits = 0;
-    unsigned fixedCount = 0, roundTrips = 0;
+    unsigned forwarded = 0, fixedCount = 0, roundTrips = 0;
     struct ExactConversion {
         expr encoded, original;
         bool isSigned;
@@ -487,7 +487,7 @@ class Machine {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                       << " queries=" << queries << " fixed=" << fixedCount
-                      << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " revisits=" << revisits << "\n";
+                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " revisits=" << revisits << "\n";
     }
 };
 
@@ -654,7 +654,7 @@ bool Machine::execute() {
         unsigned n = pointer ? 8 : bits(ty)/8;
         auto align = rmw ? rmw->getAlign() : cas->getAlign();
         check(s.mem.valid(p,n,align.value(),true), "invalid atomic update");
-        auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); });
+        auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); },&forwarded);
         if (rmw) {
             access(p,n,true,true,true);
             s.mem.write(p,update(rmw->getOperation(),old,value),pointer);
@@ -711,7 +711,7 @@ bool Machine::execute() {
         check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
         if (s.threads.workers.size()>1 && !privateSlot(inst->getPointerOperand()))
             access(p,n,true,false,inst->isAtomic());
-        output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w));
+        output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w));
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));
     } else if (auto *inst = dyn_cast<FCmpInst>(current)) {

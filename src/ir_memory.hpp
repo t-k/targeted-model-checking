@@ -1,4 +1,6 @@
 #pragma once
+#include "ir_forward.hpp"
+#include <optional>
 #include <z3++.h>
 #include <cstdint>
 #include <stdexcept>
@@ -34,6 +36,13 @@ struct Object {
     Storage storage;
     unsigned alignment;
     bool readonly;
+    // 正本のバイト列とタグを常に更新し、無条件の書込みだけを記録する。
+    struct Write {
+        z3::expr address, value;
+        unsigned count;
+        bool pointer;
+    };
+    std::optional<Write> last = std::nullopt;
 };
 
 // ポインタは上から部分領域の終端、先頭、再利用しない領域番号、バイト位置の各32ビット。
@@ -64,6 +73,8 @@ class Memory {
             auto &no = objects[i];
             const auto &other = yes.objects[i];
             need(z3::eq(no.live, other.live) && z3::eq(no.size, other.size), "incompatible lifetimes");
+            if (!z3::eq(no.bytes, other.bytes) || !z3::eq(no.tags, other.tags))
+                no.last.reset();
             if (!z3::eq(no.bytes, other.bytes))
                 no.bytes = z3::ite(condition, other.bytes, no.bytes);
             if (!z3::eq(no.tags, other.tags))
@@ -157,7 +168,16 @@ class Memory {
         return result.simplify();
     }
     template <class Limit>
-    z3::expr load(const z3::expr &p, unsigned n, bool pointer, Limit limit) const {
+    z3::expr load(const z3::expr &p, unsigned n, bool pointer, Limit limit, unsigned *hits=nullptr) const {
+        uint64_t number;
+        if (id(p).is_numeral_u64(number) && number && number<=objects.size()) {
+            auto &last=objects[number-1].last;
+            if (last && canForward(z3::eq(last->address,p),last->count,n,last->pointer,pointer)) {
+                if (hits)
+                    ++*hits;
+                return last->value;
+            }
+        }
         auto raw = read(p, n);
         auto &ctx = p.ctx();
         auto first = tag(p).extract(131, 4);
@@ -193,6 +213,7 @@ class Memory {
             auto update = [&](const z3::expr &prior, const z3::expr &next) {
                 return z3::lambda(index, z3::ite(match && inside, next, z3::select(prior, index)));
             };
+            o.last.reset();
             o.bytes = update(o.bytes, value);
             o.tags = update(o.tags, mark);
         });
@@ -202,6 +223,11 @@ class Memory {
         auto n = pointer ? 8 : (width(value) + 7) / 8;
         auto bits = resize(value, n * 8);
         each(p, [&](unsigned i, const z3::expr &match) {
+            auto &last=objects[i].last;
+            if (match.is_true())
+                last=Object::Write{p,pointer ? value : bits,n,pointer};
+            else
+                last.reset();
             auto &data = objects[i].bytes;
             auto updated = data;
             auto &tags = objects[i].tags;
