@@ -23,25 +23,36 @@ with tempfile.TemporaryDirectory() as tmp:
 import os, signal, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if not os.fork():
-    with open("descendant", "w") as out:
+    with open("descendant.new", "w") as out:
         print(os.getpid(), file=out)
+    os.rename("descendant.new", "descendant")
 time.sleep(6)
 """)
     mock.chmod(0o700)
     env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
     marker = work / "descendant"
-    for interrupt in [False, True]:
-        command[2] = "10000" if interrupt else "800"
+    for event, code in [("timeout", 124), ("interrupt", 130), ("crash", 2)]:
+        command[2] = "800" if event == "timeout" else "10000"
         with subprocess.Popen(command, cwd=work, env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as job:
-            if interrupt:
+            if event != "timeout":
                 deadline = time.monotonic() + 3
                 while not marker.exists() and job.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.01)
-                job.send_signal(signal.SIGINT)
+                if event == "interrupt":
+                    job.send_signal(signal.SIGINT)
+                else:
+                    # 起動した検証ワーカーのPIDとコマンドを照合してから停止する。
+                    leader = os.getpgid(int(marker.read_text()))
+                    child = subprocess.check_output(
+                        ["ps", "-p", str(leader), "-o", "ppid=,comm=,args="], text=True)
+                    parent, name, args = child.strip().split(None, 2)
+                    assert int(parent) == job.pid and (name == "tmc" or str(tmc).startswith(name))
+                    assert args.startswith(str(tmc)) and str(source) in args
+                    os.kill(leader, signal.SIGTERM)
             stdout, stderr = job.communicate(timeout=5)
-            assert job.returncode == (130 if interrupt else 124), (job.returncode, stderr)
-            if not interrupt:
+            assert job.returncode == code, (job.returncode, stderr)
+            if event == "timeout":
                 assert b"UNKNOWN" in stdout + stderr
             assert b"PASS" not in stdout
         pid = int(marker.read_text())
