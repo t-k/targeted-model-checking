@@ -128,6 +128,9 @@ class Seen {
                 put(frame.locals.size());
                 for (auto &p : frame.locals)
                     term(p);
+                put(frame.varargs.has_value());
+                if (frame.varargs)
+                    term(*frame.varargs);
             }
         }
         auto size = key.size();

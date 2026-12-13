@@ -1,0 +1,6 @@
+Type	Op	Outcome
+int	direct	pass
+double	copy	pass
+ptr	forward	pass
+int	direct	oob
+ptr	direct	fail

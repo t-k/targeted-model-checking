@@ -53,6 +53,7 @@ struct Frame {
     std::map<const BasicBlock *, unsigned> iterations;
     std::vector<expr> locals;
     std::vector<unsigned> dynamicLocals;
+    std::optional<expr> varargs;
     uint64_t invocation = 0, syncAtEntry = 0;
 
     Frame(const Function *f, const CallInst *call)
@@ -510,7 +511,9 @@ class Machine {
     }
     void push(Function *f, const CallInst *call, const std::vector<expr> &args,
               const std::vector<std::map<unsigned, expr>> &argPtrs = {}) {
-        need(!f->isDeclaration() && !f->isVarArg() && args.size() == f->arg_size(), "call signature");
+        need(!f->isDeclaration() &&
+             (f->isVarArg() ? args.size() >= f->arg_size() : args.size() == f->arg_size()),
+             "call signature");
         unsigned depth = 0;
         for (auto &fr : s.frames)
             if (fr.function == f)
@@ -563,6 +566,21 @@ class Machine {
                 if (idx < argPtrs.size() && !argPtrs[idx].empty())
                     frame().aggPtrs.insert_or_assign(&arg, argPtrs[idx]);
             }
+        }
+        if (f->isVarArg() && call) {
+            size_t fixedCount = f->arg_size();
+            size_t extra = args.size() - fixedCount;
+            auto base = s.mem.allocate(bv(uint64_t(extra) * 8, 64), Storage::Stack, 8);
+            frame().locals.push_back(base);
+            for (size_t k = 0; k < extra; ++k) {
+                auto *argTy = call->getArgOperand(unsigned(fixedCount + k))->getType();
+                need(argTy->isIntegerTy() || argTy->isFloatingPointTy() || argTy->isPointerTy(),
+                     "unsupported vararg type");
+                auto slot = z3::concat(base.extract(127, 32), bv(uint64_t(k) * 8, 32)).simplify();
+                bool isPtr = argTy->isPointerTy();
+                s.mem.write(slot, isPtr ? args[fixedCount + k] : resize(args[fixedCount + k], 64), isPtr);
+            }
+            frame().varargs = base;
         }
     }
     // 同じブロックのphiは遷移前の値を同時に読む。
@@ -1275,6 +1293,20 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         ret(bitIntrinsic(f.getIntrinsicID(), a, [&](auto cond, auto why) { check(cond, why); }, !call.use_empty()));
     } else if (f.getIntrinsicID() == Intrinsic::expect) {
         ret(a.at(0));
+    } else if (f.getIntrinsicID() == Intrinsic::vastart) {
+        need(a.size() == 1 && width(a[0]) == 128 && frame().varargs.has_value(),
+             "va_start outside variadic function");
+        check(s.mem.valid(a[0], 8, 8, true), "invalid va_list");
+        s.mem.write(a[0], *frame().varargs, true);
+    } else if (f.getIntrinsicID() == Intrinsic::vaend) {
+        need(a.size() == 1 && width(a[0]) == 128, "va_end signature");
+        check(s.mem.valid(a[0], 8, 8, true), "invalid va_list");
+        s.mem.write(a[0], bv(0, 128), true);
+    } else if (f.getIntrinsicID() == Intrinsic::vacopy) {
+        need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) == 128, "va_copy signature");
+        check(s.mem.valid(a[1], 8, 8, false) && s.mem.valid(a[0], 8, 8, true), "invalid va_list");
+        auto cur = s.mem.load(a[1], 8, true, [&](auto cond, auto why) { limit(cond, why); });
+        s.mem.write(a[0], cur, true);
     } else if (rawName == "\01__tmc.row" || rawName == "__tmc.row") {
         need(!f.isVarArg() && !call.hasOperandBundles() &&
              call.getCallingConv() == llvm::CallingConv::C &&
@@ -1603,6 +1635,19 @@ bool Machine::execute(bool inArm) {
             }
             output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w));
         }
+    } else if (auto *inst = dyn_cast<VAArgInst>(current)) {
+        auto ap = arg(0);
+        check(s.mem.valid(ap, 8, 8, true), "invalid va_list");
+        auto cur = s.mem.load(ap, 8, true, [&](auto cond, auto why) { limit(cond, why); });
+        check(s.mem.valid(cur, 8, 8, false), "va_arg out of bounds");
+        auto *ty = inst->getType();
+        bool pointer = ty->isPointerTy();
+        unsigned w = bits(ty), n = pointer ? 8 : (w + 7) / 8;
+        need(pointer || n <= 8, "wide va_arg type");
+        auto val = resize(s.mem.load(cur, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w);
+        auto next = s.mem.advance(cur, bv(8, 128), [&](auto cond, auto why) { check(cond, why); });
+        s.mem.write(ap, next, true);
+        output(val);
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));
     } else if (auto *inst = dyn_cast<FCmpInst>(current)) {

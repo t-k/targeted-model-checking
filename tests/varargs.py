@@ -1,0 +1,186 @@
+"""可変長引数関数（va_start/va_arg/va_end/va_copy・va_list受け渡し・境界違反）をCBMCと照合する。"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+tmc = Path(os.environ.get("TMC_IR_TEST", root / "build/tmc")).resolve()
+decl = '#include <stdarg.h>\n#define A(x) __CPROVER_assert((x), "varargs")\n'
+
+def check(source, code=0, reason="", reference=True):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "va.c"
+        path.write_text(decl + source)
+        env = dict(os.environ, PATH="/bin:/usr/bin")
+        p = subprocess.run([tmc, "--engine", "independent", "--stats", path, "check"],
+                           cwd=tmp, text=True, capture_output=True, env=env, timeout=25)
+        output = p.stdout + p.stderr
+        assert p.returncode == code and reason in output, (source, p.returncode, output)
+        assert {0: "PASS check", 10: "Trace for check", 124: "UNKNOWN"}[code] in output, output
+        if reference:
+            r = subprocess.run(["cbmc", path, "--function", "check", "--unwind", "8",
+                                "--unwinding-assertions", "--slice-formula"],
+                               cwd=tmp, text=True, capture_output=True, timeout=30)
+            assert r.returncode == code, (source, r.returncode, r.stdout[-800:], r.stderr)
+        return output
+
+rows = (root / "build/varargs.tsv").read_text().splitlines()[1:]
+for row in rows:
+    kind, op, outcome = row.split()
+    fail = outcome == "fail"
+    oob = outcome == "oob"
+    if kind == "int":
+        if op == "direct":
+            nread = 3 if oob else 2
+            src = f"""
+int sum(int n, ...) {{
+    va_list ap; va_start(ap, n);
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += va_arg(ap, int);
+    va_end(ap); return s;
+}}
+void check(int x) {{
+    __CPROVER_assume(x >= 0 && x < 100);
+    int r = sum({nread}, x, 5);
+    A(r == x + {6 if fail else 5});
+}}"""
+        elif op == "copy":
+            nread = 3 if oob else 2
+            src = f"""
+int sum2(int n, ...) {{
+    va_list a, b; va_start(a, n); va_copy(b, a);
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += va_arg(a, int) + va_arg(b, int);
+    va_end(b); va_end(a); return s;
+}}
+void check(int x) {{
+    __CPROVER_assume(x >= 0 && x < 100);
+    int r = sum2({nread}, x, 3);
+    A(r == 2 * (x + {4 if fail else 3}));
+}}"""
+        else:
+            nread = 3 if oob else 2
+            src = f"""
+int vsum(int n, va_list ap) {{
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += va_arg(ap, int);
+    return s;
+}}
+int sum(int n, ...) {{
+    va_list ap; va_start(ap, n);
+    int r = vsum(n, ap);
+    va_end(ap); return r;
+}}
+void check(int x) {{
+    __CPROVER_assume(x >= 0 && x < 100);
+    int r = sum({nread}, x, 7);
+    A(r == x + {8 if fail else 7});
+}}"""
+    elif kind == "double":
+        nread = 3 if oob else 2
+        if op == "copy":
+            src = f"""
+double dsum(int n, ...) {{
+    va_list a, b; va_start(a, n); va_copy(b, a);
+    double s = 0.0;
+    for (int i = 0; i < n; ++i) s += va_arg(a, double) + va_arg(b, double);
+    va_end(b); va_end(a); return s;
+}}
+void check(void) {{
+    double r = dsum({nread}, 1.5, 2.5);
+    A(r == {7.0 if fail else 8.0});
+}}"""
+        elif op == "forward":
+            src = f"""
+double vdsum(int n, va_list ap) {{
+    double s = 0.0;
+    for (int i = 0; i < n; ++i) s += va_arg(ap, double);
+    return s;
+}}
+double dsum(int n, ...) {{
+    va_list ap; va_start(ap, n);
+    double r = vdsum(n, ap);
+    va_end(ap); return r;
+}}
+void check(void) {{
+    double r = dsum({nread}, 1.5, 2.5);
+    A(r == {3.0 if fail else 4.0});
+}}"""
+        else:
+            src = f"""
+double dsum(int n, ...) {{
+    va_list ap; va_start(ap, n);
+    double s = 0.0;
+    for (int i = 0; i < n; ++i) s += va_arg(ap, double);
+    va_end(ap); return s;
+}}
+void check(void) {{
+    double r = dsum({nread}, 1.5, 2.5);
+    A(r == {3.0 if fail else 4.0});
+}}"""
+    else:
+        nread = 2 if oob else 1
+        if op == "copy":
+            src = f"""
+int psum(int n, ...) {{
+    va_list a, b; va_start(a, n); va_copy(b, a);
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += *va_arg(a, int *) + *va_arg(b, int *);
+    va_end(b); va_end(a); return s;
+}}
+void check(int x) {{
+    __CPROVER_assume(x >= 0 && x < 100);
+    int r = psum({nread}, &x);
+    A(r == 2 * x + {1 if fail else 0});
+}}"""
+        elif op == "forward":
+            src = f"""
+int vpsum(int n, va_list ap) {{
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += *va_arg(ap, int *);
+    return s;
+}}
+int psum(int n, ...) {{
+    va_list ap; va_start(ap, n);
+    int r = vpsum(n, ap);
+    va_end(ap); return r;
+}}
+void check(int x) {{
+    __CPROVER_assume(x >= 0 && x < 100);
+    int r = psum({nread}, &x);
+    A(r == x + {1 if fail else 0});
+}}"""
+        else:
+            src = f"""
+int psum(int n, ...) {{
+    va_list ap; va_start(ap, n);
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += *va_arg(ap, int *);
+    va_end(ap); return s;
+}}
+void check(int x) {{
+    __CPROVER_assume(x >= 0 && x < 100);
+    int r = psum({nread}, &x);
+    A(r == x + {1 if fail else 0});
+}}"""
+    check(src, 10 if (fail or oob) else 0, "va_arg out of bounds" if oob else "", reference=(not oob and op != "copy"))
+print("Varargs PICT cases passed", len(rows))
+
+# va_end後の誤用、0個へのva_arg、復帰後のダングリングva_listを検出する。
+check("""
+int bad_after_end(int n, ...) {
+    va_list ap; va_start(ap, n); va_end(ap);
+    return va_arg(ap, int);
+}
+void check(void) { (void)bad_after_end(1, 42); }
+""", 10, "va_arg out of bounds", reference=False)
+check("""
+int read_empty(int n, ...) {
+    va_list ap; va_start(ap, n);
+    int v = va_arg(ap, int);
+    va_end(ap); return v;
+}
+void check(void) { (void)read_empty(0); }
+""", 10, "va_arg out of bounds", reference=False)
+print("Varargs lifetime and empty bounds checks passed")

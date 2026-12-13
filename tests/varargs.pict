@@ -1,0 +1,3 @@
+Type: int,double,ptr
+Op: direct,copy,forward
+Outcome: pass,fail,oob
