@@ -78,7 +78,7 @@ class Machine {
     const Instruction *current = nullptr;
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats, induct, sampling = false;
-    unsigned summaries = 0;
+    unsigned summaries = 0, exits = 0;
     std::optional<expr> ordinal;
     using Writes = std::vector<std::pair<expr,expr>>;
     Writes *writes = nullptr;
@@ -455,12 +455,67 @@ class Machine {
             throw Infeasible{};
         s = std::move(*first);
     }
+    bool compatibleMemory(const State &other) const {
+        const auto &a = s.mem.regions(), &b = other.mem.regions();
+        if (a.size() != b.size())
+            return false;
+        for (size_t i=0; i<a.size(); ++i)
+            if (a[i].storage != b[i].storage || a[i].alignment != b[i].alignment ||
+                a[i].readonly != b[i].readonly || !z3::eq(a[i].size,b[i].size) ||
+                !z3::eq(a[i].live,b[i].live))
+                return false;
+        return true;
+    }
+
+    // 深さ優先探索で先に積んだ同じループの出口と合流する。外側の反復上限は混ぜない。
+    void takeEdge(const BasicBlock *dest, const BasicBlock *from) {
+        enter(dest, from);
+        if (!combineReturns || pending.empty() || s.threads.workers.size()!=1)
+            return;
+        auto &other = pending.back();
+        if (other.frames.empty() || other.frames.back().pc!=frame().pc)
+            return;
+        auto &prior = other.frames.back();
+        if (!canCombine(frame().invocation,prior.invocation,other.threads.workers.size(),
+                        s.syncEpoch,other.syncEpoch) || dest->getSinglePredecessor()!=from)
+            return;
+        auto &info = *loops.at(frame().function);
+        auto *loop = info.getLoopFor(from);
+        // UBSanがヘッダと比較を別ブロックに分けても、回数はヘッダで数える。
+        if (!loop || loop->getParentLoop() || info.getLoopFor(dest))
+            return;
+        auto *header = loop->getHeader();
+        if (!prior.iterations.count(header) || !frame().iterations.count(header) ||
+            !laterExit(prior.iterations.at(header),frame().iterations.at(header),other.parked) ||
+            s.syncEpoch!=frame().syncAtEntry ||
+            !std::equal(prior.locals.begin(),prior.locals.end(),frame().locals.begin(),frame().locals.end(),
+                        [](const expr &a,const expr &b) { return z3::eq(a,b); }) ||
+            !compatibleMemory(other))
+            return;
+        // 出口のphiはenterで評価済み。片側だけで定義された命令は出口を支配しない。
+        auto &values = frame().values;
+        for (auto it=values.begin(); it!=values.end();) {
+            auto found = prior.values.find(it->first);
+            if (found==prior.values.end()) {
+                it=values.erase(it);
+                continue;
+            }
+            if (!z3::eq(found->second,it->second))
+                it->second = z3::ite(other.guard,found->second,it->second);
+            ++it;
+        }
+        s.mem.merge(other.guard,other.mem);
+        s.fixed.clear();
+        s.guard = (s.guard || other.guard).simplify();
+        pending.pop_back();
+        ++exits;
+    }
     void choose(const std::vector<std::pair<expr, const BasicBlock *>> &edges) {
         auto *from = current->getParent();
         std::optional<State> first;
         for (auto &[condition, target] : edges) {
             auto *dest = target;
-            forkPath(first, condition, [&] { enter(dest, from); });
+            forkPath(first, condition, [&] { takeEdge(dest, from); });
         }
         resume(first);
     }
@@ -497,14 +552,8 @@ class Machine {
         if (base && canCombine(id, pending[base-1].parked, pending[base-1].threads.workers.size(),
                                epoch, pending[base-1].syncEpoch)) {
             auto &other = pending[base-1];
-            const auto &a = s.mem.regions(), &b = other.mem.regions();
-            if (a.size() != b.size())
+            if (!compatibleMemory(other))
                 return;
-            for (size_t i=0; i<a.size(); ++i)
-                if (a[i].storage != b[i].storage || a[i].alignment != b[i].alignment ||
-                    a[i].readonly != b[i].readonly || !z3::eq(a[i].size,b[i].size) ||
-                    !z3::eq(a[i].live,b[i].live))
-                    return;
             // 分岐条件は互いに排他的。各経路固有の定数代入を呼出し元で共有しない。
             s.mem.merge(other.guard, other.mem);
             if (hasValue) {
@@ -604,7 +653,7 @@ class Machine {
     ~Machine() {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
-                      << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
+                      << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
                       << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " revisits=" << revisits << "\n";
     }
 };
@@ -958,7 +1007,7 @@ bool Machine::execute() {
                 return true;
             // 現在の経路をそのまま進める場合は再照会も状態のコピーも不要。
             if (cond.is_true() || cond.is_false())
-                enter(inst->getSuccessor(cond.is_true() ? 0 : 1), inst->getParent());
+                takeEdge(inst->getSuccessor(cond.is_true() ? 0 : 1), inst->getParent());
             else if (s.threads.workers.size()>1 || !join(*inst, cond))
                 choose({{cond, inst->getSuccessor(0)}, {!cond, inst->getSuccessor(1)}});
         }
