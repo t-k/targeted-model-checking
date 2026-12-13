@@ -212,4 +212,11 @@ void check(void) {
     A(__CPROVER_exists { unsigned char i; (256 <= i && i < 1) && (i == 0) });
 }""", 10, "assertion")
 
+# Negative lower bound on unsigned quantifier must include 0 (not wrap to ULLONG_MAX).
+check("""
+void check(void) {
+    int ok = __CPROVER_forall { unsigned char i; (-1 <= i && i < 1) ==> (i != 0) };
+    A(ok);
+}""", 10, "assertion")
+
 print("CBMC contracts, havoc, and quantifier checks passed")

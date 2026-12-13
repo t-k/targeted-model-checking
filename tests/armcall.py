@@ -109,7 +109,7 @@ for bad in (False,True):
 print("Local guards and 24 conditional checks passed")
 
 # Exclude an arm only when an unsupported instruction is unreachable; still check sibling arms and post-join assertions.
-cast='if(x){__CPROVER_assert(1,"dead");g=(unsigned long)&x;}'
+cast='if(x){__CPROVER_assert(1,"dead");g=(unsigned long)&check;}'
 head='unsigned long g; void check(unsigned x){'
 for condition,status in (("!x",10),("x",124)):
     run(head+f'__CPROVER_assume({condition});'+cast+'__CPROVER_assert(0,"live");}',status,reference=status!=124)

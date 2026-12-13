@@ -57,6 +57,7 @@ struct Object {
     std::optional<Write> last = std::nullopt;
     std::optional<z3::expr> intBase = std::nullopt;
     std::vector<std::pair<uint32_t, uint32_t>> castSubBounds = {};
+    bool castWholeObject = false;
 };
 
 // Pointers pack four 32-bit fields (MSB to LSB): subobject end, subobject start, monotonic region ID, and byte offset.
@@ -136,6 +137,7 @@ class Memory {
                 no.tags = z3::ite(condition, other.tags, no.tags);
             if (!no.intBase && other.intBase)
                 no.intBase = other.intBase;
+            no.castWholeObject = no.castWholeObject || other.castWholeObject;
             for (const auto &sb : other.castSubBounds)
                 if (std::find(no.castSubBounds.begin(), no.castSubBounds.end(), sb) == no.castSubBounds.end())
                     no.castSubBounds.push_back(sb);
@@ -215,7 +217,7 @@ class Memory {
         });
         return ok.simplify();
     }
-    z3::expr ptrToInt(const z3::expr &p) {
+    template <class Limit> z3::expr ptrToInt(const z3::expr &p, Limit limitFn) {
         auto &c = p.ctx();
         auto res = c.bv_val(0, 64);
         auto off = resize(offset(p), 64);
@@ -232,19 +234,19 @@ class Memory {
                 o.intBase = (c.bv_val(uint64_t(i + 1) << 36, 64) | aligned31).simplify();
             }
             uint64_t objSz = 0;
-            if (hasSub && o.size.simplify().is_numeral_u64(objSz) && (loVal > 0 || hiVal < objSz)) {
+            if (!hasSub) {
+                limitFn(!match, "symbolic subobject address cast");
+            } else if (o.size.simplify().is_numeral_u64(objSz) && (loVal > 0 || hiVal < objSz)) {
                 auto sb = std::make_pair(uint32_t(loVal), uint32_t(hiVal));
                 if (std::find(o.castSubBounds.begin(), o.castSubBounds.end(), sb) == o.castSubBounds.end())
                     o.castSubBounds.push_back(sb);
+            } else {
+                o.castWholeObject = true;
             }
             matched = matched || match;
             res = z3::ite(match, (*o.intBase + off).simplify(), res);
         });
-        if (!matched.simplify().is_true()) {
-            uint64_t rawId = 0;
-            if (id(p).is_numeral_u64(rawId) && rawId > objects.size())
-                throw std::domain_error("unsupported non-data pointer cast");
-        }
+        limitFn(matched.simplify(), "unsupported non-data pointer cast");
         return res.simplify();
     }
     z3::expr intToPtr(const z3::expr &v) {
@@ -263,7 +265,7 @@ class Memory {
             auto rel = (val - *o.intBase).simplify();
             auto inRange = z3::ule(rel, c.bv_val(UINT32_MAX, 64));
             auto lo32 = c.bv_val(0, 32);
-            auto hi32 = resize(o.size, 32);
+            auto hi32 = o.castWholeObject ? resize(o.size, 32) : c.bv_val(0, 32);
             auto rel32 = resize(rel, 32);
             for (const auto &[slo, shi] : o.castSubBounds) {
                 auto inSub = z3::uge(rel32, c.bv_val(slo, 32)) && z3::ule(rel32, c.bv_val(shi, 32));

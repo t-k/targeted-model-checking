@@ -87,7 +87,6 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
 
     std::vector<std::unique_ptr<Temp>> rewrittenTemps;
     std::vector<fs::path> effectiveSources;
-    std::vector<string> extraIncludes;
     effectiveSources.reserve(sources.size());
     for (const auto &srcPath : sources) {
         if (!fs::exists(srcPath)) {
@@ -95,16 +94,13 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             continue;
         }
         auto text = read_file(srcPath);
-        auto [rewritten, changed] = rewriteCproverContracts(text);
+        auto absDir = fs::absolute(srcPath).parent_path();
+        auto [rewritten, changed] = rewriteCproverContracts(text, absDir.string());
         if (changed) {
             auto t = std::make_unique<Temp>(".tmc", ".c");
             t->write("#line 1 \"" + fs::absolute(srcPath).string() + "\"\n" + rewritten);
             effectiveSources.push_back(t->path);
             rewrittenTemps.push_back(std::move(t));
-            auto dir = fs::absolute(srcPath).parent_path().string();
-            string inc = "-I" + dir;
-            if (std::find(extraIncludes.begin(), extraIncludes.end(), inc) == extraIncludes.end())
-                extraIncludes.push_back(inc);
         } else {
             effectiveSources.push_back(srcPath);
         }
@@ -133,16 +129,11 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     options.insert(options.end(), {"-isysroot", sdk});
 #endif
     auto baseOptions=options;
-    options.insert(options.end(), extraIncludes.begin(), extraIncludes.end());
     options.insert(options.end(), flags.begin(), flags.end());
 
     // Compile each translation unit once and share the verified bitcode across all entry points.
     std::vector<std::unique_ptr<Temp>> bitcode;
-    string limitSuffix = bound;
-    for (const char *envKey : {"TMC_MAX_STEPS", "TMC_MAX_PATHS", "TMC_MAX_OBJECTS"})
-        if (const char *ev = getenv(envKey); ev && *ev)
-            limitSuffix += ":" + string(envKey) + "=" + ev;
-    const auto stamp = engineStamp(engine, limitSuffix);
+    const auto stamp = engineStamp(engine, bound);
     string identity = inputPrefix(stamp);
     std::vector<std::pair<int,string>> results;
     std::set<string> unsuccessful;

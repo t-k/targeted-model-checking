@@ -385,7 +385,8 @@ class Machine {
             if (auto *gep = dyn_cast<GEPOperator>(c))
                 return address(*gep);
             if (c->getOpcode() == Instruction::PtrToInt)
-                return resize(s.mem.ptrToInt(eval(c->getOperand(0))), bits(c->getType()));
+                return resize(s.mem.ptrToInt(eval(c->getOperand(0)),
+                              [&](auto cond, auto why) { limit(cond, why); }), bits(c->getType()));
             if (c->getOpcode() == Instruction::IntToPtr)
                 return s.mem.intToPtr(eval(c->getOperand(0)));
             throw std::domain_error("unsupported constant expression");
@@ -1692,6 +1693,15 @@ bool Machine::execute(bool inArm) {
         Clock relClk = isReleaseOrder(succOrd) ? wkr.clock : (wkr.releaseFence ? *wkr.releaseFence : wkr.clock);
         if (acqSucc)
             acquireAt(p,n);
+        else if (s.threads.workers.size() > 1) {
+            uint64_t addr;
+            if (resize(p, 64).simplify().is_numeral_u64(addr) &&
+                s.threads.races.released.count({addr, addr + n})) {
+                const auto &rc = s.threads.races.released.at({addr, addr + n});
+                if (!wkr.pendingAcquire) wkr.pendingAcquire = rc;
+                else wkr.pendingAcquire->acquire(rc);
+            }
+        }
         auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); },&forwarded);
         auto recordMo = [&](const expr &written) {
             uint64_t addr;
@@ -1699,7 +1709,7 @@ bool Machine::execute(bool inArm) {
                 auto &hist = s.threads.moHistory[{addr, n}];
                 if (hist.empty())
                     hist.push_back({old, pointer, pointer ? 128u : bits(ty), 0u, 0u, false, Clock{}});
-                need(hist.size() < 64, "atomic modification-order budget");
+                need(hist.size() <= 64, "atomic modification-order budget");
                 {
                     auto &cw = s.threads.workers[s.threads.active];
                     Clock rc = isReleaseOrder(succOrd) ? cw.clock : (cw.releaseFence ? *cw.releaseFence : cw.clock);
@@ -1820,7 +1830,7 @@ bool Machine::execute(bool inArm) {
                             hist.push_back({resize(prev, w), pointer, w, 0u, 0u, false, Clock{}});
                         }
                         access(p, n, false, true, true, false, rel, rel ? &relClk : nullptr);
-                        need(hist.size() < 64, "atomic modification-order budget");
+                        need(hist.size() <= 64, "atomic modification-order budget");
                         {
                             auto &cw = s.threads.workers[s.threads.active];
                             Clock rc = isReleaseOrder(ord) ? cw.clock : (cw.releaseFence ? *cw.releaseFence : cw.clock);
@@ -2096,7 +2106,8 @@ bool Machine::execute(bool inArm) {
             // Keep fast pointer-difference path when used solely in subtraction; otherwise materialize integer address.
             if (inst->hasOneUse() && pointerDifference(*inst->user_begin()))
                 return true;
-            output(resize(s.mem.ptrToInt(arg(0)), bits(inst->getType())));
+            output(resize(s.mem.ptrToInt(arg(0), [&](auto cond, auto why) { limit(cond, why); }),
+                          bits(inst->getType())));
             return true;
         }
         if (op == Instruction::IntToPtr) {

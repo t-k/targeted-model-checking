@@ -4,7 +4,11 @@
 
 namespace ir {
 inline string engineStamp(const fs::path &engine, const string &bound) {
-    return digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(bound);
+    string full = bound;
+    for (const char *envKey : {"TMC_MAX_STEPS", "TMC_MAX_PATHS", "TMC_MAX_OBJECTS"})
+        if (const char *ev = std::getenv(envKey); ev && *ev)
+            full += ":" + string(envKey) + "=" + ev;
+    return digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(full);
 }
 
 inline string inputPrefix(const string &stamp) { return "tmc-ir-v1" + stamp; }

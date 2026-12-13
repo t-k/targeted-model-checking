@@ -181,4 +181,44 @@ void check(void) {
     pthread_join(t1, 0); pthread_join(t2, 0);
 }""", 10, "data race")
 
+# Subobject bounds are preserved even when integer arithmetic jumps past the subobject.
+check("""
+#include <stdint.h>
+void check(void) {
+    struct { char pad; char a[4]; char gap; char b; } s = {0, {1, 2, 3, 4}, 0, 5};
+    *(char *)((uintptr_t)s.a + 5) = 9;
+}""", 10, "invalid write")
+
+# Symbolic mix of function pointer and data pointer cast to integer returns UNKNOWN (never silently 0).
+check("""
+#include <stdint.h>
+void helper(void) {}
+void check(int c) {
+    int x = 1;
+    void *p = c ? (void *)&x : (void *)&helper;
+    uintptr_t u = (uintptr_t)p;
+    __CPROVER_assert(u != 0, "nonnull");
+}""", 124, "cast")
+
+# Relaxed RMW reading a release store synchronizes with a subsequent acquire fence.
+check("""
+#include <pthread.h>
+#include <stdatomic.h>
+int data = 0;
+atomic_int x = 0;
+void *prod(void *p) { (void)p; data = 99; atomic_store_explicit(&x, 1, memory_order_release); return 0; }
+void *cons(void *p) {
+    (void)p;
+    if (atomic_fetch_add_explicit(&x, 0, memory_order_relaxed) == 1) {
+        atomic_thread_fence(memory_order_acquire);
+        __CPROVER_assert(data == 99, "rmw_fence");
+    }
+    return 0;
+}
+void check(void) {
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, prod, 0); pthread_create(&t2, 0, cons, 0);
+    pthread_join(t1, 0); pthread_join(t2, 0);
+}""", 0)
+
 print("Weak atomics and uintptr_t pointer-int checks passed")

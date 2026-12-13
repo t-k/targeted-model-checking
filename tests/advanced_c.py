@@ -108,6 +108,17 @@ void check(int x, int y, int z) {
     int a[3] = {x, y, z};
     qsort(a, 3, sizeof(int), cmp_int);
     __CPROVER_assert(a[0] <= a[1] && a[1] <= a[2], "sorted");
+}""", 0)
+
+check("""
+#include <stdlib.h>
+static int cmp_int(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+void check(int x, int y, int z) {
+    __CPROVER_assume(x <= y && y <= z);
+    int a[3] = {x, y, z};
     int key = y;
     int *found = (int *)bsearch(&key, a, 3, sizeof(int), cmp_int);
     __CPROVER_assert(found != 0 && *found == y, "found");
@@ -206,5 +217,44 @@ void check(void) {{
     int n = snprintf(0, 0, "{long_fmt}");
     __CPROVER_assert(n == 260, "long_fmt");
 }}""", 0)
+
+# qsort with 3 equal keys can place the 3rd element first (all permutations explored).
+check("""
+#include <stdlib.h>
+struct Item { int key; int id; };
+static int cmp_item(const void *a, const void *b) {
+    int x = ((const struct Item *)a)->key, y = ((const struct Item *)b)->key;
+    return (x > y) - (x < y);
+}
+void check(void) {
+    struct Item a[3] = {{1, 10}, {1, 20}, {1, 30}};
+    qsort(a, 3, sizeof(a[0]), cmp_item);
+    __CPROVER_assert(a[0].id != 30, "all_perms");
+}""", 10, "assertion")
+
+# bsearch with 5 equal keys can return the last element (index 4).
+check("""
+#include <stdlib.h>
+struct Item { int key; int id; };
+static int cmp_item(const void *a, const void *b) {
+    int x = ((const struct Item *)a)->key, y = ((const struct Item *)b)->key;
+    return (x > y) - (x < y);
+}
+void check(void) {
+    struct Item a[5] = {{1, 10}, {1, 20}, {1, 30}, {1, 40}, {1, 50}};
+    struct Item k = {1, 0};
+    struct Item *r = (struct Item *)bsearch(&k, a, 5, sizeof(a[0]), cmp_item);
+    __CPROVER_assert(r != 0 && r->id != 50, "all_matches");
+}""", 10, "assertion")
+
+# Lowering --max-steps after a cached PASS must invalidate cache and return UNKNOWN (124).
+with tempfile.TemporaryDirectory() as tmp:
+    p = Path(tmp) / "lim.c"
+    p.write_text("void check(void) { int s = 0; for (int i = 0; i < 4; ++i) s += i; __CPROVER_assert(s == 6, \"ok\"); }\n")
+    env = dict(os.environ, PATH="/bin:/usr/bin")
+    r1 = subprocess.run([tmc, "--engine", "independent", p, "check"], cwd=tmp, text=True, capture_output=True, env=env)
+    assert r1.returncode == 0, r1
+    r2 = subprocess.run([tmc, "--engine", "independent", "--max-steps", "3", p, "check"], cwd=tmp, text=True, capture_output=True, env=env)
+    assert r2.returncode == 124, (r2.returncode, r2.stdout, r2.stderr)
 
 print("Advanced C (setjmp/longjmp, snprintf, qsort/bsearch, struct va_arg, long double) checks passed")
