@@ -78,6 +78,23 @@ void invalid({params}) {{ __CPROVER_assert(join({args}) == 0, "zero"); }}
             verify("valid", full=True)
             verify("invalid", 10, full=True)
             if arity == 2:
+                if width < 32:
+                    # 小整数のビット演算はintに昇格するので事後条件で元の幅を指定する。
+                    module.write_text(module.read_text().replace(
+                        "return == (a & b)", f"return == (({ty})(a & b))"))
                 assert "PROVED" in verify("valid")
                 assert "PAL HIT" in verify("invalid", 10)
+    module.write_text('''#include <stdint.h>
+#include "pal.h"
+int32_t largest(int32_t a, int32_t b)
+_ensures(return == ((a > b) ? a : b)) { return a > b ? a : b; }
+''')
+    caller.write_text('''#include <stdint.h>
+int32_t largest(int32_t, int32_t);
+void valid(int32_t a, int32_t b) { __CPROVER_assert(largest(a,b) >= b, "largest"); }
+void invalid(int32_t a, int32_t b) { __CPROVER_assert(largest(a,b) == b, "b"); }
+''')
+    verify("valid", full=True)
+    assert "PROVED" in verify("valid")
+    assert "PAL HIT" in verify("invalid", 10)
 print("PAL multiple widths and arities passed")
