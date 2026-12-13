@@ -32,6 +32,9 @@ void check(T x,T y,T z,T limit){{
             r=subprocess.run(command,cwd=work,text=True,capture_output=True,timeout=60)
             assert r.returncode==(0 if result=="pass" else 10),(row,command,r.stdout[-400:],r.stderr)
             if command[0]==binary:
+                tried=int(re.search(r"linearAttempts=(\d+)",r.stderr)[1])
+                saved=int(re.search(r"linear=(\d+)",r.stderr)[1])
+                assert 0<=tried-saved<=4,(row,r)
                 if result=="fail":
                     assert "Trace for check" in r.stdout,(row,r)
                 if prop=="offset" and width=="32" and result=="pass":

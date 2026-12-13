@@ -71,4 +71,22 @@ int main(int argc, char **argv) {
     auto packed=lift.translate(z3::concat(a.extract(23,0),b.extract(7,0)));
     assert(packed.is_const());
     assert(lift.bounds.size()==4);
+    for (unsigned w : {32u,64u}) {
+        auto hi=ctx.bv_const("high",w-8), lo=ctx.bv_const("low",8);
+        ir::Linear word(ctx);
+        auto value=word.translate(z3::concat(hi,lo));
+        uint64_t max=UINT64_MAX>>(64-w);
+        for (uint64_t n : {uint64_t(0),uint64_t(0x12345678),max}) {
+            z3::solver check(ctx);
+            check.add(word.bounds);
+            check.add(word.translate(hi)==ctx.int_val(n>>8));
+            check.add(word.translate(lo)==ctx.int_val(n&255));
+            check.push();
+            check.add(value==ctx.int_val(n));
+            assert(check.check()==z3::sat);
+            check.pop();
+            check.add(value!=ctx.int_val(n));
+            assert(check.check()==z3::unsat);
+        }
+    }
 }
