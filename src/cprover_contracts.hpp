@@ -384,15 +384,18 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
               idxVar + " " + cmpOp + " (unsigned long long)(" + hi + "))"
             : "(" + idxVar + " " + cmpOp + " (long long)(" + hi + "))";
         std::string bindCheck = q.type + " " + q.var + " = (" + q.type + ")" + idxVar + "; " +
-                                "if ((" + wideTy + ")" + q.var + " != " + idxVar + ") continue; ";
+                                "if ((" + wideTy + ")" + q.var + " != " + idxVar + ") { " +
+                                (hiInclusive ? "if (" + idxVar + " == (" + wideTy + ")(" + hi + ")) break; " : "") +
+                                "continue; } ";
+        std::string endGuard = hiInclusive ? " if (" + idxVar + " == (" + wideTy + ")(" + hi + ")) break;" : "";
         if (q.isForall) {
             return "({ _Bool " + resVar + " = 1; for (" + wideTy + " " + idxVar + " = " + loInit + "; " +
                    hiCond + "; ++" + idxVar + ") { " + bindCheck +
-                   "if (!(" + cond + ")) { " + resVar + " = 0; break; } } " + resVar + "; })";
+                   "if (!(" + cond + ")) { " + resVar + " = 0; break; }" + endGuard + " } " + resVar + "; })";
         }
         return "({ _Bool " + resVar + " = 0; for (" + wideTy + " " + idxVar + " = " + loInit + "; " +
                hiCond + "; ++" + idxVar + ") { " + bindCheck +
-               "if (" + cond + ") { " + resVar + " = 1; break; } } " + resVar + "; })";
+               "if (" + cond + ") { " + resVar + " = 1; break; }" + endGuard + " } " + resVar + "; })";
     };
 
     {

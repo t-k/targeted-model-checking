@@ -1703,12 +1703,17 @@ bool Machine::execute(bool inArm) {
                 else cw.pendingAcquire->acquire(rc);
             }
         };
-        // Propagate C11 release sequence through a relaxed RMW/CAS-success write.
+        // Propagate C11 release sequence through any RMW/CAS-success write (including release RMWs).
         uint64_t cAddr = 0;
         bool hasCAddr = s.threads.workers.size() > 1 && resize(p, 64).simplify().is_numeral_u64(cAddr);
-        if (!rel && hasCAddr && s.threads.races.released.count({cAddr, cAddr + n})) {
-            rel = true;
-            relClk = s.threads.races.released.at({cAddr, cAddr + n});
+        if (hasCAddr && s.threads.races.released.count({cAddr, cAddr + n})) {
+            const auto &prevRel = s.threads.races.released.at({cAddr, cAddr + n});
+            if (!rel) {
+                rel = true;
+                relClk = prevRel;
+            } else {
+                relClk.acquire(prevRel);
+            }
         }
         auto old = s.mem.load(p,n,pointer,[&](auto cond,auto why){ limit(cond,why); },&forwarded);
         auto recordMo = [&](const expr &written) {
@@ -1721,6 +1726,8 @@ bool Machine::execute(bool inArm) {
                     auto &cw = s.threads.workers[s.threads.active];
                     Clock rc = isReleaseOrder(succOrd) ? cw.clock
                              : (cw.releaseFence ? *cw.releaseFence : relClk);
+                    if (rel)
+                        rc.acquire(relClk);
                     hist.push_back({written, pointer, pointer ? 128u : bits(ty),
                                     s.threads.active, cw.clock.stamps[s.threads.active], rel, rc});
                 }

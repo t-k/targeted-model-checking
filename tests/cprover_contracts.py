@@ -240,4 +240,13 @@ void check(unsigned n) {
     A(s.a == n);
 }""", 0)
 
+# Inclusive ULLONG_MAX upper bound must terminate without wrapping to 0.
+check("""
+#include <limits.h>
+void check(void) {
+    int ok = __CPROVER_forall { unsigned long long i;
+        (ULLONG_MAX <= i && i <= ULLONG_MAX) ==> (i == ULLONG_MAX) };
+    A(ok);
+}""", 0)
+
 print("CBMC contracts, havoc, and quantifier checks passed")

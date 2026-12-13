@@ -270,6 +270,8 @@ class Memory {
             auto &o = objects[i];
             if (!o.intBase)
                 continue;
+            need(o.castSubBounds.size() <= 1 && !(o.castWholeObject && !o.castSubBounds.empty()),
+                 "ambiguous subobject address cast");
             auto match = hiId == c.bv_val(i + 1, 28);
             auto rel = (val - *o.intBase).simplify();
             auto inRange = z3::ule(rel, c.bv_val(UINT32_MAX, 64));

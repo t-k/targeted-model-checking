@@ -103,7 +103,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         auto [rewritten, changed] = rewriteCproverContracts(text, absDir.string());
         if (changed) {
             anyRewritten = true;
-            auto t = std::make_unique<Temp>(".tmc", ".c");
+            fs::create_directories(".tmc/rw");
+            auto t = std::make_unique<Temp>(".tmc/rw", ".c");
             t->write("#line 1 \"" + fs::absolute(srcPath).string() + "\"\n" + rewritten);
             effectiveSources.push_back(t->path);
             perFileQuoteDir.push_back(absDir.string());
@@ -222,11 +223,12 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         std::vector<std::unique_ptr<Child>> jobs;
         for (size_t i = start; i < effectiveSources.size() && i < start + batch; ++i) {
             bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
-            auto cmd = options;
+            auto cmd = baseOptions;
             if (!perFileQuoteDir[i].empty()) {
                 cmd.push_back("-iquote");
                 cmd.push_back(perFileQuoteDir[i]);
             }
+            cmd.insert(cmd.end(), flags.begin(), flags.end());
             cmd.insert(cmd.end(), {"-o", bitcode.back()->path, "-x", "c", fs::absolute(effectiveSources[i])});
             jobs.push_back(std::make_unique<Child>(cmd, "/dev/null"));
         }
