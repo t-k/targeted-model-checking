@@ -4,7 +4,7 @@ CXXFLAGS += -std=c++17 -O2 -Wall -Wextra
 CFLAGS += -std=c11 -O2 -Wall -Wextra
 LDLIBS += -L$(PREFIX)/lib -lcrypto
 .PHONY: all test proof bench kernel
-all: build/tmc build/tmc-ir build/tmc-sat build/tmc-prove
+all: build/tmc build/tmc-ir build/tmc-clang build/tmc-sat build/tmc-prove
 
 build:
 	mkdir -p $@
@@ -125,8 +125,14 @@ LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/tmc-ir: src/ir.cpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
-	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
+build/ir.o: src/ir.cpp src/ir_entry.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
+
+build/tmc-ir: src/ir_main.cpp build/ir.o
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $^ $(IR_LIBS) -o $@
+
+build/tmc-clang: src/clang.cpp build/ir.o
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $^ $(IR_LIBS) -lclang-cpp -o $@
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
@@ -200,7 +206,7 @@ sanitize-ir: build/tmc
 	pict tests/range.pict /e:tests/range.seed.tsv >build/range.tsv
 	pict-check tests/range.pict tests/range.seed.tsv build/range.tsv
 	cp build/tmc build/san-ir/
-	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp src/ir_main.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/returns.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/ir.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/impact.py

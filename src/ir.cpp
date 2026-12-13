@@ -1,3 +1,4 @@
+#include "ir_entry.hpp"
 #include "ir_math.hpp"
 #include "ir_atomic.hpp"
 #include "ir_threads.hpp"
@@ -963,7 +964,7 @@ bool Machine::execute() {
     return true;
 }
 
-int driver(int argc, char **argv) {
+int driver(int argc, char **argv, std::ostream &out) {
     LLVMContext context;
     SMDiagnostic diagnostic;
     std::unique_ptr<Module> module;
@@ -1009,26 +1010,26 @@ int driver(int argc, char **argv) {
     if (knownSlice(sliceKey(argv[0], argv[1], argv[3], fingerprint))) {
         if (stats)
             std::cerr << "llvm slice hit\n";
-        std::cout << "HIT " << argv[3] << "\n" << fingerprint << "\n";
+        out << "HIT " << argv[3] << "\n" << fingerprint << "\n";
         return 0;
     }
     Machine machine(module->getDataLayout(), std::stoul(argv[1]), stats);
     machine.run(*module, entry);
-    std::cout << "PASS " << argv[3] << "\n" << fingerprint << "\n";
+    out << "PASS " << argv[3] << "\n" << fingerprint << "\n";
     return 0;
 }
 } // namespace ir
 
-int main(int argc, char **argv) {
+int ir::runEntry(int argc, char **argv, std::ostream &out) {
     if (argc < 5)
         return 2;
     try {
-        return ir::driver(argc, argv);
+        return ir::driver(argc, argv, out);
     } catch (const ir::Failure &e) {
-        std::cout << "FAIL " << argv[3] << "\nTrace for " << argv[3] << "\n" << e.reason;
+        out << "FAIL " << argv[3] << "\nTrace for " << argv[3] << "\n" << e.reason;
         return 10;
     } catch (const std::domain_error &e) {
-        std::cout << "UNKNOWN " << argv[3] << " (" << e.what() << ")\n";
+        out << "UNKNOWN " << argv[3] << " (" << e.what() << ")\n";
         return 124;
     } catch (const std::exception &e) {
         std::cerr << "tmc-ir: " << e.what() << "\n";
