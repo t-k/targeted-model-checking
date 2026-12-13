@@ -1416,6 +1416,15 @@ int Program::driver(const string &name, std::ostream &out) {
                 diagnostic.print("tmc-ir",errs());
                 return 2;
             }
+            // 要約内の表明や仮定が通常の関数定義に置換される前に拒否する。
+            for (auto name : {"__CPROVER_assert","__CPROVER_assume",
+                              "__CPROVER_atomic_begin","__CPROVER_atomic_end"}) {
+                auto *symbol = input->getNamedValue(name);
+                if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {
+                    std::cerr << "reserved verification function: " << name << "\n";
+                    return 2;
+                }
+            }
             if (!linked)
                 linked = std::move(input);
             else if (Linker::linkModules(*linked,std::move(input)))

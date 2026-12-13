@@ -43,6 +43,15 @@ with tempfile.TemporaryDirectory() as directory:
         verify(engine,"bounded")
         verify(engine,"unchecked",10)
     assert "PAL HIT quotient" in verify("independent","bounded")
+    # 公開された要約の表明を、別の翻訳単位の空実装で消せてはならない。
+    caller.write_text(header+"void test(void){quotient(4,17);}")
+    shadow = work/"shadow.c"
+    shadow.write_text("void __CPROVER_assert(_Bool v,const char *s){}")
+    for engine in ("independent","external"):
+        out = verify(engine,"test",2,("--unit",shadow))
+        assert "reserved verification function" in out,out
+    caller.write_text(header+"void __CPROVER_assume(_Bool v){} void test(void){quotient(4,17);}")
+    assert "reserved verification function" in verify("independent","test",2)
     # 相反する呼び出しを同じ入口に置く。1回目の成功で次の呼び出しを省略しない。
     caller.write_text(header+"void test(void){quotient(2,1);quotient(4,16);}")
     verify("independent","test")
