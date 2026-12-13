@@ -1,0 +1,5 @@
+Op	Compare	Bound
+add	le	high
+sub	lt	low
+mul	ge	low
+add	gt	past

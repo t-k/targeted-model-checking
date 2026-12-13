@@ -1,4 +1,5 @@
 """関数からの複数の復帰を合流しても、戻り値と呼出し先の更新が一致することを確かめる。"""
+import operator
 import os
 from pathlib import Path
 import re
@@ -61,7 +62,7 @@ check('unsigned f(unsigned x){switch(x){case 1:return 1;default:__CPROVER_assume
 calls = "".join(f"s+=f((x>>{i})&1u);" for i in range(20))
 stats = check(helper + 'void check(unsigned x){unsigned s=0;' + calls +
               '__CPROVER_assert(s>=80 && s<=140,"range");}', reference=False)
-assert "returns=20" in stats and int(re.search(r"steps=(\d+)", stats)[1]) < 1000, stats
+assert "ranges=2 " in stats and "returns=20" in stats and int(re.search(r"steps=(\d+)", stats)[1]) < 1000, stats
 print("Repeated calls and parked returns passed")
 
 check(helper+'unsigned g(unsigned n){switch(n){case 2:return 42;default:return f(n);}}'
@@ -98,3 +99,21 @@ pthread_mutex_t *f(unsigned x){switch(x){case 1:return &a;default:return &b;}}
 void check(unsigned x){pthread_mutex_unlock(f(x));}""", 10, False)
 assert "returns=0 " in stats, stats
 print("Constant branches, lifetime and synchronization checks passed")
+
+for row in (root/"build/range.tsv").read_text().splitlines()[1:]:
+    op, comparison, bound = row.split()
+    symbol = {"le": "<=", "lt": "<", "ge": ">=", "gt": ">"}[comparison]
+    sign = {"add": "+", "sub": "-", "mul": "*"}[op]
+    values = [getattr(operator, op)(a,b) for a in (8,12) for b in (1,3)]
+    threshold = {"low": min(values), "high": max(values), "past": max(values)+1}[bound]
+    good = all(getattr(operator, comparison)(value,threshold) for value in values)
+    stats = check(f'void check(unsigned x,unsigned y){{unsigned a=x?8:12,b=y?1:3;'
+                  f'__CPROVER_assert(a{sign}b {symbol} {threshold}u,"bound");}}', 0 if good else 10)
+    if good:
+        assert "ranges=1 " in stats, stats
+check('void check(unsigned x){unsigned y=x?4294967295u:1u;__CPROVER_assert(y+1u>0,"wrap");}',10)
+check('void check(unsigned x){unsigned y=x?0u:2u;__CPROVER_assert(y-1u<3u,"underflow");}',10)
+check('void check(unsigned x){int y=x?-1:1;__CPROVER_assert(y>=0,"signed");}',10)
+print("Range comparison cases passed")
+check('void check(unsigned x){unsigned y=x?1u:3u;__CPROVER_assert(y+1u!=2u,"equal");}',10)
+check('void check(unsigned x){unsigned y=x?1u:3u;__CPROVER_assert(y+1u!=4u,"equal");}',10)

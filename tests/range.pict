@@ -1,0 +1,3 @@
+Op: add, sub, mul
+Compare: le, lt, ge, gt
+Bound: low, high, past

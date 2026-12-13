@@ -125,7 +125,7 @@ LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
 IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
 
-build/tmc-ir: src/ir.cpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/tmc-ir: src/ir.cpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
 build/forward: tests/forward.cpp src/ir_forward.hpp | build
@@ -153,7 +153,11 @@ build/ir_cache: tests/ir_cache.cpp src/ir_cache.hpp src/common.hpp | build
 build/returns: tests/returns.cpp src/ir_return.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
 
-test-ir: all build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+build/range: tests/range.cpp src/ir_range.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
+test-ir: all build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+	build/range
 	build/returns
 	build/forward
 	build/cond
@@ -161,7 +165,7 @@ test-ir: all build/returns build/forward build/cond build/race build/atomic buil
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns range; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -193,6 +197,8 @@ sanitize-ir: build/tmc
 	pict-check tests/forward.pict tests/forward.seed.tsv build/forward.tsv
 	pict tests/returns.pict /e:tests/returns.seed.tsv >build/returns.tsv
 	pict-check tests/returns.pict tests/returns.seed.tsv build/returns.tsv
+	pict tests/range.pict /e:tests/range.seed.tsv >build/range.tsv
+	pict-check tests/range.pict tests/range.seed.tsv build/range.tsv
 	cp build/tmc build/san-ir/
 	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(IR_FLAGS) src/ir.cpp $(IR_LIBS) -o build/san-ir/tmc-ir
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/returns.py

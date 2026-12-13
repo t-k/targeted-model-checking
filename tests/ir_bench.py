@@ -148,3 +148,21 @@ void check(void){pthread_t t0;pthread_create(&t0,0,worker,0);pthread_t t1;pthrea
         samples.append((elapsed,after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
 print(p.stderr.strip())
 print("threads wall=%.5fs cpu=%.5fs" % tuple(map(statistics.median,zip(*samples))))
+
+# 連続する復帰を合流し、条件付きの和の両端を検査する。
+for count in (8, 20):
+    times = []
+    for _ in range(3):
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work)/"returns.c"
+            calls = "".join(f"s+=f((x>>{i})&1u);" for i in range(count))
+            source.write_text("unsigned f(unsigned x){switch(x){case 1:return 7;default:return 4;}}"
+                              "void check(unsigned x){unsigned s=0;" + calls +
+                              f'__CPROVER_assert(s>={4*count} && s<={7*count},"range");}}')
+            start = time.perf_counter()
+            p = subprocess.run([tmc, "--engine", "llvm", "--stats", "--timeout-ms", "15000",
+                                source, "check"], cwd=work, capture_output=True, text=True)
+            times.append(time.perf_counter()-start)
+            assert p.returncode == 0 and "PASS check" in p.stdout, p
+            assert f"returns={count} " in p.stderr and "ranges=2 " in p.stderr, p
+    print(f"calls={count} wall={statistics.median(times):.5f}s", p.stderr.splitlines()[-1])

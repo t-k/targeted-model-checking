@@ -5,10 +5,10 @@ set -eu
 sdk=$(xcrun --show-sdk-path)
 resource=$(/usr/bin/clang++ -print-resource-dir)
 export LLVM_ROOT PREFIX
-for name in ir_cache ir_float ir_math atomic race cond forward trip array grid returns; do
+for name in ir_cache ir_float ir_math atomic race cond forward trip array grid returns range; do
     export name
     case "$name" in
-        atomic|race|cond|forward) header=ir_$name ;;
+        atomic|race|cond|forward|range) header=ir_$name ;;
         returns) header=ir_return ;;
         *) header=$name ;;
     esac

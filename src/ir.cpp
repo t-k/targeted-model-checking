@@ -3,6 +3,7 @@
 #include "ir_threads.hpp"
 #include "ir_state.hpp"
 #include "ir_return.hpp"
+#include "ir_range.hpp"
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
 #include <llvm/Bitcode/BitcodeWriter.h>
@@ -75,7 +76,7 @@ class Machine {
     const Instruction *current = nullptr;
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats;
-    uint64_t calls = 0, returns = 0;
+    uint64_t calls = 0, returns = 0, ranges = 0;
     bool pointerHandles = false, combineReturns = true;
     Seen seen;
     unsigned alternatives = 0, revisits = 0;
@@ -254,6 +255,54 @@ class Machine {
                 initialize(p, g->getInitializer());
             s.mem.object(p).readonly = g->isConstant();
         }
+    }
+    // 比較の直前に必要な部分だけたどる。条件の相関を無視しても必ず実際の値を含む。
+    std::optional<Bounds> bounds(const expr &x, unsigned depth, unsigned &budget) {
+        if (!depth || !budget || !x.is_app())
+            return {};
+        --budget;
+        uint64_t n;
+        if (x.is_numeral_u64(n))
+            return Bounds{n,n};
+        auto kind = x.decl().decl_kind();
+        if (kind == Z3_OP_ITE) {
+            auto yes = bounds(x.arg(1), depth-1, budget);
+            auto no = bounds(x.arg(2), depth-1, budget);
+            if (yes && no)
+                return Bounds{std::min(yes->lo,no->lo), std::max(yes->hi,no->hi)};
+            return {};
+        }
+        if (kind == Z3_OP_ZERO_EXT)
+            return bounds(x.arg(0), depth-1, budget);
+        if (kind != Z3_OP_BADD && kind != Z3_OP_BSUB && kind != Z3_OP_BMUL)
+            return {};
+        auto result = bounds(x.arg(0), depth-1, budget);
+        for (unsigned i=1; result && i<x.num_args(); ++i) {
+            auto operand = bounds(x.arg(i), depth-1, budget);
+            if (!operand)
+                return {};
+            result = arithmeticRange(kind == Z3_OP_BADD ? '+' : kind == Z3_OP_BSUB ? '-' : '*',
+                                     *result, *operand, width(x));
+        }
+        return result;
+    }
+    expr integerCompare(CmpInst::Predicate pred, const expr &a, const expr &b) {
+        if ((pred == CmpInst::ICMP_ULT || pred == CmpInst::ICMP_ULE ||
+             pred == CmpInst::ICMP_UGT || pred == CmpInst::ICMP_UGE) && width(a) <= 64 && !(a.is_numeral() && b.is_numeral())) {
+            unsigned budget = 512;
+            auto left = bounds(a, 16, budget);
+            auto right = bounds(b, 16, budget);
+            if (left && right) {
+                auto w = width(a);
+                auto low = compare(pred, bv(left->lo,w), bv(right->hi,w)).simplify();
+                auto high = compare(pred, bv(left->hi,w), bv(right->lo,w)).simplify();
+                if (z3::eq(low,high)) {
+                    ++ranges;
+                    return low;
+                }
+            }
+        }
+        return compare(pred,a,b);
     }
     void bind(const Value *v, const expr &e) {
         auto value = e.simplify();
@@ -545,7 +594,7 @@ class Machine {
     ~Machine() {
         if (stats)
             std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
-                      << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
+                      << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
                       << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " alternatives=" << alternatives << " revisits=" << revisits << "\n";
     }
 };
@@ -789,7 +838,7 @@ bool Machine::execute() {
             a = resize(a, 64);
             b = resize(b, 64);
         }
-        output(compare(inst->getPredicate(), a, b));
+        output(integerCompare(inst->getPredicate(), a, b));
     } else if (auto *inst = dyn_cast<BinaryOperator>(current)) {
         auto a = arg(0), b = arg(1);
         if (inst->getType()->isFloatingPointTy()) {
