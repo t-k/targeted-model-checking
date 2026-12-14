@@ -1,4 +1,12 @@
+ifeq ($(shell uname -s),Darwin)
 PREFIX ?= /opt/homebrew
+LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
+else
+PREFIX ?= /usr
+LLVM_ROOT ?= /usr/lib/llvm-22
+endif
+LLVM_LIB ?= -lLLVM-22
+CLANG_LIB ?= -lclang-cpp
 CPPFLAGS += -I$(PREFIX)/include
 CXXFLAGS += -std=c++17 -O2 -Wall -Wextra
 CFLAGS += -std=c11 -O2 -Wall -Wextra
@@ -214,9 +222,8 @@ fuzz: | build
 	build/fuzz_pal_parser -max_total_time=$(FUZZ_TIME) -max_len=1024
 	build/fuzz_batch -max_total_time=$(FUZZ_TIME) -max_len=1024
 
-LLVM_ROOT ?= $(PREFIX)/opt/llvm@22
 IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
-IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 -lLLVM-22 -lcrypto
+IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 $(LLVM_LIB) -lcrypto
 
 build/tmc build/ir.o: src/quotient.hpp
 
@@ -253,7 +260,7 @@ build/tmc-clang: build/clang.o build/ir.o tools/link_clang.sh
 ifeq ($(CLANG_LINK),local)
 	CXX="$(CXX)" PREFIX="$(PREFIX)" LLVM_ROOT="$(LLVM_ROOT)" sh tools/link_clang.sh $@ build/clang.o build/ir.o
 else ifeq ($(CLANG_LINK),shared)
-	$(CXX) $(CXXFLAGS) build/clang.o build/ir.o $(IR_LIBS) -lclang-cpp -o $@
+	$(CXX) $(CXXFLAGS) build/clang.o build/ir.o $(IR_LIBS) $(CLANG_LIB) -o $@
 else
 	$(error CLANG_LINK must be local or shared)
 endif

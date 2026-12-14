@@ -14,7 +14,15 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: macos-latest
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - name: Checkout
@@ -22,7 +30,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install toolchain (llvm, z3, openssl)
+      - name: Install toolchain on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates lsb-release software-properties-common libz3-dev libssl-dev
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          codename="$(lsb_release -cs)"
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-22 llvm-22-dev libclang-cpp22-dev
+          {
+            echo "PREFIX=/usr"
+            echo "LLVM_ROOT=/usr/lib/llvm-22"
+            echo "CXX=/usr/lib/llvm-22/bin/clang++"
+            echo "CC=/usr/lib/llvm-22/bin/clang"
+          } >> "$GITHUB_ENV"
+
+      - name: Install toolchain on macOS
+        if: runner.os == 'macOS'
         run: |
           brew update
           if brew info llvm@22 >/dev/null 2>&1; then
@@ -32,17 +58,22 @@ jobs:
             brew install llvm z3 openssl@3
             echo "LLVM_ROOT=$(brew --prefix llvm)" >> "$GITHUB_ENV"
           fi
-          echo "PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
-          echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          {
+            echo "PREFIX=$(brew --prefix)"
+            echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)"
+            echo "CXX=/usr/bin/clang++"
+            echo "CC=/usr/bin/clang"
+          } >> "$GITHUB_ENV"
 
       - name: Build, verify version, package, and smoke-test tarball
         env:
           TAG: ${{ github.ref_name }}
-          CXX: /usr/bin/clang++
-          CC: /usr/bin/clang
+          TARGET: ${{ matrix.target }}
         run: |
-          export CPPFLAGS="-I${PREFIX}/include -I${OPENSSL_PREFIX}/include"
-          export LDLIBS="-L${PREFIX}/lib -L${OPENSSL_PREFIX}/lib -lcrypto"
+          if [ -n "${OPENSSL_PREFIX:-}" ]; then
+            export CPPFLAGS="-I${PREFIX}/include -I${OPENSSL_PREFIX}/include"
+            export LDLIBS="-L${PREFIX}/lib -L${OPENSSL_PREFIX}/lib -lcrypto"
+          fi
           make -j4 PREFIX="$PREFIX" LLVM_ROOT="$LLVM_ROOT" all
           ver="$(./tmc --version)"
           echo "built: $ver"
@@ -51,7 +82,7 @@ jobs:
             echo "version mismatch: expected '$expected', got '$ver'" >&2
             exit 1
           fi
-          pkg="targeted-model-checking-${TAG}-macos-arm64"
+          pkg="targeted-model-checking-${TAG}-${TARGET}"
           mkdir -p "dist/${pkg}/build"
           cp tmc "dist/${pkg}/tmc"
           cp build/tmc build/tmc-ir build/tmc-clang build/tmc-sat build/tmc-prove "dist/${pkg}/build/"
@@ -68,12 +99,13 @@ jobs:
           tar -C "$smoke" -xzf "dist/${pkg}.tar.gz"
           "$smoke/${pkg}/tmc" --version | grep -qx "$expected"
           "$smoke/${pkg}/tmc" --engine independent "$smoke/${pkg}/examples/memory.c" valid
+          "$smoke/${pkg}/tmc" --engine independent "$smoke/${pkg}/examples/annotated.c" sum
           rm -rf "$smoke"
 
       - name: Upload release tarball
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: release-macos-arm64
+          name: release-${{ matrix.target }}
           path: dist/*.tar.gz
           retention-days: 1
 

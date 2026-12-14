@@ -14,6 +14,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux-x86_64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain (LLVM 22, Clang 22, Z3, OpenSSL)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates lsb-release software-properties-common libz3-dev libssl-dev
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          codename="$(lsb_release -cs)"
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-22 llvm-22-dev libclang-cpp22-dev
+          echo "LLVM_ROOT=/usr/lib/llvm-22" >> "$GITHUB_ENV"
+
+      - name: Build and run core unit tests and independent engine smoke tests
+        env:
+          CXX: /usr/lib/llvm-22/bin/clang++
+          CC: /usr/lib/llvm-22/bin/clang
+        run: |
+          make -j4 PREFIX=/usr LLVM_ROOT="$LLVM_ROOT" \
+            all kernel build/pulse_cache build/pal_parser build/budget \
+            build/group build/trip build/array build/grid \
+            build/stack build/linear build/quotient build/ir_loop \
+            build/batch build/range build/returns build/forward \
+            build/cond build/race build/atomic build/ir_float
+          for bin in build/kernel build/pulse_cache build/pal_parser build/budget \
+                     build/group build/trip build/array build/grid \
+                     build/stack build/linear build/quotient build/ir_loop \
+                     build/batch build/range build/returns build/forward \
+                     build/cond build/race build/atomic build/ir_float; do
+            echo "Running $bin"
+            "$bin"
+          done
+          ./tmc --version
+          ./tmc --engine independent --stats --timeout-ms 30000 examples/memory.c valid
+          ./tmc --engine independent --stats examples/annotated.c sum
+          ./tmc --engine independent --stats --unit src/reuse.c --unwind 9 tests/kernel.c
+          ./tmc --engine native --stats --induct examples/induction.c count
+          ./tmc --engine independent --stats --induct examples/arrays.c copy series
+          ./tmc --engine independent --stats --induct examples/grid.c transpose
+          ./tmc --engine independent --stats --induct examples/ir_loop.c check
+          set +e
+          ./tmc --engine independent examples/memory.c invalid
+          rc=$?
+          set -e
+          test "$rc" -eq 10
+
   macos-arm64:
     runs-on: macos-latest
     timeout-minutes: 25
@@ -59,6 +112,7 @@ jobs:
           done
           ./tmc --version
           ./tmc --engine independent --stats --timeout-ms 30000 examples/memory.c valid
+          ./tmc --engine independent --stats examples/annotated.c sum
           ./tmc --engine independent --stats --unit src/reuse.c --unwind 9 tests/kernel.c
           ./tmc --engine native --stats --induct examples/induction.c count
           ./tmc --engine independent --stats --induct examples/arrays.c copy series

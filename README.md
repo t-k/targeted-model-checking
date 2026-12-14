@@ -16,17 +16,35 @@ TMC is designed for tight edit-verify loops on C systems code, data structures, 
 
 ## Installation
 
-### Prebuilt Release Binaries (macOS arm64)
+### Prebuilt Release Binaries (Linux x86_64 & macOS arm64)
 
-Download the tarball and `SHA256SUMS` from [GitHub Releases](https://github.com/t-k/targeted-model-checking/releases), install the Homebrew runtime libraries (`llvm@22`, `z3`, `openssl@3`), verify the checksum, and extract:
+Download the tarball for your platform (`linux-x86_64` or `macos-arm64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/t-k/targeted-model-checking/releases), verify the checksum, and extract:
+
+**Linux (Ubuntu 24.04 x86_64)**:
+
+```sh
+# Install runtime libraries (LLVM 22 from apt.llvm.org, Z3, OpenSSL)
+curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+sudo apt-get update && sudo apt-get install -y clang-22 libllvm22 libclang-cpp22 libz3-4 libssl3
+
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.3.0/targeted-model-checking-v0.3.0-linux-x86_64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.3.0/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xzf targeted-model-checking-v0.3.0-linux-x86_64.tar.gz
+cd targeted-model-checking-v0.3.0-linux-x86_64
+./tmc --version
+```
+
+**macOS (Apple Silicon arm64)**:
 
 ```sh
 brew install llvm@22 z3 openssl@3
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.2.0/targeted-model-checking-v0.2.0-macos-arm64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.2.0/SHA256SUMS
-shasum -a 256 -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.2.0-macos-arm64.tar.gz
-cd targeted-model-checking-v0.2.0-macos-arm64
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.3.0/targeted-model-checking-v0.3.0-macos-arm64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.3.0/SHA256SUMS
+shasum -a 256 --ignore-missing -c SHA256SUMS
+tar -xzf targeted-model-checking-v0.3.0-macos-arm64.tar.gz
+cd targeted-model-checking-v0.3.0-macos-arm64
 ./tmc --version
 ```
 
@@ -34,9 +52,17 @@ cd targeted-model-checking-v0.2.0-macos-arm64
 
 Prerequisites:
 
-- **macOS arm64** (primary supported platform; Linux x86_64 builds with LLVM 22 / Clang 22 + Z3 + OpenSSL)
-- C++17 and C11 compilers (Apple Clang on macOS), OpenSSL (`libcrypto`), Z3, LLVM 22 + Clang 22 development libraries
+- **Linux x86_64** or **macOS arm64**
+- C++17 and C11 compilers, OpenSSL (`libcrypto`), Z3, LLVM 22 + Clang 22 development libraries
 - Optional: CBMC 6.11+ & CaDiCaL (only needed for `--engine auto`/`cbmc`/`smt` or differential tests), F*/KaRaMeL, Lean 4, TLA+ (`tla2tools`)
+
+On Linux (Ubuntu 24.04 with LLVM 22 from `apt.llvm.org`):
+
+```sh
+sudo apt-get install -y clang-22 llvm-22-dev libclang-cpp22-dev libz3-dev libssl-dev
+make -j4 CC=/usr/lib/llvm-22/bin/clang CXX=/usr/lib/llvm-22/bin/clang++
+./tmc --version
+```
 
 On macOS with Homebrew (`LLVM_ROOT=/opt/homebrew/opt/llvm@22`, `PREFIX=/opt/homebrew`):
 
@@ -46,7 +72,7 @@ PATH="/usr/bin:/opt/homebrew/bin:$PATH" make -j4
 ./tmc --version
 ```
 
-By default on macOS, `make` links an in-process Clang driver (`CLANG_LINK=local`). To link against shared `libclang-cpp`, pass `make CLANG_LINK=shared`.
+By default on macOS, `make` links an in-process Clang driver (`CLANG_LINK=local`). On Linux (or to link against shared `libclang-cpp` on macOS), `make` uses `CLANG_LINK=shared`.
 
 ## Quick Start
 
