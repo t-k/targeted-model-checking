@@ -1,6 +1,9 @@
 #pragma once
 #include "ir_forward.hpp"
+#include <algorithm>
 #include <array>
+#include <cerrno>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <z3++.h>
