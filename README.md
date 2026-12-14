@@ -59,7 +59,7 @@ Prerequisites:
 On Linux (Ubuntu 24.04 with LLVM 22 from `apt.llvm.org`):
 
 ```sh
-sudo apt-get install -y clang-22 llvm-22-dev libclang-cpp22-dev libz3-dev libssl-dev
+sudo apt-get install -y clang-22 llvm-22-dev libclang-22-dev libclang-cpp22-dev libz3-dev libssl-dev
 make -j4 CC=/usr/lib/llvm-22/bin/clang CXX=/usr/lib/llvm-22/bin/clang++
 ./tmc --version
 ```

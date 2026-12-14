@@ -7,10 +7,15 @@ LLVM_ROOT ?= /usr/lib/llvm-22
 endif
 LLVM_LIB ?= -lLLVM-22
 CLANG_LIB ?= -lclang-cpp
-CPPFLAGS += -I$(PREFIX)/include
+ifneq ($(PREFIX),/usr)
+PREFIX_INC = -I$(PREFIX)/include
+PREFIX_SYSINC = -isystem $(PREFIX)/include
+PREFIX_LIB = -L$(PREFIX)/lib
+endif
+CPPFLAGS += $(PREFIX_INC)
 CXXFLAGS += -std=c++17 -O2 -Wall -Wextra
 CFLAGS += -std=c11 -O2 -Wall -Wextra
-LDLIBS += -L$(PREFIX)/lib -lcrypto
+LDLIBS += $(PREFIX_LIB) -lcrypto
 .PHONY: all test proof bench kernel
 all: build/tmc build/tmc-ir build/tmc-clang build/tmc-sat build/tmc-prove
 
@@ -222,8 +227,8 @@ fuzz: | build
 	build/fuzz_pal_parser -max_total_time=$(FUZZ_TIME) -max_len=1024
 	build/fuzz_batch -max_total_time=$(FUZZ_TIME) -max_len=1024
 
-IR_FLAGS = -Isrc -isystem $(PREFIX)/include -isystem $(LLVM_ROOT)/include
-IR_LIBS = -L$(PREFIX)/lib -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 $(LLVM_LIB) -lcrypto
+IR_FLAGS = -Isrc $(PREFIX_SYSINC) -isystem $(LLVM_ROOT)/include
+IR_LIBS = $(PREFIX_LIB) -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 $(LLVM_LIB) -lcrypto
 
 build/tmc build/ir.o: src/quotient.hpp
 
