@@ -84,3 +84,18 @@ for update in ("s--;", "s+=((x>>27)&1u)?1:-1;"):
     stats,_=verify(chain(True,False,update),0)
     assert stats["paths"]==1 and stats["queries"]<=24,stats
 print("Signed intervals across zero passed")
+
+with tempfile.TemporaryDirectory() as work:
+    path = Path(work)/"uovf.c"
+    path.write_text(
+        "#include <stdint.h>\n"
+        "void wrap(uint64_t a){uint64_t b=a-1ULL;__CPROVER_assert(b==a-1ULL,\"id\");}\n"
+        "void safe(uint64_t a){if(a>0){uint64_t b=a-1ULL;__CPROVER_assert(b<a,\"ok\");}}\n"
+    )
+    assert subprocess.run([tmc,"--engine","independent",path,"wrap","safe"],
+                          cwd=work,text=True,capture_output=True,timeout=30).returncode==0
+    assert subprocess.run([tmc,"--engine","independent","--unsigned-overflow-check",path,"safe"],
+                          cwd=work,text=True,capture_output=True,timeout=30).returncode==0
+    assert subprocess.run([tmc,"--engine","independent","--unsigned-overflow-check",path,"wrap"],
+                          cwd=work,text=True,capture_output=True,timeout=30).returncode==10
+print("Unsigned overflow check option passed")

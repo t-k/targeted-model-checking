@@ -35,13 +35,12 @@ for name in ir_cache ir_float ir_math quotient linear stack atomic race cond tri
 done
 
 # Run expensive arithmetic checks first, requiring full 64-bit equivalence against the same reference formula for each mutant.
-cbmc -Isrc tests/core.c --function check_product
-cbmc -Isrc tests/core.c --function check_offset
-cbmc -Isrc tests/core.c --function check_product_equivalence --z3
-cbmc -Isrc tests/core.c --function check_offset_equivalence --z3
+TMC="$(pwd)/build/tmc"
+export TMC
+"$TMC" --engine independent -Isrc tests/core.c check_product check_offset check_product_equivalence check_offset_equivalence
 
 # Mutate the F*-extracted predicate itself and detect mutants via full-input comparison against the old spec.
-tmtc analyze --mutators full --format text -j 3 \
+tmtc analyze --mutators full --format text -j 6 --timeout 30 \
     --build-cmd '"$CC" -std=c11 -Isrc -fsyntax-only tests/core.c' \
-    --test-cmd 'cbmc -Isrc tests/core.c --function main && cbmc -Isrc tests/core.c --function check_stack --unsigned-overflow-check && cbmc -Isrc tests/core.c --function check_receipt && cbmc -Isrc tests/core.c --function check_pal_publish && cbmc -Isrc tests/core.c --function check_access && cbmc -Isrc tests/core.c --function check_interval && cbmc -Isrc tests/core.c --function check_offset_equivalence --z3 && cbmc -Isrc tests/core.c --function check_product_equivalence --z3 && cbmc -Isrc tests/core.c --function check_prefix && cbmc -Isrc tests/core.c --function check_tail --z3 && cbmc -Isrc tests/core.c --function check_fits_array --z3 && cbmc -Isrc tests/core.c --function check_arg_layout && cbmc -Isrc tests/core.c --function check_odd_inverse --z3 && cbmc -Isrc tests/core.c --function check_aggregate_bounds && cbmc -Isrc tests/core.c --function check_rwlock_action' \
+    --test-cmd '"$TMC" --engine independent --unsigned-overflow-check -Isrc tests/core.c check_stack && "$TMC" --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset_equivalence check_product_equivalence check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse check_aggregate_bounds check_rwlock_action' \
     --parse-arg -xc --parse-arg -std=c11 --parse-arg -isysroot --parse-arg "$sdk" src/generated/TmcCore.h

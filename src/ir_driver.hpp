@@ -53,7 +53,8 @@ inline bool compileWithSdk(const std::vector<string> &command, const fs::path &l
 // Fix the declaration location so temporary header paths do not perturb debug info.
 inline int drive(const std::vector<fs::path> &sources, const std::vector<string> &flags,
                  const std::vector<string> &entries, const string &bound, bool stats, const fs::path &bin,
-                 const string &library = {}, std::vector<string> *deferred = nullptr, bool allowBatch = true) {
+                 const string &library = {}, std::vector<string> *deferred = nullptr, bool allowBatch = true,
+                 bool unsignedOverflow = false) {
     if (sources.empty() || entries.empty())
         return 2;
     fs::create_directories(".tmc");
@@ -121,9 +122,12 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                     (!mode || string_view(mode) != "external") && !getenv("CCC_OVERRIDE_OPTIONS");
     auto engine = bin / (combined ? "tmc-clang" : "tmc-ir");
     // Run the O1 frontend to emit lifetime markers while disabling LLVM optimization passes.
+    string sanitize = unsignedOverflow
+        ? "-fsanitize=array-bounds,signed-integer-overflow,unsigned-integer-overflow,shift,integer-divide-by-zero,vla-bound"
+        : "-fsanitize=array-bounds,signed-integer-overflow,shift,integer-divide-by-zero,vla-bound";
     std::vector<string> options{clang, "-emit-llvm", "-c", "-O1", "-Xclang", "-disable-llvm-passes",
                                 "-D__CPROVER__=1", "-ffp-contract=off", "-fno-builtin", "-fno-discard-value-names", "-gline-tables-only",
-                                "-fsanitize=array-bounds,signed-integer-overflow,shift,integer-divide-by-zero,vla-bound",
+                                sanitize,
                                 "-fsanitize-trap=all", "-include", fs::absolute(decl.path)};
 #ifdef __APPLE__
     bool parallelSdk = combined && (!mode || string_view(mode)!="serial");

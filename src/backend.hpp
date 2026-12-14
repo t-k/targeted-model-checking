@@ -3,7 +3,7 @@
 #include <memory>
 
 struct Backend {
-    bool intervals = false, contracts = false, smt = false, full = false;
+    bool intervals = false, contracts = false, smt = false, full = false, unsignedOverflow = false;
     std::vector<string> flags;
     std::vector<fs::path> units;
     std::vector<std::unique_ptr<Temp>> files;
@@ -12,7 +12,7 @@ struct Backend {
     fs::path cbmc, compiler, instrument, sat;
 
     bool needs_goto() const { return intervals || contracts; }
-    bool required() const { return needs_goto() || smt || !units.empty() || !flags.empty(); }
+    bool required() const { return needs_goto() || smt || unsignedOverflow || !units.empty() || !flags.empty(); }
 
     void prepare(const fs::path &src, const string &library, const fs::path &bin, const string &bound) {
         cbmc = program("cbmc");
@@ -42,6 +42,8 @@ struct Backend {
         if (full)
             return;
         identity += digest(library) + digest(bound) + digest(read_file(cbmc));
+        if (unsignedOverflow)
+            identity += "uovf";
         if (needs_goto()) {
             compiler = program("goto-cc");
             instrument = program("goto-instrument");
@@ -91,6 +93,8 @@ struct Backend {
                                 "--unwinding-assertions",
                                 "--slice-formula",
                                 "--trace"};
+        if (unsignedOverflow)
+            cmd.push_back("--unsigned-overflow-check");
         auto retained = files.size();
         auto args = transform(entry, log);
         cmd.insert(cmd.end(), args.begin(), args.end());

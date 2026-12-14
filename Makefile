@@ -98,23 +98,9 @@ core-generate: | build
 
 core-check: all | build
 	sh proof/extract.sh check
-	cbmc -Isrc tests/core.c --function main
-	cbmc -Isrc tests/core.c --function check_stack --unsigned-overflow-check
-	cbmc -Isrc tests/core.c --function check_receipt
-	cbmc -Isrc tests/core.c --function check_pal_publish
-	cbmc -Isrc tests/core.c --function check_access
-	cbmc -Isrc tests/core.c --function check_interval
-	cbmc -Isrc tests/core.c --function check_offset
-	cbmc -Isrc tests/core.c --function check_product
-	cbmc -Isrc tests/core.c --function check_prefix
-	cbmc -Isrc tests/core.c --function check_tail --z3
-	cbmc -Isrc tests/core.c --function check_fits_array --z3
-	cbmc -Isrc tests/core.c --function check_arg_layout
-	cbmc -Isrc tests/core.c --function check_odd_inverse --z3
-	cbmc -Isrc tests/core.c --function check_aggregate_bounds
-	cbmc -Isrc tests/core.c --function check_rwlock_action
-	# Give each function called in CBMC main its own entry point so independent assertions do not multiply branches.
-	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_stack check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse check_aggregate_bounds check_rwlock_action
+	build/tmc --engine independent --unsigned-overflow-check -Isrc tests/core.c check_stack
+	# Give each function called in main its own entry point so independent assertions do not multiply branches.
+	build/tmc --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset check_product check_product_equivalence check_offset_equivalence check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse check_aggregate_bounds check_rwlock_action
 
 .PHONY: pal-cache
 build/tmc-prepare-pal: tools/prepare_pal.py | build
@@ -166,7 +152,7 @@ proof: all core-check pal-cache | build
 	tla2tools -metadir build/budget-states proof/Budget.tla
 	tla2tools -metadir build/states proof/Cache.tla
 	tla2tools -metadir build/impact-states proof/Impact.tla
-	cbmc src/reuse.c tests/kernel.c --unwind 9 --unwinding-assertions
+	build/tmc --engine independent --unit src/reuse.c --unwind 9 tests/kernel.c
 	sh proof/verify.sh
 	python3 tests/contracts.py
 	pict tests/palguard.pict /e:tests/palguard.seed.tsv >build/palguard.tsv
@@ -500,7 +486,7 @@ sanitize-ir: build/tmc
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/threads.py
 
 .PHONY: mutation-ir
-mutation-ir: | build
+mutation-ir: all | build
 	PREFIX="$(PREFIX)" LLVM_ROOT="$(LLVM_ROOT)" sh tests/mutation_ir.sh
 
 .PHONY: sanitize-loops

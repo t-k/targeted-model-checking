@@ -125,6 +125,7 @@ Options must precede the first input file. If no entry function is given, `main`
 | `--pal MODULE.c` | Adds a PAL-verified C module for function substitution (repeatable). |
 | `--stats` | Prints verification path, query counts, merges, cache hits, and induction summaries. |
 | `--timeout-ms N` | Wall-clock time budget in milliseconds across all entries (process-group isolated). |
+| `--unsigned-overflow-check` | Reports unsigned integer wraparound (addition, subtraction, multiplication) as `FAIL`. |
 | `--interval` | Runs `goto-instrument` interval analysis before CBMC (CBMC backend only). |
 | `--loop-contracts` | Enables explicit CBMC loop contracts via `goto-instrument` (CBMC backend only). |
 | `--full` | Disables caching and substitution; runs CBMC's built-in solver directly. |

@@ -9,7 +9,7 @@
 static void usage() {
     std::cerr
         << "usage: tmc [--timeout-ms N] [--engine auto|native|llvm|independent|cbmc|smt] [--interval] "
-           "[--loop-contracts] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
+           "[--loop-contracts] [--unsigned-overflow-check] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
            "[--unwind N] [--max-steps N] [--max-paths N] [--max-objects N] FILE.c [FUNCTION ...]\n";
 }
 
@@ -32,6 +32,8 @@ static int worker(int argc, char **argv) try {
             backend.intervals = true;
         else if (option == "--loop-contracts")
             backend.contracts = true;
+        else if (option == "--unsigned-overflow-check")
+            backend.unsignedOverflow = true;
         else if (option == "--unit" && i < argc)
             backend.units.emplace_back(argv[i++]);
         else if (option == "--function" && i < argc)
@@ -118,7 +120,7 @@ static int worker(int argc, char **argv) try {
         sources.insert(sources.begin(),src);
         std::vector<string> deferred;
         status=ir::drive(sources,backend.flags,entries,induct ? bound+"i" : bound,stats,self.parent_path(),library,
-                         irEnabled?nullptr:&deferred);
+                         irEnabled?nullptr:&deferred,true,backend.unsignedOverflow);
         if(irEnabled || deferred.empty() || status==2) return status;
         entries=std::move(deferred);
     }
