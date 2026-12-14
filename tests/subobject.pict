@@ -1,0 +1,3 @@
+mode: default, strict
+member: first_struct, nested_first, first_array, non_first
+access: parent_field, whole_copy, oob_beyond_parent

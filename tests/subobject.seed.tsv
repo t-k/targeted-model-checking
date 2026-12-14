@@ -1,0 +1,12 @@
+mode	member	access
+default	first_struct	parent_field
+strict	first_struct	parent_field
+default	first_struct	whole_copy
+default	nested_first	parent_field
+strict	nested_first	parent_field
+default	first_array	parent_field
+default	first_array	whole_copy
+default	non_first	parent_field
+strict	non_first	parent_field
+default	non_first	oob_beyond_parent
+default	first_struct	oob_beyond_parent

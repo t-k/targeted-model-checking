@@ -28,11 +28,11 @@ curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /u
 echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
 sudo apt-get update && sudo apt-get install -y clang-22 libllvm22 libclang-cpp22 libz3-4 libssl3
 
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.5.0/targeted-model-checking-v0.5.0-linux-x86_64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.5.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.6.0/targeted-model-checking-v0.6.0-linux-x86_64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.6.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.5.0-linux-x86_64.tar.gz
-cd targeted-model-checking-v0.5.0-linux-x86_64
+tar -xzf targeted-model-checking-v0.6.0-linux-x86_64.tar.gz
+cd targeted-model-checking-v0.6.0-linux-x86_64
 ./tmc --version
 ```
 
@@ -40,11 +40,11 @@ cd targeted-model-checking-v0.5.0-linux-x86_64
 
 ```sh
 brew install llvm@22 z3 openssl@3
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.5.0/targeted-model-checking-v0.5.0-macos-arm64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.5.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.6.0/targeted-model-checking-v0.6.0-macos-arm64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.6.0/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.5.0-macos-arm64.tar.gz
-cd targeted-model-checking-v0.5.0-macos-arm64
+tar -xzf targeted-model-checking-v0.6.0-macos-arm64.tar.gz
+cd targeted-model-checking-v0.6.0-macos-arm64
 ./tmc --version
 ```
 
@@ -128,6 +128,7 @@ Options must precede the first input file. If no entry function is given, `main`
 | `--indep-timeout-ms N` | Per-entry time budget in milliseconds for the independent engine (`0` = unlimited, env `TMC_INDEP_TIMEOUT_MS`; CLI takes precedence). Defaults to `10000` ms under `--engine auto` so timed-out entries fall back to CBMC automatically, and unlimited (`0`) under `--engine independent` / `--engine llvm`. |
 | `--object-bits N` | Forwards `--object-bits N` (`1..63`) to CBMC when the CBMC backend runs (including `--engine auto` fallbacks) and includes it in the CBMC cache key. |
 | `--unsigned-overflow-check` | Reports unsigned integer wraparound (addition, subtraction, multiplication) as `FAIL`. |
+| `--strict-subobject-bounds` | Also narrows subobject bounds on offset-0 initial struct members (env `TMC_STRICT_SUBOBJECT_BOUNDS=1`, LLVM engine only; rejected for `cbmc`/`smt`/`native`/`--full`/`--interval`/`--loop-contracts`, and disables native/CBMC fallback under `--engine auto`). By default, initial struct members preserve their parent's bounds to support C11 6.7.2.1p15 pointer-to-parent conversion, while array-member decay and non-initial members remain narrowed. Note that constant-folded static initializers (e.g. `&global.first`) elide member GEPs in Clang IR and cannot be narrowed even in strict mode. |
 | `--interval` | Runs `goto-instrument` interval analysis before CBMC (CBMC backend only). |
 | `--loop-contracts` | Enables explicit CBMC loop contracts via `goto-instrument` (CBMC backend only). |
 | `--full` | Disables caching and substitution; runs CBMC's built-in solver directly. |

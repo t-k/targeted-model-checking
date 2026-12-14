@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-14
+
+### Added
+
+- `--strict-subobject-bounds` CLI flag (and `TMC_STRICT_SUBOBJECT_BOUNDS=1` environment variable) to enforce subobject-bound narrowing on offset-0 initial struct members as well as non-initial members (LLVM engine only; rejected for non-LLVM engines and disables native/CBMC fallback under `--engine auto`, with isolated IR cache keys).
+
+### Changed
+
+- Initial struct member GEPs (field 0 at offset 0) now preserve their parent's bounds by default (while still validating that the member fits inside the parent), supporting C11 6.7.2.1p15 conversions from a pointer to a struct's first member back to the enclosing struct (including subsequent member access and whole-struct copies). Array-member decay (`ArrayType` GEPs) and non-initial struct members remain narrowed.
+
+### Fixed
+
+- Canonicalized numeric environment limits (`TMC_MAX_STEPS`, `TMC_MAX_PATHS`, `TMC_MAX_OBJECTS`) and strict-subobject-bounds mode inside `ir::engineStamp()` so malformed or delimiter-containing environment values cannot collide IR cache keys.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added

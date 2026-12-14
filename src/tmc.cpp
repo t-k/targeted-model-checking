@@ -17,13 +17,13 @@ static std::optional<unsigned> parseTimeoutMs(const string &val) {
 static void usage() {
     std::cerr
         << "usage: tmc [--timeout-ms N] [--indep-timeout-ms N] [--engine auto|native|llvm|independent|cbmc|smt] [--interval] "
-           "[--loop-contracts] [--unsigned-overflow-check] [--object-bits N] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
+           "[--loop-contracts] [--unsigned-overflow-check] [--strict-subobject-bounds] [--object-bits N] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
            "[--unwind N] [--max-steps N] [--max-paths N] [--max-objects N] FILE.c [FUNCTION ...]\n";
 }
 
 static int worker(int argc, char **argv) try {
     string engine = "auto";
-    bool stats = false, induct = false;
+    bool stats = false, induct = false, strictSubobject = false;
     Backend backend;
     bool &full = backend.full;
     std::vector<string> entries;
@@ -43,7 +43,9 @@ static int worker(int argc, char **argv) try {
             backend.contracts = true;
         else if (option == "--unsigned-overflow-check")
             backend.unsignedOverflow = true;
-        else if (option == "--object-bits" && i < argc) {
+        else if (option == "--strict-subobject-bounds") {
+            strictSubobject = true;
+        } else if (option == "--object-bits" && i < argc) {
             string val = argv[i++];
             if (val.empty() || val.size() > 2 || val[0] == '0' ||
                 val.find_first_not_of("0123456789") != string::npos) {
@@ -98,7 +100,7 @@ static int worker(int argc, char **argv) try {
                                 : option == "--max-paths" ? "TMC_MAX_PATHS" : "TMC_MAX_OBJECTS";
             setenv(envName, std::to_string(parsed).c_str(), 1);
         } else if (option == "--version") {
-            std::cout << "tmc 0.5.0\n";
+            std::cout << "tmc 0.6.0\n";
             return 0;
         } else {
             usage();
@@ -107,13 +109,20 @@ static int worker(int argc, char **argv) try {
     }
     backend.smt = engine == "smt";
     bool irEnabled = engine == "llvm" || engine == "independent";
+    bool effectiveStrict = strictSubobject || ir::strictSubobjectBoundsEnabled();
     if ((irEnabled && (full || backend.needs_goto())) ||
         (!irEnabled && engine != "auto" && engine != "native" && engine != "cbmc" && !backend.smt) ||
-        (full && (engine == "native" || backend.smt || backend.needs_goto())) || i == argc ||
+        (full && (engine == "native" || backend.smt || backend.needs_goto())) ||
+        (effectiveStrict && (full || engine == "cbmc" || engine == "native" || backend.smt || backend.needs_goto())) ||
+        i == argc ||
         bound.empty() || bound.size() > 9 || bound[0] == '0' ||
         bound.find_first_not_of("0123456789") != string::npos) {
         usage();
         return 2;
+    }
+    if (strictSubobject) {
+        if (setenv("TMC_STRICT_SUBOBJECT_BOUNDS", "1", 1))
+            throw runtime_error("setenv");
     }
     fs::path src = argv[i++];
     if (src.extension() != ".c")
@@ -143,7 +152,7 @@ static int worker(int argc, char **argv) try {
             }
         }
     }
-    if (!full && engine != "llvm" && engine != "cbmc" && !backend.required() && modules.empty()) {
+    if (!full && !effectiveStrict && engine != "llvm" && engine != "cbmc" && !backend.required() && modules.empty()) {
         try {
             return native::check(read_file(src), entries, std::stoul(bound), induct, stats, self);
         } catch (const native::Unsupported &) {
@@ -163,9 +172,10 @@ static int worker(int argc, char **argv) try {
         auto sources=backend.units;
         sources.insert(sources.begin(),src);
         std::vector<string> deferred;
+        bool noFallback = irEnabled || effectiveStrict;
         status=ir::drive(sources,backend.flags,entries,induct ? bound+"i" : bound,stats,self.parent_path(),library,
-                         irEnabled?nullptr:&deferred,true,backend.unsignedOverflow);
-        if(irEnabled || deferred.empty() || status==2) return status;
+                         noFallback?nullptr:&deferred,true,backend.unsignedOverflow);
+        if(noFallback || deferred.empty() || status==2) return status;
         entries=std::move(deferred);
     }
     if (stats || induct)

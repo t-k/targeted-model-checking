@@ -411,7 +411,8 @@ class Machine {
                 if (auto *st = dyn_cast<StructType>(ty)) {
                     auto field = concrete(i);
                     need(field < st->getNumElements(), "struct index");
-                    move(bv(layout.getStructLayout(st)->getElementOffset(field), 128));
+                    auto memberOff = layout.getStructLayout(st)->getElementOffset(field);
+                    move(bv(memberOff, 128));
                     ty = st->getElementType(field);
                     auto *array = dyn_cast<ArrayType>(ty);
                     flexible = array && !array->getNumElements();
@@ -421,8 +422,15 @@ class Machine {
                         need(stride <= UINT32_MAX, "large flexible array element");
                         p = Memory::tail(p,stride);
                     } else {
-                        need(sizeOf(ty) > 0, "empty member");
-                        narrow(sizeOf(ty));
+                        auto memberSize = sizeOf(ty);
+                        need(memberSize > 0, "empty member");
+                        // C11 6.7.2.1p15 permits converting a pointer to a struct's initial member back to the struct.
+                        if (strictSubobjectBounds || field != 0 || memberOff != 0) {
+                            narrow(memberSize);
+                        } else {
+                            need(memberSize <= UINT32_MAX, "subobject size");
+                            check(s.mem.valid(p, memberSize, 1, false), "subobject outside parent");
+                        }
                     }
                     continue;
                 }
@@ -1250,6 +1258,7 @@ class Machine {
     size_t maxSteps = envLimit("TMC_MAX_STEPS", 250000);
     size_t maxPaths = envLimit("TMC_MAX_PATHS", 2048);
     unsigned indepTimeoutMs = envTimeoutMs("TMC_INDEP_TIMEOUT_MS");
+    bool strictSubobjectBounds = strictSubobjectBoundsEnabled();
     std::chrono::steady_clock::time_point deadline{};
     void checkDeadline() const {
         if (indepTimeoutMs && std::chrono::steady_clock::now() >= deadline)

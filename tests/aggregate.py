@@ -73,7 +73,7 @@ void check(unsigned v) {{
     __CPROVER_assume(v < 100);
     struct Outer o = make(v);
     {"A(o.z == v);" if outcome == "fail" else
-     "unsigned *q = &o.in.x; (void)q[1];" if outcome == "oob" else
+     "unsigned *q = &o.in.x; (void)q[3];" if outcome == "oob" else
      "A(o.in.x == v && o.in.y == v + 1 && o.z == v + 2);"}
 }}"""
         elif op == "pass":

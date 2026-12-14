@@ -329,7 +329,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	build/atomic
 	build/ir_float
 	cd build && ./ir_cache
-	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear stack row byval aggregate intrinsics cprover stdlib varargs rwlock scan firstbyte threadscan publication timedwait tls; do \
+	@set -e; for name in ir driver math transfer impact float threads cond forward returns exits range interval clang ir_loop stride valid witness resize flex switch armcall overflow quotient linear stack row byval aggregate subobject intrinsics cprover stdlib varargs rwlock scan firstbyte threadscan publication timedwait tls; do \
 	  pict tests/$$name.pict /e:tests/$$name.seed.tsv >build/$$name.tsv; \
 	  pict-check tests/$$name.pict tests/$$name.seed.tsv build/$$name.tsv; \
 	done
@@ -350,6 +350,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/stack.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/byval.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/aggregate.py
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/subobject.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/intrinsics.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover_contracts.py
