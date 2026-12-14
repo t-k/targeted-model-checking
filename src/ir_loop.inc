@@ -220,6 +220,15 @@ bool Machine::summarize(const BranchInst &branch) {
         current = &branch;
         enter(branch.getSuccessor(1),header);
         return true;
+    } catch (const Timeout &) {
+        writes = nullptr;
+        sampling = false;
+        ordinal.reset();
+        s = std::move(before);
+        current = &branch;
+        steps = savedSteps;
+        summaries = savedSummaries;
+        throw;
     } catch (const std::domain_error &) {
         writes = nullptr;
         sampling = false;

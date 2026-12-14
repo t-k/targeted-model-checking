@@ -1,0 +1,9 @@
+Engine: auto, independent, cbmc, smt
+ObjectBits: none, valid12, invalid0, invalid64
+IndepTimeout: default, zero, short, long, invalid
+Workload: simple, many_objects, heavy_recursive
+
+IF [ObjectBits] IN {"invalid0", "invalid64"} THEN [Workload] = "simple";
+IF [IndepTimeout] = "invalid" THEN [Workload] = "simple";
+IF [Workload] = "many_objects" THEN [Engine] IN {"auto", "cbmc"};
+IF [Workload] = "heavy_recursive" THEN [Engine] IN {"auto", "independent"};

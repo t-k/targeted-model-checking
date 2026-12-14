@@ -104,6 +104,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             z3::expr_vector assumptions(ctx);
             assumptions.push_back(representative(s.guard && witness));
             ++queries;
+            applyTimeout(solver);
             auto status = solver.check(assumptions);
             if (status == z3::unsat) {
                 check(first != span || span == n, "byte scan bounds");
@@ -112,8 +113,10 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
                     record(z3::ite(first == span, span, first + bv(1)));
                 return value;
             }
-            if (status == z3::unknown)
+            if (status == z3::unknown) {
+                checkTimeout(solver);
                 return {};
+            }
             auto index = solver.get_model().eval(pos, true);
             // Existence of a witness within a prefix is monotonic in the upper bound.
             // If recent writes do not decide it, binary-search for the shortest prefix containing a witness.
@@ -123,10 +126,13 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
                     auto mid = TmcCore_midpoint(lo, hi);
                     assumptions.push_back(z3::ule(i, bv(mid, 32)));
                     ++queries;
+                    applyTimeout(solver);
                     auto half = solver.check(assumptions);
                     assumptions.pop_back();
-                    if (half == z3::unknown)
+                    if (half == z3::unknown) {
+                        checkTimeout(solver);
                         return {};
+                    }
                     if (half == z3::sat)
                         hi = mid;
                     else

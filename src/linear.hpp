@@ -1,6 +1,8 @@
 #pragma once
 #include "generated/TmcCore.h"
 #include <z3++.h>
+#include <chrono>
+#include <optional>
 #include <vector>
 #include <unordered_set>
 #include <unordered_map>
@@ -137,7 +139,9 @@ inline bool linearCandidate(const z3::expr &goal) {
 }
 
 // Models of the relaxed formula may violate original array or unsupported operations; accept only unsat results.
-inline bool linearUnsat(const z3::expr &goal) {
+inline bool linearUnsat(const z3::expr &goal,
+                        std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+                        bool *timedOut = nullptr) {
     try {
         Linear lift(goal.ctx());
         auto formula=lift.translate(goal);
@@ -147,7 +151,22 @@ inline bool linearUnsat(const z3::expr &goal) {
         solver.set("rlimit",1500000u);
         solver.add(lift.bounds);
         solver.add(formula.simplify());
-        return solver.check()==z3::unsat;
+        if (deadline) {
+            auto now = std::chrono::steady_clock::now();
+            if (now >= *deadline) {
+                if (timedOut)
+                    *timedOut = true;
+                return false;
+            }
+            auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now).count();
+            solver.set("timeout", rem > 0 ? static_cast<unsigned>(rem) : 1u);
+        }
+        auto res = solver.check();
+        if (res == z3::unknown && deadline && solver.reason_unknown().find("timeout") != std::string::npos) {
+            if (timedOut)
+                *timedOut = true;
+        }
+        return res == z3::unsat;
     } catch (const Linear::Skip &) {
         return false;
     }

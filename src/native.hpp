@@ -8,6 +8,7 @@
 #include "grid.hpp"
 #include <z3++.h>
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <set>
 #include <sstream>
@@ -191,10 +192,33 @@ class Executor : public Cursor {
     uint64_t stores = 0;
     unsigned loopWork = 0;
     unsigned unwind;
+    unsigned indepTimeoutMs = [] {
+        if (const char *v = std::getenv("TMC_INDEP_TIMEOUT_MS"); v && *v) {
+            string sv(v);
+            if (sv != "0" && sv.size() <= 9 && sv[0] != '0' &&
+                sv.find_first_not_of("0123456789") == string::npos)
+                return static_cast<unsigned>(std::stoul(sv));
+        }
+        return 0u;
+    }();
+    std::chrono::steady_clock::time_point deadline = indepTimeoutMs
+        ? std::chrono::steady_clock::now() + std::chrono::milliseconds(indepTimeoutMs)
+        : std::chrono::steady_clock::time_point{};
     z3::expr bv(uint32_t n) { return ctx.bv_val(n, 32); }
+    void checkDeadline() const {
+        if (indepTimeoutMs && std::chrono::steady_clock::now() >= deadline)
+            throw Unsupported{};
+    }
     z3::solver &smt() {
         if (!solver)
             solver.emplace(ctx);
+        if (indepTimeoutMs) {
+            auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                throw Unsupported{};
+            auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            solver->set("timeout", rem > 0 ? static_cast<unsigned>(rem) : 1u);
+        }
         return *solver;
     }
     z3::expr simplify(const z3::expr &e) {
@@ -412,6 +436,7 @@ class Executor : public Cursor {
             expect("{");
         std::vector<string> locals;
         while (arm ? peek()!="}" && peek()!="case" && peek()!="default" && peek()!="break" : !take("}")) {
+            checkDeadline();
             if (take("switch")) {
                 selection(depth);
                 continue;

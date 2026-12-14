@@ -4,6 +4,7 @@
 
 struct Backend {
     bool intervals = false, contracts = false, smt = false, full = false, unsignedOverflow = false;
+    string objectBits;
     std::vector<string> flags;
     std::vector<fs::path> units;
     std::vector<std::unique_ptr<Temp>> files;
@@ -44,6 +45,8 @@ struct Backend {
         identity += digest(library) + digest(bound) + digest(read_file(cbmc));
         if (unsignedOverflow)
             identity += "uovf";
+        if (!objectBits.empty())
+            identity += "objbits" + digest(objectBits);
         if (needs_goto()) {
             compiler = program("goto-cc");
             instrument = program("goto-instrument");
@@ -95,6 +98,8 @@ struct Backend {
                                 "--trace"};
         if (unsignedOverflow)
             cmd.push_back("--unsigned-overflow-check");
+        if (!objectBits.empty())
+            cmd.insert(cmd.end(), {"--object-bits", objectBits});
         auto retained = files.size();
         auto args = transform(entry, log);
         cmd.insert(cmd.end(), args.begin(), args.end());

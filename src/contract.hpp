@@ -90,10 +90,29 @@ struct Proof {
         // Independently of PAL translation, also check equivalence of the expression actually linked.
         Temp miter(".tmc", independent ? ".c" : ".i");
         miter.write(module.equivalence());
-        bool equivalent = independent
-            ? ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin,{},nullptr,false)==0
-            : run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log->path)==0 &&
-              read_file(log->path).find("VERIFICATION SUCCESSFUL") != string::npos;
+        bool equivalent = false;
+        if (independent) {
+            // Do not let user independent-engine timeouts abort internal PAL equivalence checks.
+            struct TimeoutSuspend {
+                bool had = false;
+                string saved;
+                TimeoutSuspend() {
+                    if (const char *v = std::getenv("TMC_INDEP_TIMEOUT_MS")) {
+                        had = true;
+                        saved = v;
+                        unsetenv("TMC_INDEP_TIMEOUT_MS");
+                    }
+                }
+                ~TimeoutSuspend() {
+                    if (had)
+                        setenv("TMC_INDEP_TIMEOUT_MS", saved.c_str(), 1);
+                }
+            } suspend;
+            equivalent = ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin,{},nullptr,false)==0;
+        } else {
+            equivalent = run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log->path)==0 &&
+                         read_file(log->path).find("VERIFICATION SUCCESSFUL") != string::npos;
+        }
         auto publication = TmcCore_palPublish(reused,verified,equivalent);
         if (!publication) {
             if (!independent)

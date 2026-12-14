@@ -5,11 +5,19 @@
 #include "ir_driver.hpp"
 #include <algorithm>
 #include <cctype>
+#include <optional>
+
+static std::optional<unsigned> parseTimeoutMs(const string &val) {
+    if (val.empty() || val.size() > 9 || (val.size() > 1 && val[0] == '0') ||
+        val.find_first_not_of("0123456789") != string::npos)
+        return std::nullopt;
+    return static_cast<unsigned>(std::stoul(val));
+}
 
 static void usage() {
     std::cerr
-        << "usage: tmc [--timeout-ms N] [--engine auto|native|llvm|independent|cbmc|smt] [--interval] "
-           "[--loop-contracts] [--unsigned-overflow-check] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
+        << "usage: tmc [--timeout-ms N] [--indep-timeout-ms N] [--engine auto|native|llvm|independent|cbmc|smt] [--interval] "
+           "[--loop-contracts] [--unsigned-overflow-check] [--object-bits N] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
            "[--unwind N] [--max-steps N] [--max-paths N] [--max-objects N] FILE.c [FUNCTION ...]\n";
 }
 
@@ -21,6 +29,7 @@ static int worker(int argc, char **argv) try {
     std::vector<string> entries;
     std::vector<fs::path> modules;
     string bound = "8";
+    std::optional<unsigned> indepTimeoutMs;
     int i = 1;
     while (i < argc && argv[i][0] == '-') {
         string option = argv[i++];
@@ -34,7 +43,27 @@ static int worker(int argc, char **argv) try {
             backend.contracts = true;
         else if (option == "--unsigned-overflow-check")
             backend.unsignedOverflow = true;
-        else if (option == "--unit" && i < argc)
+        else if (option == "--object-bits" && i < argc) {
+            string val = argv[i++];
+            if (val.empty() || val.size() > 2 || val[0] == '0' ||
+                val.find_first_not_of("0123456789") != string::npos) {
+                usage();
+                return 2;
+            }
+            unsigned long parsed = std::stoul(val);
+            if (parsed == 0 || parsed >= 64) {
+                usage();
+                return 2;
+            }
+            backend.objectBits = val;
+        } else if (option == "--indep-timeout-ms" && i < argc) {
+            auto parsed = parseTimeoutMs(argv[i++]);
+            if (!parsed) {
+                usage();
+                return 2;
+            }
+            indepTimeoutMs = *parsed;
+        } else if (option == "--unit" && i < argc)
             backend.units.emplace_back(argv[i++]);
         else if (option == "--function" && i < argc)
             entries.emplace_back(argv[i++]);
@@ -69,7 +98,7 @@ static int worker(int argc, char **argv) try {
                                 : option == "--max-paths" ? "TMC_MAX_PATHS" : "TMC_MAX_OBJECTS";
             setenv(envName, std::to_string(parsed).c_str(), 1);
         } else if (option == "--version") {
-            std::cout << "tmc 0.4.0\n";
+            std::cout << "tmc 0.5.0\n";
             return 0;
         } else {
             usage();
@@ -99,6 +128,21 @@ static int worker(int argc, char **argv) try {
 
     auto self = string(argv[0]).find('/') == string::npos ? program(argv[0]) : fs::canonical(argv[0]);
     fs::create_directories(".tmc");
+    if (indepTimeoutMs) {
+        if (setenv("TMC_INDEP_TIMEOUT_MS", std::to_string(*indepTimeoutMs).c_str(), 1))
+            throw runtime_error("setenv");
+    } else {
+        const char *env = getenv("TMC_INDEP_TIMEOUT_MS");
+        bool validEnv = env && parseTimeoutMs(env).has_value();
+        if (!validEnv) {
+            if (engine == "auto") {
+                if (setenv("TMC_INDEP_TIMEOUT_MS", "10000", 1))
+                    throw runtime_error("setenv");
+            } else {
+                unsetenv("TMC_INDEP_TIMEOUT_MS");
+            }
+        }
+    }
     if (!full && engine != "llvm" && engine != "cbmc" && !backend.required() && modules.empty()) {
         try {
             return native::check(read_file(src), entries, std::stoul(bound), induct, stats, self);
@@ -165,7 +209,8 @@ int main(int argc, char **argv) {
         if (opt == "--cbmc")
             break;
         if (opt == "--engine" || opt == "--pal" || opt == "--unit" || opt == "--function" ||
-            opt == "--unwind") {
+            opt == "--unwind" || opt == "--object-bits" || opt == "--indep-timeout-ms" ||
+            opt == "--max-steps" || opt == "--max-paths" || opt == "--max-objects") {
             ++i;
             continue;
         }

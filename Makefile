@@ -87,6 +87,9 @@ test: all kernel build/pulse_cache build/pal_parser build/budget build/simd test
 	pict tests/backend.pict /e:tests/backend.seed.tsv > build/backend.tsv
 	pict-check tests/backend.pict tests/backend.seed.tsv build/backend.tsv
 	python3 tests/backend.py
+	pict tests/cli_options.pict /e:tests/cli_options.seed.tsv > build/cli_options.tsv
+	pict-check tests/cli_options.pict tests/cli_options.seed.tsv build/cli_options.tsv
+	python3 tests/cli_options.py
 	pict tests/cache.pict /e:tests/cache.seed.tsv > build/cases.tsv
 	pict-check tests/cache.pict tests/cache.seed.tsv build/cases.tsv
 	python3 tests/check.py

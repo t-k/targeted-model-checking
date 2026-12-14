@@ -31,6 +31,7 @@
 #include <llvm/IRReader/IRReader.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/Support/SourceMgr.h>
+#include <chrono>
 #include <iostream>
 #include <mutex>
 #include <pthread.h>
@@ -107,6 +108,19 @@ struct Failure {
     string reason;
 };
 struct Infeasible {};
+struct Timeout : std::domain_error {
+    Timeout() : std::domain_error("independent timeout") {}
+};
+static unsigned envTimeoutMs(const char *name) {
+    if (const char *v = std::getenv(name); v && *v) {
+        string s(v);
+        if (s == "0")
+            return 0;
+        if (s.size() <= 9 && s[0] != '0' && s.find_first_not_of("0123456789") == string::npos)
+            return static_cast<unsigned>(std::stoul(s));
+    }
+    return 0;
+}
 
 class Machine {
     z3::context ctx;
@@ -260,10 +274,15 @@ class Machine {
             relaxed = relaxed && side[i];
         z3::expr_vector a(ctx);
         a.push_back(relaxed.simplify());
-        return fastSolver.check(a) == z3::unsat;
+        applyTimeout(fastSolver);
+        auto res = fastSolver.check(a);
+        if (res == z3::unknown)
+            checkTimeout(fastSolver);
+        return res == z3::unsat;
     }
     // Discard a path only when unsatisfiability is confirmed.
     bool possible(const expr &guard, bool model = false) {
+        checkDeadline();
         auto g = guard.simplify();
         if (g.is_false())
             return false;
@@ -274,10 +293,17 @@ class Machine {
         // After 4 failed proofs within an entry point, fall back to the original solver check for remaining queries.
         if (wideSubtraction && joins && linearAttempts-linear<4 && linearCandidate(goal)) {
             ++linearAttempts;
-            if (linearUnsat(goal)) {
+            std::optional<std::chrono::steady_clock::time_point> dl;
+            if (indepTimeoutMs)
+                dl = deadline;
+            bool linearTimedOut = false;
+            if (linearUnsat(goal, dl, &linearTimedOut)) {
                 ++linear;
                 return false;
             }
+            if (linearTimedOut)
+                throw Timeout();
+            checkDeadline();
         }
         bool hasNonlinear = false;
         if (uremRelaxedUnsat(goal, hasNonlinear))
@@ -285,18 +311,28 @@ class Machine {
         z3::expr_vector assumptions(ctx);
         assumptions.push_back(goal);
         if (hasNonlinear) {
+            applyTimeout(solver);
             auto result = solver.check(assumptions);
-            need(result != z3::unknown, "inconclusive solver");
+            if (result == z3::unknown) {
+                checkTimeout(solver);
+                need(false, "inconclusive solver");
+            }
             if (result == z3::sat && model)
                 lastModel = solver.get_model();
             return result == z3::sat;
         }
+        applyTimeout(fastSolver);
         auto result = fastSolver.check(assumptions);
         if (result == z3::unknown) {
+            checkTimeout(fastSolver);
             z3::solver oneshot(ctx);
+            applyTimeout(oneshot);
             oneshot.add(goal);
             result = oneshot.check();
-            need(result != z3::unknown, "inconclusive solver");
+            if (result == z3::unknown) {
+                checkTimeout(oneshot);
+                need(false, "inconclusive solver");
+            }
             if (result == z3::sat && model)
                 lastModel = oneshot.get_model();
             return result == z3::sat;
@@ -947,6 +983,8 @@ class Machine {
                 enter(start,from);
                 while (frame().pc->getParent()!=end)
                     need(execute(true),"unexpected return during arm");
+            } catch (const Timeout &) {
+                throw;
             } catch (const std::domain_error &) {
                 // Abort verification if an unsupported instruction may be reachable or unreachability cannot be proved.
                 if (possible(incoming))
@@ -1211,7 +1249,35 @@ class Machine {
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
     size_t maxSteps = envLimit("TMC_MAX_STEPS", 250000);
     size_t maxPaths = envLimit("TMC_MAX_PATHS", 2048);
-    void consumeStep() { need(++steps <= maxSteps, "instruction budget"); }
+    unsigned indepTimeoutMs = envTimeoutMs("TMC_INDEP_TIMEOUT_MS");
+    std::chrono::steady_clock::time_point deadline{};
+    void checkDeadline() const {
+        if (indepTimeoutMs && std::chrono::steady_clock::now() >= deadline)
+            throw Timeout();
+    }
+    void checkTimeout(const z3::solver &sol) const {
+        checkDeadline();
+        if (indepTimeoutMs && sol.reason_unknown().find("timeout") != string::npos)
+            throw Timeout();
+    }
+    unsigned remainingTimeoutMs() const {
+        if (!indepTimeoutMs)
+            return 0;
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+            throw Timeout();
+        auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        return rem > 0 ? static_cast<unsigned>(rem) : 1u;
+    }
+    void applyTimeout(z3::solver &sol) const {
+        if (unsigned rem = remainingTimeoutMs())
+            sol.set("timeout", rem);
+    }
+    void consumeStep() {
+        need(++steps <= maxSteps, "instruction budget");
+        if ((steps & 63) == 0)
+            checkDeadline();
+    }
     expr scan(const CallInst &, StringRef, const std::vector<expr> &);
     bool stdlibCall(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
@@ -1221,6 +1287,8 @@ class Machine {
     Machine(const DataLayout &dl, unsigned b, bool verbose, bool induction)
         : layout(dl), bound(b), stats(verbose), induct(induction) {
         fastSolver.set("rlimit", 25000u);
+        if (indepTimeoutMs)
+            deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(indepTimeoutMs);
     }
     void run(Module &m, Function *entry) {
         need(layout.isLittleEndian() && layout.getPointerSizeInBits() == 64, "target layout");
@@ -1301,6 +1369,7 @@ class Machine {
             pending.pop_back();
             s.parked = 0;
         }
+        checkDeadline();
     }
     ~Machine() {
         if (stats) {

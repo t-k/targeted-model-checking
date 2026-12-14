@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-14
+
+### Added
+
+- `--object-bits N` (`1..63`) CLI option to forward object-address bit width to CBMC (both `--engine cbmc`/`smt` and `--engine auto` fallbacks) while isolating CBMC cache keys per bit width.
+- `--indep-timeout-ms N` (`0` = unlimited, `1..999999999` ms; env `TMC_INDEP_TIMEOUT_MS`) per-entry time budget for the independent engine (`native` and `llvm` steps and Z3 solver queries), reporting timed-out entries as `UNKNOWN <entry> (independent timeout)` (exit 124) without aborting other entries or internal `--pal` equivalence proofs.
+
+### Changed
+
+- `--engine auto` now applies a default `10000` ms per-entry independent-engine time budget (unless `--indep-timeout-ms` or a valid `TMC_INDEP_TIMEOUT_MS` is set) so deep recursive functions automatically fall back to cached CBMC instead of stalling.
+
+### Fixed
+
+- `main()`'s `--timeout-ms` pre-scan now skips argument values of value-taking flags (`--object-bits`, `--indep-timeout-ms`, `--max-steps`, `--max-paths`, `--max-objects`) so flag ordering before `--timeout-ms` is parsed reliably.
+
 ## [0.4.0] - 2026-12-14
 
 ### Added
