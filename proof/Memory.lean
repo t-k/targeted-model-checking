@@ -70,4 +70,25 @@ theorem pointerDistance (a b : Nat) (ha : a < 2^32) (hb : b < 2^32) :
     -(2^63 : Int) ≤ (a : Int) - b ∧ (a : Int) - b < 2^63 := by
   omega
 
+-- Sound over-approximation for SMT-LIB2 bvurem (where bvurem x 0 = x):
+-- any model of r = bvurem x d satisfies r ≤ x and (d ≠ 0 → r < d), so UNSAT of the relaxed formula implies UNSAT of the original.
+theorem uremRelaxation {w : Nat} (x d : BitVec w) :
+    x % d ≤ x ∧ (d ≠ 0#w → x % d < d) := by
+  constructor
+  · by_cases hd : d = 0#w
+    · subst hd
+      simp [BitVec.umod_zero]
+    · have h1 : (x % d).toNat ≤ x.toNat := Nat.mod_le x.toNat d.toNat
+      simpa [BitVec.le_def] using h1
+  · intro hd
+    have hpos : 0 < d.toNat := by
+      cases h : d.toNat with
+      | zero =>
+        exfalso
+        apply hd
+        exact BitVec.eq_of_toNat_eq (by simp [h])
+      | succ k => omega
+    have h2 : (x % d).toNat < d.toNat := Nat.mod_lt x.toNat hpos
+    simpa [BitVec.lt_def] using h2
+
 end Tmc.Memory

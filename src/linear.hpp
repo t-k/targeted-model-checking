@@ -11,9 +11,13 @@ class Linear {
     using E=z3::expr;
     z3::context &ctx;
     std::unordered_map<unsigned,E> cache;
+    std::unordered_map<unsigned,E> powers;
     unsigned remaining;
     E power(unsigned n) {
-        return z3::bv2int(z3::shl(ctx.bv_val(1,n+1),static_cast<int>(n)),false).simplify();
+        auto it = powers.find(n);
+        if (it != powers.end())
+            return it->second;
+        return powers.emplace(n, z3::bv2int(z3::shl(ctx.bv_val(1,n+1),static_cast<int>(n)),false).simplify()).first->second;
     }
     E signedValue(E value,unsigned w) {
         return z3::ite(value<power(w-1),value,value-power(w));
@@ -123,8 +127,8 @@ inline bool linearCandidate(const z3::expr &goal) {
         auto x=nodes.at(i);
         if (!seen.insert(x.id()).second || !x.is_app()) continue;
         auto kind=x.decl().decl_kind();
-        if (kind==Z3_OP_BADD && x.get_sort().bv_size()>=32) ++adds;
-        if (kind==Z3_OP_BMUL && x.arg(0).is_numeral()) constantProduct=true;
+        if ((kind==Z3_OP_BADD || kind==Z3_OP_BSUB) && x.get_sort().bv_size()>=32) ++adds;
+        if (kind==Z3_OP_BMUL && x.num_args()==2 && (x.arg(0).is_numeral() || x.arg(1).is_numeral())) constantProduct=true;
         if (adds>=2 && constantProduct) return true;
         if (x.num_args()>512-nodes.size()) return false;
         for (unsigned j=0;j<x.num_args();++j) nodes.push_back(x.arg(j));

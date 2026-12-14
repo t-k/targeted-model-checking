@@ -1,20 +1,33 @@
 #pragma once
-#include <set>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace ir {
 // Match only branch points at the same trace depth so ancestor cycles are not pruned as explored.
 // Compare full keys rather than hashes, and pin Z3 expressions to prevent AST ID reuse.
 class Seen {
-    std::set<std::vector<uint64_t>> keys;
+    struct KeyHash {
+        size_t operator()(const std::vector<uint64_t> &k) const noexcept {
+            uint64_t h = 14695981039346656037ULL ^ k.size();
+            for (uint64_t x : k) {
+                h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            }
+            return static_cast<size_t>(h);
+        }
+    };
+    std::unordered_set<std::vector<uint64_t>, KeyHash> keys;
     std::unordered_map<unsigned,z3::expr> pinned;
     size_t words = 0;
   public:
     template<class State> bool duplicate(const State &s) {
         if (words >= 2000000 || pinned.size() >= 100000)
             return false;
+        if (!s.jumpBufs.empty() || !s.assignsScopes.empty() || !s.varargTypes.empty())
+            return false;
         auto &t = s.threads;
         std::vector<uint64_t> key;
+        key.reserve(256);
         auto put = [&](uint64_t x) { key.push_back(x); };
         auto ptr = [&](const auto *p) { put(reinterpret_cast<uintptr_t>(p)); };
         auto term = [&](const z3::expr &x) {
@@ -37,6 +50,15 @@ class Seen {
             put(static_cast<unsigned>(o.storage));
             put(o.alignment);
             put(o.readonly);
+            put(o.intBase.has_value());
+            if (o.intBase)
+                term(*o.intBase);
+            put(o.castWholeObject);
+            put(o.castSubBounds.size());
+            for (auto &[lo, hi] : o.castSubBounds) {
+                put(lo);
+                put(hi);
+            }
         }
         auto clock = [&](const Clock &c) {
             for (unsigned i=0;i<t.workers.size();++i)
@@ -97,6 +119,22 @@ class Seen {
             put(once.owner.value_or(UINT32_MAX));
             clock(once.doneClock);
         }
+        put(t.moHistory.size());
+        for (auto &[loc, entries] : t.moHistory) {
+            put(loc.first);
+            put(loc.second);
+            put(entries.size());
+            for (auto &e : entries) {
+                term(e.value);
+                put(e.pointer);
+                put(e.width);
+                put(e.writer);
+                put(e.stamp);
+                put(e.hasRelease);
+                if (e.hasRelease)
+                    clock(e.releaseClock);
+            }
+        }
         put(t.workers.size());
         for (unsigned i=0;i<t.workers.size();++i) {
             auto &w = t.workers[i];
@@ -116,6 +154,12 @@ class Seen {
                 term(*w.timedResult);
             put(w.joined);
             clock(w.clock);
+            put(w.releaseFence.has_value());
+            if (w.releaseFence)
+                clock(*w.releaseFence);
+            put(w.pendingAcquire.has_value());
+            if (w.pendingAcquire)
+                clock(*w.pendingAcquire);
             put(w.result.has_value());
             if (w.result)
                 term(*w.result);
@@ -154,6 +198,17 @@ class Seen {
                 put(frame.varargs.has_value());
                 if (frame.varargs)
                     term(*frame.varargs);
+                put(frame.onceFinish.value_or(UINT64_MAX));
+                put(frame.undefValues.size());
+                for (auto *v : frame.undefValues)
+                    ptr(v);
+                put(frame.undefBits.size());
+                for (auto &[v, bits] : frame.undefBits) {
+                    ptr(v);
+                    put(bits.size());
+                    for (bool b : bits)
+                        put(b);
+                }
             }
         }
         auto size = key.size();

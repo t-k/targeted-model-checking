@@ -1,6 +1,11 @@
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef __CPROVER__
+void __CPROVER_assert(_Bool, const char *);
+#define assert(cond) __CPROVER_assert((cond), #cond)
+#else
 #include <assert.h>
+#endif
 #include "generated/TmcCore.h"
 
 // Keep the pre-migration implementation as a reference expression and compare it against extracted functions over all inputs.

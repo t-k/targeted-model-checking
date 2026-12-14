@@ -13,6 +13,7 @@
 #include "ir_bits.hpp"
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
+#include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/DebugInfo.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
@@ -31,6 +32,7 @@
 #include <llvm/Linker/Linker.h>
 #include <llvm/Support/SourceMgr.h>
 #include <iostream>
+#include <mutex>
 #include <pthread.h>
 #include <map>
 #include <optional>
@@ -41,6 +43,15 @@ namespace ir {
 using namespace llvm;
 using std::string;
 using z3::expr;
+
+static std::mutex diagMutex;
+
+static void writeDiag(const std::string &msg) {
+    if (msg.empty())
+        return;
+    std::lock_guard<std::mutex> lock(diagMutex);
+    std::cerr << msg;
+}
 
 struct Frame {
     const Function *function;
@@ -100,6 +111,8 @@ struct Infeasible {};
 class Machine {
     z3::context ctx;
     z3::solver solver{ctx};
+    z3::solver fastSolver{ctx};
+    std::optional<z3::model> lastModel;
     State s{ctx};
     std::vector<State> pending;
     const DataLayout &layout;
@@ -211,6 +224,44 @@ class Machine {
         }
         return goal;
     }
+    // Sound over-approximation for symbolic-divisor unsigned remainder (proved in proof/Memory.lean::uremRelaxation):
+    // replace each distinct urem(x, d) with a fresh variable r constrained by r <= x && (d == 0 || r < d).
+    bool uremRelaxedUnsat(expr goal, bool &hasNonlinear) {
+        std::vector<expr> nodes{goal};
+        std::unordered_set<unsigned> seen;
+        z3::expr_vector from(ctx), to(ctx), side(ctx);
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            auto x = nodes[i];
+            if (!seen.insert(x.id()).second || !x.is_app())
+                continue;
+            auto kind = x.decl().decl_kind();
+            if (kind == Z3_OP_BUDIV || kind == Z3_OP_BUDIV_I || kind == Z3_OP_BSDIV || kind == Z3_OP_BSDIV_I ||
+                kind == Z3_OP_BUREM || kind == Z3_OP_BUREM_I || kind == Z3_OP_BSREM || kind == Z3_OP_BSREM_I ||
+                (kind == Z3_OP_BMUL && x.num_args() == 2 && !x.arg(0).is_numeral() && !x.arg(1).is_numeral()))
+                hasNonlinear = true;
+            if ((kind == Z3_OP_BUREM || kind == Z3_OP_BUREM_I) && x.num_args() == 2 && !x.arg(1).is_numeral()) {
+                auto r = expr(ctx, Z3_mk_fresh_const(ctx, "urem", x.get_sort()));
+                auto zero = ctx.bv_val(0, x.get_sort().bv_size());
+                from.push_back(x);
+                to.push_back(r);
+                side.push_back(z3::ule(r, x.arg(0)) && (x.arg(1) == zero || z3::ult(r, x.arg(1))));
+            }
+            if (nodes.size() + x.num_args() > 512) {
+                hasNonlinear = true;
+                return false;
+            }
+            for (unsigned j = 0; j < x.num_args(); ++j)
+                nodes.push_back(x.arg(j));
+        }
+        if (from.empty())
+            return false;
+        auto relaxed = goal.substitute(from, to);
+        for (unsigned i = 0; i < side.size(); ++i)
+            relaxed = relaxed && side[i];
+        z3::expr_vector a(ctx);
+        a.push_back(relaxed.simplify());
+        return fastSolver.check(a) == z3::unsat;
+    }
     // Discard a path only when unsatisfiability is confirmed.
     bool possible(const expr &guard, bool model = false) {
         auto g = guard.simplify();
@@ -219,18 +270,39 @@ class Machine {
         if (g.is_true() && !model)
             return true;
         ++queries;
-        z3::expr_vector assumptions(ctx);
-        assumptions.push_back(representative(g));
+        auto goal = representative(g);
         // After 4 failed proofs within an entry point, fall back to the original solver check for remaining queries.
-        if (wideSubtraction && joins && linearAttempts-linear<4 && linearCandidate(assumptions[0])) {
+        if (wideSubtraction && joins && linearAttempts-linear<4 && linearCandidate(goal)) {
             ++linearAttempts;
-            if (linearUnsat(assumptions[0])) {
+            if (linearUnsat(goal)) {
                 ++linear;
                 return false;
             }
         }
-        auto result = solver.check(assumptions);
-        need(result != z3::unknown, "inconclusive solver");
+        bool hasNonlinear = false;
+        if (uremRelaxedUnsat(goal, hasNonlinear))
+            return false;
+        z3::expr_vector assumptions(ctx);
+        assumptions.push_back(goal);
+        if (hasNonlinear) {
+            auto result = solver.check(assumptions);
+            need(result != z3::unknown, "inconclusive solver");
+            if (result == z3::sat && model)
+                lastModel = solver.get_model();
+            return result == z3::sat;
+        }
+        auto result = fastSolver.check(assumptions);
+        if (result == z3::unknown) {
+            z3::solver oneshot(ctx);
+            oneshot.add(goal);
+            result = oneshot.check();
+            need(result != z3::unknown, "inconclusive solver");
+            if (result == z3::sat && model)
+                lastModel = oneshot.get_model();
+            return result == z3::sat;
+        }
+        if (result == z3::sat && model)
+            lastModel = fastSolver.get_model();
         return result == z3::sat;
     }
     void check(const expr &condition, const string &why) {
@@ -238,11 +310,11 @@ class Machine {
             return;
         auto goal = s.guard && !condition;
         std::optional<z3::model> candidate;
-        if (exits + returns + joins >= 8 && why == "assertion")
+        if ((exits + returns + joins >= 8 || inputs.size() <= 4) && why == "assertion")
             candidate = endpointModel(goal,inputs);
         if (!candidate && !possible(goal, true))
             return;
-        auto model = candidate ? *candidate : solver.get_model();
+        auto model = candidate ? *candidate : *lastModel;
         std::ostringstream out;
         out << why << "\n";
         if (ordinal)
@@ -1147,7 +1219,9 @@ class Machine {
 
   public:
     Machine(const DataLayout &dl, unsigned b, bool verbose, bool induction)
-        : layout(dl), bound(b), stats(verbose), induct(induction) {}
+        : layout(dl), bound(b), stats(verbose), induct(induction) {
+        fastSolver.set("rlimit", 25000u);
+    }
     void run(Module &m, Function *entry) {
         need(layout.isLittleEndian() && layout.getPointerSizeInBits() == 64, "target layout");
         // Assign functions high-bit IDs disjoint from data region IDs.
@@ -1229,10 +1303,13 @@ class Machine {
         }
     }
     ~Machine() {
-        if (stats)
-            std::cerr << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
-                      << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
-                      << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " linearAttempts=" << linearAttempts << " linear=" << linear << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
+        if (stats) {
+            std::ostringstream buf;
+            buf << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
+                << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
+                << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " linearAttempts=" << linearAttempts << " linear=" << linear << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
+            writeDiag(buf.str());
+        }
     }
 };
 
@@ -1958,29 +2035,32 @@ bool Machine::execute(bool inArm) {
                                 readable.push_back(k);
                         }
                         if (!readable.empty()) {
-                            // Branch over all modification-order-coherent writes for weak atomics.
-                            for (size_t ri = 1; ri < readable.size(); ++ri) {
-                                need(pending.size() < maxPaths, "path budget");
-                                State alt = s;
-                                const auto &e = alt.threads.moHistory.at({addr, n})[readable[ri]];
-                                auto &aw = alt.threads.workers[alt.threads.active];
-                                if (e.hasRelease) {
-                                    if (acq) aw.clock.acquire(e.releaseClock);
-                                    else if (!aw.pendingAcquire) aw.pendingAcquire = e.releaseClock;
-                                    else aw.pendingAcquire->acquire(e.releaseClock);
+                            // Branch over all modification-order-coherent writes for weak atomics,
+                            // running race checking, access history, and clock updates on every branch.
+                            auto applyRead = [&](const auto &entry) {
+                                auto &wkr = s.threads.workers[s.threads.active];
+                                if (entry.hasRelease) {
+                                    if (acq) wkr.clock.acquire(entry.releaseClock);
+                                    else if (!wkr.pendingAcquire) wkr.pendingAcquire = entry.releaseClock;
+                                    else wkr.pendingAcquire->acquire(entry.releaseClock);
                                 }
-                                alt.frames.back().values.insert_or_assign(current, resize(e.value, w));
-                                alt.reschedule = true;
-                                pending.push_back(std::move(alt));
+                                access(p, n, true, false, true, false, false);
+                            };
+                            if (readable.size() > 1) {
+                                State base = s;
+                                for (size_t ri = 1; ri < readable.size(); ++ri) {
+                                    need(pending.size() < maxPaths, "path budget");
+                                    s = base;
+                                    auto e = s.threads.moHistory.at({addr, n})[readable[ri]];
+                                    applyRead(e);
+                                    s.frames.back().values.insert_or_assign(current, resize(e.value, w));
+                                    s.reschedule = true;
+                                    pending.push_back(std::move(s));
+                                }
+                                s = std::move(base);
                             }
-                            const auto &chosen = hist[readable[0]];
-                            auto &wkr = s.threads.workers[s.threads.active];
-                            if (chosen.hasRelease) {
-                                if (acq) wkr.clock.acquire(chosen.releaseClock);
-                                else if (!wkr.pendingAcquire) wkr.pendingAcquire = chosen.releaseClock;
-                                else wkr.pendingAcquire->acquire(chosen.releaseClock);
-                            }
-                            access(p, n, true, false, true, false, false);
+                            auto chosen = s.threads.moHistory.at({addr, n})[readable[0]];
+                            applyRead(chosen);
                             output(resize(chosen.value, w));
                             return true;
                         }
@@ -2375,46 +2455,81 @@ bool Machine::execute(bool inArm) {
     return true;
 }
 
-int Program::driver(const string &name, std::ostream &out) {
-    if (!linked) {
-        if (stats)
-            std::cerr << "llvm link units=" << files.size() << "\n";
-        SMDiagnostic diagnostic;
-        for (const auto &path : files) {
-            auto input = parseIRFile(path,diagnostic,context);
-            if (!input) {
-                diagnostic.print("tmc-ir",errs());
-                return 2;
-            }
-            // Reject definitions of reserved verification assertions/assumptions before linking replaces them.
-            for (auto name : {"__CPROVER_assert","__CPROVER_assume",
-                              "__CPROVER_atomic_begin","__CPROVER_atomic_end",
-                              "__CPROVER_r_ok","__CPROVER_w_ok","__CPROVER_OBJECT_SIZE",
-                              "__CPROVER_POINTER_OFFSET","__CPROVER_SAME_OBJECT","__CPROVER_same_object",
-                              "__CPROVER_LIVE_OBJECT","__CPROVER_live_object",
-                              "__CPROVER_havoc_object","__CPROVER_havoc_slice",
-                              "__CPROVER_is_fresh","__CPROVER_precondition",
-                              "__tmc_assigns_begin","__tmc_assigns_allow","__tmc_assigns_allow_whole","__tmc_assigns_end",
-                              "__tmc.row","\01__tmc.row"}) {
-                auto *symbol = input->getNamedValue(name);
-                if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {
-                    std::cerr << "reserved verification function: " << name << "\n";
-                    return 2;
-                }
-            }
-            if (!linked)
-                linked = std::move(input);
-            else if (Linker::linkModules(*linked,std::move(input)))
-                return 2;
+bool Program::ensureLinked() {
+    if (linked)
+        return true;
+    if (!prelinked.empty()) {
+        auto parsed = parseBitcodeFile(MemoryBufferRef(prelinked, "linked.bc"), context);
+        if (!parsed) {
+            std::string errBuf;
+            raw_string_ostream errStream(errBuf);
+            errStream << toString(parsed.takeError()) << "\n";
+            writeDiag(errBuf);
+            return false;
         }
-        if (!linked || verifyModule(*linked,&errs()))
-            return 2;
+        linked = std::move(*parsed);
+        return true;
     }
+    if (stats)
+        writeDiag("llvm link units=" + std::to_string(files.size()) + "\n");
+    SMDiagnostic diagnostic;
+    for (const auto &path : files) {
+        auto input = parseIRFile(path,diagnostic,context);
+        if (!input) {
+            std::string errBuf;
+            raw_string_ostream errStream(errBuf);
+            diagnostic.print("tmc-ir", errStream);
+            writeDiag(errBuf);
+            return false;
+        }
+        // Reject definitions of reserved verification assertions/assumptions before linking replaces them.
+        for (auto name : {"__CPROVER_assert","__CPROVER_assume",
+                          "__CPROVER_atomic_begin","__CPROVER_atomic_end",
+                          "__CPROVER_r_ok","__CPROVER_w_ok","__CPROVER_OBJECT_SIZE",
+                          "__CPROVER_POINTER_OFFSET","__CPROVER_SAME_OBJECT","__CPROVER_same_object",
+                          "__CPROVER_LIVE_OBJECT","__CPROVER_live_object",
+                          "__CPROVER_havoc_object","__CPROVER_havoc_slice",
+                          "__CPROVER_is_fresh","__CPROVER_precondition",
+                          "__tmc_assigns_begin","__tmc_assigns_allow","__tmc_assigns_allow_whole","__tmc_assigns_end",
+                          "__tmc.row","\01__tmc.row"}) {
+            auto *symbol = input->getNamedValue(name);
+            if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {
+                writeDiag("reserved verification function: " + string(name) + "\n");
+                return false;
+            }
+        }
+        if (!linked)
+            linked = std::move(input);
+        else if (Linker::linkModules(*linked,std::move(input)))
+            return false;
+    }
+    std::string errBuf;
+    raw_string_ostream errStream(errBuf);
+    if (!linked || verifyModule(*linked, &errStream)) {
+        writeDiag(errBuf);
+        return false;
+    }
+    return true;
+}
+
+bool Program::linkToBitcode(std::string &outBitcode) {
+    if (!ensureLinked())
+        return false;
+    SmallVector<char, 0> data;
+    raw_svector_ostream stream(data);
+    WriteBitcodeToFile(*linked, stream);
+    outBitcode.assign(data.data(), data.size());
+    return true;
+}
+
+int Program::driver(const string &name, std::ostream &out) {
+    if (!ensureLinked())
+        return 2;
     // Clone the linked module only for multi-entry runs so internalize and GlobalDCE do not strip other entries.
     auto module = shared ? CloneModule(*linked) : std::move(linked);
     auto *entry = module->getFunction(name);
     if (!entry || entry->isDeclaration()) {
-        std::cerr << "entry not defined: " << name << "\n";
+        writeDiag("entry not defined: " + name + "\n");
         return 2;
     }
     need(!module->getGlobalVariable("llvm.global_ctors") &&
@@ -2436,13 +2551,20 @@ int Program::driver(const string &name, std::ostream &out) {
         inst->replaceAllUsesWith(value);
         inst->eraseFromParent();
     }
-    if (verifyModule(*module, &errs()))
-        return 2;
+    {
+        std::string errBuf;
+        raw_string_ostream errStream(errBuf);
+        if (verifyModule(*module, &errStream)) {
+            writeDiag(errBuf);
+            return 2;
+        }
+    }
     if (stats)
-        std::cerr << "llvm functions=" << count << " retained=" << module->size() << "\n";
+        writeDiag("llvm functions=" + std::to_string(count) + " retained=" + std::to_string(module->size()) + "\n");
     // Line number edits do not affect verification; keep debug locations in the executed IR for counterexamples.
     auto fingerprint = [&] {
         auto copy = CloneModule(*module);
+        copy->setSourceFileName("");
         StripDebugInfo(*copy);
         SmallVector<char, 0> data;
         raw_svector_ostream stream(data);
@@ -2451,7 +2573,7 @@ int Program::driver(const string &name, std::ostream &out) {
     }();
     if (knownSlice(sliceKey(stamp, name, fingerprint))) {
         if (stats)
-            std::cerr << "llvm slice hit\n";
+            writeDiag("llvm slice hit\n");
         out << "HIT " << name << "\n" << fingerprint << "\n";
         return 0;
     }
@@ -2472,7 +2594,7 @@ int ir::Program::runEntry(const std::string &name, std::ostream &out) {
         out << "UNKNOWN " << name << " (" << e.what() << ")\n";
         return 124;
     } catch (const std::exception &e) {
-        std::cerr << "tmc-ir: " << e.what() << "\n";
+        writeDiag(string("tmc-ir: ") + e.what() + "\n");
         return 2;
     }
 }

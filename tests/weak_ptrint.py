@@ -271,4 +271,78 @@ void check(void) {
     pthread_join(a, 0); pthread_join(b, 0); pthread_join(c, 0);
 }""", 0)
 
+# MF-1: Same value written by a release store in prod1 vs a relaxed store in prod2 (not in prod1's release sequence)
+# must not be deduplicated before an acquire fence.
+check("""
+#include <pthread.h>
+#include <stdatomic.h>
+int data = 0;
+atomic_int flag = 0;
+void *prod1(void *p) {
+    (void)p;
+    data = 77;
+    atomic_store_explicit(&flag, 1, memory_order_release);
+    return 0;
+}
+void *prod2(void *p) {
+    (void)p;
+    atomic_store_explicit(&flag, 1, memory_order_relaxed);
+    return 0;
+}
+void *cons(void *p) {
+    (void)p;
+    if (atomic_load_explicit(&flag, memory_order_relaxed) == 1) {
+        atomic_thread_fence(memory_order_acquire);
+        int r = data;
+        __CPROVER_assert(r == 77 || r == 0, "use");
+    }
+    return 0;
+}
+void check(void) {
+    pthread_t t1, t2, t3;
+    pthread_create(&t1, 0, prod1, 0);
+    pthread_create(&t2, 0, prod2, 0);
+    pthread_create(&t3, 0, cons, 0);
+    pthread_join(t1, 0); pthread_join(t2, 0); pthread_join(t3, 0);
+}""", 10, "data race")
+
+# MF-2: Alternative weak-atomic load branch must record atomic read access for race detection
+# (writer happens-before updater via done1, and updater only writes non-atomically when reader observed v == 2).
+check("""
+#include <pthread.h>
+#include <stdatomic.h>
+atomic_int flag = 0;
+atomic_int done1 = 0;
+atomic_int seen2 = 0;
+void *writer(void *p) {
+    (void)p;
+    atomic_store_explicit(&flag, 1, memory_order_relaxed);
+    atomic_store_explicit(&flag, 2, memory_order_relaxed);
+    atomic_store_explicit(&done1, 1, memory_order_release);
+    return 0;
+}
+void *reader(void *p) {
+    (void)p;
+    int v = atomic_load_explicit(&flag, memory_order_relaxed);
+    if (v == 2) {
+        atomic_store_explicit(&seen2, 1, memory_order_relaxed);
+    }
+    return 0;
+}
+void *updater(void *p) {
+    (void)p;
+    if (atomic_load_explicit(&done1, memory_order_acquire) == 1 &&
+        atomic_load_explicit(&seen2, memory_order_relaxed) == 1) {
+        *(int *)&flag = 3;
+    }
+    return 0;
+}
+void check(void) {
+    pthread_t t1, t2, t3;
+    pthread_create(&t1, 0, writer, 0);
+    pthread_create(&t2, 0, reader, 0);
+    pthread_create(&t3, 0, updater, 0);
+    pthread_join(t1, 0); pthread_join(t2, 0); pthread_join(t3, 0);
+}""", 10, "data race")
+
 print("Weak atomics and uintptr_t pointer-int checks passed")

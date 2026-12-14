@@ -39,8 +39,18 @@ TMC="$(pwd)/build/tmc"
 export TMC
 "$TMC" --engine independent -Isrc tests/core.c check_product check_offset check_product_equivalence check_offset_equivalence
 
+# Pre-populate a read-only baseline slice cache so each mutant only re-verifies entries whose IR slice changed.
+shared_cache=$(mktemp -d "${TMPDIR:-/tmp}/tmc-mut-cache.XXXXXX")
+trap 'rm -rf "$shared_cache"' EXIT
+"$TMC" --engine independent --unsigned-overflow-check -Isrc tests/core.c check_stack >/dev/null
+"$TMC" --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset_equivalence check_product_equivalence check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse check_aggregate_bounds check_rwlock_action >/dev/null
+cp -R .tmc/. "$shared_cache/"
+TMC_SHARED_CACHE="$shared_cache"
+TMC_ENTRY_WORKERS=1
+export TMC_SHARED_CACHE TMC_ENTRY_WORKERS
+
 # Mutate the F*-extracted predicate itself and detect mutants via full-input comparison against the old spec.
-tmtc analyze --mutators full --format text -j 6 --timeout 30 \
+tmtc analyze --mutators full --format text -j 6 --timeout 60 \
     --build-cmd '"$CC" -std=c11 -Isrc -fsyntax-only tests/core.c' \
     --test-cmd '"$TMC" --engine independent --unsigned-overflow-check -Isrc tests/core.c check_stack && "$TMC" --engine independent -Isrc tests/core.c check_private_use check_deadline check_acquire check_order check_midpoint check_stop check_widen check_arm check_arm_call check_coefficient check_quotient check_calls check_disjoint check_receipt check_pal_publish check_access check_interval check_offset_equivalence check_product_equivalence check_prefix check_tail check_fits_array check_arg_layout check_odd_inverse check_aggregate_bounds check_rwlock_action' \
     --parse-arg -xc --parse-arg -std=c11 --parse-arg -isysroot --parse-arg "$sdk" src/generated/TmcCore.h

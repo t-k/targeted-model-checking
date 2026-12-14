@@ -155,9 +155,7 @@ class Memory {
                                         ctx.array_sort(address, ctx.bv_sort(8)));
         auto end = resize(size, 32);
         auto tags = z3::const_array(address, ctx.bv_val(0, 132));
-        // Keep the legacy term layout until a heap or large stack object appears; 16 bytes is the max single-load width.
-        uint64_t n;
-        if (!addresses && (kind == Storage::Heap || (kind == Storage::Stack && size.is_numeral_u64(n) && n > 16)))
+        if (!addresses)
             addresses = std::make_shared<Addresses>();
         auto extent = resize(size, 64);
         if (addresses && size.is_numeral() && width(size) != 64)

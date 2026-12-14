@@ -10,6 +10,7 @@
 #include <llvm/Support/VirtualFileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Host.h>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -131,21 +132,87 @@ int main(int argc, char **argv) try {
         identity += digest(read_file(argv[i+1]));
         files.emplace_back(argv[i+1]);
     }
-    ir::Program program(std::move(files),stamp,argv[1],string_view(argv[2])=="1",argc-end>2);
-    for (int i=end; i<argc; i+=2) {
-        std::ofstream report(argv[i+1],std::ios::binary);
-        report.exceptions(std::ios::failbit | std::ios::badbit);
-        if (ir::InputProof(identity, argv[i]).known()) {
-            if (string_view(argv[2])=="1")
-                std::cerr << "clang cached " << argv[i] << '\n';
-            report << "CACHED " << argv[i] << '\n';
+    bool verbose = string_view(argv[2]) == "1";
+    size_t entryCount = static_cast<size_t>((argc - end) / 2);
+    std::vector<int> statuses(entryCount, -1);
+    std::vector<string> outputs(entryCount);
+    std::vector<size_t> pending;
+    for (size_t idx = 0; idx < entryCount; ++idx) {
+        const char *entry = argv[end + 2 * idx];
+        if (ir::InputProof(identity, entry).known()) {
+            if (verbose)
+                std::cerr << "clang cached " << entry << '\n';
+            outputs[idx] = string("CACHED ") + entry + "\n";
         } else {
-            std::ostringstream text;
-            int status = program.runEntry(argv[i],text);
-            if (status == 2)
-                return 2;
-            report << status << '\n' << text.str();
+            pending.push_back(idx);
         }
+    }
+    bool serialEntries = mode && string_view(mode) == "serial";
+    size_t entryWorkers = 1;
+    if (!serialEntries && pending.size() >= 2) {
+        entryWorkers = std::min<size_t>(pending.size(), std::min<size_t>(ir::workers(pending.size(), false), 4));
+        if (const char *env = getenv("TMC_ENTRY_WORKERS"); env && *env) {
+            char *tail = nullptr;
+            unsigned long parsed = std::strtoul(env, &tail, 10);
+            if (tail && *tail == '\0' && parsed >= 1)
+                entryWorkers = std::min<size_t>(pending.size(), static_cast<size_t>(parsed));
+        }
+    }
+    if (entryWorkers <= 1) {
+        if (!pending.empty()) {
+            ir::Program program(std::move(files), stamp, argv[1], verbose, pending.size() > 1);
+            for (size_t idx : pending) {
+                std::ostringstream text;
+                statuses[idx] = program.runEntry(argv[end + 2 * idx], text);
+                if (statuses[idx] == 2)
+                    return 2;
+                outputs[idx] = text.str();
+            }
+        }
+    } else {
+        std::string linkedBitcode;
+        {
+            ir::Program linker(std::move(files), stamp, argv[1], verbose, true);
+            if (!linker.linkToBitcode(linkedBitcode))
+                return 2;
+        }
+        std::atomic<size_t> next{0};
+        std::atomic<bool> fatal{false};
+        llvm::StdThreadPool pool(llvm::hardware_concurrency(entryWorkers));
+        std::vector<std::shared_future<void>> tasks;
+        tasks.reserve(entryWorkers);
+        for (size_t w = 0; w < entryWorkers; ++w) {
+            tasks.push_back(pool.async([&] {
+                ir::Program program(ir::Program::FromBitcode{}, linkedBitcode, stamp, argv[1], verbose, true);
+                while (!fatal.load(std::memory_order_relaxed)) {
+                    size_t pos = next.fetch_add(1, std::memory_order_relaxed);
+                    if (pos >= pending.size())
+                        break;
+                    size_t idx = pending[pos];
+                    std::ostringstream text;
+                    int st = program.runEntry(argv[end + 2 * idx], text);
+                    statuses[idx] = st;
+                    outputs[idx] = text.str();
+                    if (st == 2) {
+                        fatal.store(true, std::memory_order_relaxed);
+                        break;
+                    }
+                }
+            }));
+        }
+        pool.wait();
+        for (auto &task : tasks)
+            task.get();
+        if (fatal.load(std::memory_order_relaxed))
+            return 2;
+    }
+    for (size_t idx = 0; idx < entryCount; ++idx) {
+        std::ofstream report(argv[end + 2 * idx + 1], std::ios::binary);
+        report.exceptions(std::ios::failbit | std::ios::badbit);
+        if (statuses[idx] == -1)
+            report << outputs[idx];
+        else
+            report << statuses[idx] << '\n' << outputs[idx];
         report.close();
     }
     return 0;
