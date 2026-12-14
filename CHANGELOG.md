@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-14
+
+### Added
+
+- `--unsigned-overflow-check` CLI flag to report unsigned integer wraparound (addition, subtraction, multiplication) as `FAIL` via Clang UBSan (`-fsanitize=unsigned-integer-overflow`).
+- Parallel multi-entry verification in `tmc-clang` (links and verifies bitcode once on the main thread, then dispatches uncached entries across independent worker `LLVMContext`s, tunable via `TMC_ENTRY_WORKERS`).
+- Optional trusted read-only shared slice cache (`TMC_SHARED_CACHE`) with directory-independent IR slice fingerprinting for fast cross-worktree and mutation-testing reuse.
+- Lean 4–verified symbolic-divisor unsigned remainder over-approximation (`Tmc.Memory.uremRelaxation`) and hybrid bounded-`rlimit` / non-incremental Z3 fallback for linear bitvector queries.
+
+### Changed
+
+- Self-hosted repository verification targets (`make core-check`, `make proof`, and `make mutation-ir`) on `tmc --engine independent` instead of CBMC.
+- Enabled concrete pointer decode caching (`TmcCore_access`) for small stack objects (`<= 16` bytes) and switched state deduplication (`Seen`) from `std::set` to an exact-equality hash table.
+
+### Fixed
+
+- Included weak-memory modification-order history (`moHistory`), fence clocks (`releaseFence`, `pendingAcquire`), pointer-int provenance bounds, and frame undef/once state in `Seen::duplicate()` so distinct weak-memory states are never merged.
+- Recorded atomic read accesses, race checks, and clock updates on alternative modification-order load branches as well as the primary branch.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
