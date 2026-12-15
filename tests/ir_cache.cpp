@@ -38,4 +38,15 @@ int main() {
     publish(record, "broken");
     test(hit, false);
     fs::remove(record);
+    // Qualified verdict markers must authenticate the qualifier and reject mismatches.
+    string qhash(64, 'c');
+    test("PASS check ()\n" + qhash + "\n", false);
+    test("PASS check (garbage)\n" + qhash + "\n", false);
+    test("PASS check (bounded, unwind=0)\n" + qhash + "\n", false);
+    test("PASS check (vacuous)\n" + qhash + "\n", true);
+    test("HIT check (vacuous)\n" + qhash + "\n", true);
+    test("HIT check (inductive)\n" + qhash + "\n", false);
+    test("HIT check\n" + qhash + "\n", false);
+    auto qkey = ir::sliceKey(ir::engineStamp(engine.path, "8"), "check", qhash);
+    fs::remove(fs::path(".tmc") / (qkey + ".slice"));
 }

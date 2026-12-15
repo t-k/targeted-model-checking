@@ -1,0 +1,15 @@
+Topic	Engine	Induct	Cache	Outcome
+quant_sign	independent	off	cold	fail
+quant_sign	auto	off	cold	fail
+quant_prec	independent	off	cold	unknown
+bcmp	independent	off	cold	fail
+bcmp	auto	off	cold	fail
+verdict	independent	on	cold	pass_inductive
+verdict	independent	on	hit	pass_inductive
+verdict	independent	off	cold	pass_bounded
+verdict	independent	off	cold	pass_vacuous
+verdict	independent	off	hit	pass_vacuous
+verdict	native	on	cold	pass_inductive
+verdict	native	on	hit	pass_inductive
+verdict	native	off	cold	pass_vacuous
+verdict	native	off	hit	pass_vacuous

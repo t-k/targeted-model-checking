@@ -358,6 +358,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/intrinsics.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover_contracts.py
+	python3 tests/verdict_soundness.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/weak_ptrint.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/advanced_c.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/stdlib.py

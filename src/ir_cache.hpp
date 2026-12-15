@@ -1,4 +1,5 @@
 #pragma once
+#include "ir_batch.hpp"
 #include "ir_identity.hpp"
 #include "generated/TmcCore.h"
 
@@ -10,17 +11,19 @@ inline string sliceKey(const string &stamp, const string &entry,
 
 // TMC_SHARED_CACHE is an optional trusted read-only directory of precomputed slice markers.
 // Valid shared markers are copied into local .tmc so parent verification never fails if the shared directory changes.
-inline bool knownSlice(const string &key) {
-    auto expected = digest("pass:" + key);
+inline bool knownSlice(const string &key, string *qualifierOut = nullptr) {
     auto path = fs::path(".tmc") / (key + ".slice");
-    if (fs::exists(path) && read_file(path) == expected)
+    if (fs::exists(path) && matchProofMarker(read_file(path), "pass", key, qualifierOut))
         return true;
     if (const char *shared = getenv("TMC_SHARED_CACHE"); shared && *shared) {
         try {
             auto sp = fs::path(shared) / (key + ".slice");
-            if (fs::exists(sp) && read_file(sp) == expected) {
-                publish(path, expected);
-                return true;
+            if (fs::exists(sp)) {
+                auto content = read_file(sp);
+                if (matchProofMarker(content, "pass", key, qualifierOut)) {
+                    publish(path, content);
+                    return true;
+                }
             }
         } catch (...) {
             return false;
@@ -31,13 +34,14 @@ inline bool knownSlice(const string &key) {
 
 // Only the driver publishes results after confirming the verifier exited cleanly.
 inline bool acceptSlice(string &report, const string &stamp, const string &entry,
-                        bool commit = true) {
+                        bool commit = true, string *qualifierOut = nullptr) {
     auto split = report.find('\n');
     if (split == string::npos)
         return false;
     auto verdict = report.substr(0, split);
-    bool hit = verdict == "HIT " + entry;
-    bool pass = verdict == "PASS " + entry;
+    string qualifier;
+    bool hit = parseVerdictLine(verdict, "HIT " + entry, &qualifier);
+    bool pass = !hit && parseVerdictLine(verdict, "PASS " + entry, &qualifier);
     auto suffix = report.substr(split + 1);
     if (suffix.size() != 65 || suffix.back() != '\n')
         return false;
@@ -45,12 +49,16 @@ inline bool acceptSlice(string &report, const string &stamp, const string &entry
     if (suffix.find_first_not_of("0123456789abcdef") != string::npos)
         return false;
     auto key = sliceKey(stamp, entry, suffix);
-    auto decision = TmcCore_receipt(pass,hit,hit && knownSlice(key),commit);
+    string cachedQual;
+    bool knownMatch = hit && knownSlice(key, &cachedQual) && cachedQual == qualifier;
+    auto decision = TmcCore_receipt(pass, hit, knownMatch, commit);
     if (!decision)
         return false;
-    if (decision==2) {
-        publish(fs::path(".tmc") / (key + ".slice"), digest("pass:" + key));
+    if (decision == 2) {
+        publish(fs::path(".tmc") / (key + ".slice"), formatProofMarker("pass", key, qualifier));
     }
+    if (qualifierOut)
+        *qualifierOut = std::move(qualifier);
     report.resize(split + 1);
     return true;
 }

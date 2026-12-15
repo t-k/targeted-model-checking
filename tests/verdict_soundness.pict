@@ -1,0 +1,13 @@
+Topic: quant_sign, quant_prec, bcmp, verdict
+Engine: independent, auto, native
+Induct: off, on
+Cache: cold, hit
+Outcome: pass_inductive, pass_bounded, pass_vacuous, fail, unknown
+
+IF [Topic] IN {"quant_sign", "quant_prec", "bcmp"} THEN [Engine] <> "native";
+IF [Topic] IN {"quant_sign", "quant_prec", "bcmp"} THEN [Induct] = "off" AND [Cache] = "cold";
+IF [Topic] = "quant_sign" THEN [Outcome] IN {"fail", "pass_bounded"};
+IF [Topic] = "quant_prec" THEN [Outcome] = "unknown" AND [Engine] = "independent";
+IF [Topic] = "bcmp" THEN [Outcome] IN {"fail", "pass_bounded"};
+IF [Topic] = "verdict" THEN [Outcome] IN {"pass_inductive", "pass_bounded", "pass_vacuous"};
+IF [Outcome] = "pass_inductive" THEN [Induct] = "on";

@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "ir_batch.hpp"
 #include <cerrno>
 #include <cstdlib>
 #include <z3.h>
@@ -33,17 +34,52 @@ inline string engineStamp(const fs::path &engine, const string &bound) {
 
 inline string inputPrefix(const string &stamp) { return "tmc-ir-v1" + stamp; }
 
+// Encode/decode an authenticated cache marker with an optional verdict qualifier.
+inline string formatProofMarker(const string &tag, const string &key, const string &qualifier = {}) {
+    if (qualifier.empty())
+        return digest(tag + ":" + key);
+    return digest(tag + ":" + key + ":" + qualifier) + "\n" + qualifier + "\n";
+}
+
+inline bool matchProofMarker(const string &content, const string &tag, const string &key,
+                             string *qualifierOut = nullptr) {
+    if (content == digest(tag + ":" + key)) {
+        if (qualifierOut)
+            qualifierOut->clear();
+        return true;
+    }
+    auto nl = content.find('\n');
+    if (nl == string::npos || content.size() <= nl + 2 || content.back() != '\n')
+        return false;
+    auto mac = content.substr(0, nl);
+    auto qual = content.substr(nl + 1, content.size() - nl - 2);
+    if (!validVerdictQualifier(qual))
+        return false;
+    if (mac != digest(tag + ":" + key + ":" + qual))
+        return false;
+    if (qualifierOut)
+        *qualifierOut = std::move(qual);
+    return true;
+}
+
 // Keep separate pass records per entry point even for the same sequence of translation units.
 struct InputProof {
     fs::path file;
+    string key;
     string marker;
 
     InputProof(const string &identity, const string &entry) {
-        auto key = digest(identity + digest(entry));
+        key = digest(identity + digest(entry));
         file = fs::path(".tmc") / (key + ".ir");
-        marker = digest("pass:" + key);
+        marker = formatProofMarker("pass", key);
     }
 
-    bool known() const { return fs::exists(file) && read_file(file) == marker; }
+    bool known(string *qualifierOut = nullptr) const {
+        return fs::exists(file) && matchProofMarker(read_file(file), "pass", key, qualifierOut);
+    }
+
+    void save(const string &qualifier = {}) const {
+        publish(file, formatProofMarker("pass", key, qualifier));
+    }
 };
 } // namespace ir

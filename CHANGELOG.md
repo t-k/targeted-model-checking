@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-15
+
+### Added
+
+- Explicit verdict qualifiers on all passing and cached-hit output lines (`PASS <entry> (<qualifier>)` / `HIT <entry> (<qualifier>)`), distinguishing:
+  - `(inductive)`: proved by inductive summarization (`--induct`) with at least one feasible loop proved inductively and no bounded-unwind fallback.
+  - `(bounded, unwind=N)`: no counterexample found within unwind bound `N`.
+  - `(vacuous)`: contradictory assumptions left zero feasible execution paths and zero feasibly reached assertions.
+- Public-binary regression suite (`tests/verdict_soundness.py` with PICT matrix `tests/verdict_soundness.pict` / `tests/verdict_soundness.seed.tsv`) covering quantifier signed/unsigned conversions, operator precedence, `bcmp` return values, and all verdict qualifiers (cold and cached), wired into both Linux x86_64 and macOS arm64 CI jobs alongside `build/ir_cache`.
+
+### Changed
+
+- `PASS <entry>` and `HIT <entry>` output lines now append ` (inductive)`, ` (bounded, unwind=N)`, or ` (vacuous)` across all engines (`native`, `llvm`/`independent`, `cbmc`/`smt`, and `auto`). Scripts matching the exact line `PASS <entry>` should match the prefix `PASS <entry>` or parse the parenthesized qualifier.
+- Cache markers (`.ir`, `.slice`, `.native`) now bind and validate the canonical verdict qualifier in their integrity digest so `HIT` preserves the exact qualifier and rejects malformed or mismatched records.
+- Unsupported `__CPROVER_forall` / `__CPROVER_exists` forms (such as lower-precedence `||` operators, chained comparisons, floating-point or `>64`-bit bounds, macro-defined bounds, bounds referencing the quantified variable, or non-pure short-circuited bounds) now lower to `__tmc_unsupported_quantifier()` and report `UNKNOWN <entry> (unsupported quantifier)` (exit `124`, with automatic CBMC fallback under `--engine auto`) instead of misparsing or failing with a Clang syntax error.
+
+### Fixed
+
+- **P1 (Quantifier signed/unsigned conversion)**: `lowerBoundedQuantifier` (`src/cprover_contracts.hpp`) now evaluates lower and upper bounds using C's usual arithmetic conversions against the bound variable type (`__typeof__((bound) + ((T)0))`). For `unsigned i`, `(-1 <= i && i < 1) && i == 0` now converts `-1` to `UINT_MAX` and correctly fails instead of clamping the lower bound to `0` and falsely passing, while `unsigned char i` continues to promote to `int` per C11.
+- **P1 (Quantifier operator precedence)**: `collectAnd` and relational bound extraction in `src/cprover_contracts.hpp` now respect C operator precedence (refusing to split across `||`, `?:`, assignment, `,`, `==`/`!=`, bitwise `&`/`^`/`|`, or chained comparisons) and track nested `()`/`{}`/`[]`/strings/comments when locating `==>` and lowering nested quantifiers.
+- **P1 (`bcmp` return value)**: `bcmp` in `src/ir.cpp` now returns an unconstrained non-zero 32-bit integer (`cmp == 0 || nonZero != 0`) when buffers differ instead of forcing odd values (`| 1`), so assertions requiring odd return values (e.g. `(bcmp("c", "a", 1) & 1) != 0`) correctly fail.
+
 ## [0.7.0] - 2026-12-15
 
 ### Added

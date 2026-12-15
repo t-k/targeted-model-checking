@@ -132,10 +132,10 @@ inline Range arithmetic(const string &op, Range a, Range b) {
 }
 
 struct Report {
-    string name, key, trace;
-    bool hit = false;
-    unsigned grids = 0, prefixes = 0, queries = 0, intervals = 0, joins = 0, loops = 0, quadratic = 0, arrays = 0,
-             simplified = 0;
+    string name, key, trace, qualifier;
+    bool hit = false, vacuous = false;
+    unsigned grids = 0, prefixes = 0, queries = 0, intervals = 0, joins = 0, loops = 0, inducted = 0,
+             quadratic = 0, arrays = 0, simplified = 0;
 };
 
 class Executor : public Cursor {
@@ -187,6 +187,7 @@ class Executor : public Cursor {
     z3::expr path;
     Report &report;
     bool active, induct, int_main = false;
+    bool sawAssume = false, feasibleAssert = false;
     bool hasDivision = false;
     bool probe = false, firstTrial = false;
     uint64_t stores = 0;
@@ -406,6 +407,21 @@ class Executor : public Cursor {
         require(message[0] == '"');
         expect(")");
         expect(";");
+        if (active && !probe && !feasibleAssert) {
+            if (!sawAssume && path.is_true()) {
+                feasibleAssert = true;
+            } else {
+                auto &s = smt();
+                s.push();
+                s.add(path);
+                auto st = s.check();
+                s.pop();
+                if (st == z3::unknown)
+                    throw Unsupported{};
+                if (st == z3::sat)
+                    feasibleAssert = true;
+            }
+        }
         verify(pred.bits != bv(0), message, pred.range.lo > 0);
     }
     void branch(unsigned depth) {
@@ -474,8 +490,10 @@ class Executor : public Cursor {
                 auto a = expression();
                 expect(")");
                 expect(";");
-                if (active)
+                if (active) {
+                    sawAssume = true;
                     smt().add(a.bits != bv(0));
+                }
                 continue;
             }
             if (take("unsigned")) {
@@ -552,6 +570,13 @@ class Executor : public Cursor {
         expect(")");
         block(0);
         require(pos == tokens.size());
+        if (active && report.trace.empty() && sawAssume && !feasibleAssert && solver) {
+            auto st = smt().check();
+            if (st == z3::unknown)
+                throw Unsupported{};
+            if (st == z3::unsat)
+                report.vacuous = true;
+        }
     }
 };
 
@@ -774,6 +799,19 @@ inline void Executor::loop(bool counted, unsigned depth) {
         run();
         path = outer;
         ++report.loops;
+        bool loopFeasible = true;
+        if (active && sawAssume) {
+            auto &s = smt();
+            s.push();
+            s.add(outer && z3::ult(bv(0), n));
+            auto st = s.check();
+            s.pop();
+            if (st == z3::unknown)
+                throw Unsupported{};
+            loopFeasible = (st == z3::sat);
+        }
+        if (loopFeasible)
+            ++report.inducted;
         report.quadratic += quadratic;
     }
     arrays = std::move(finalArrays);
@@ -826,7 +864,21 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
         }
         r.key = digest(base + digest(normalized));
         auto file = fs::path(".tmc") / (r.key + ".native");
-        r.hit = selected && fs::exists(file) && read_file(file) == digest("safe:" + r.key);
+        r.hit = false;
+        if (selected && fs::exists(file)) {
+            auto content = read_file(file);
+            auto nl = content.find('\n');
+            if (nl != string::npos && content.size() > nl + 2 && content.back() == '\n') {
+                auto mac = content.substr(0, nl);
+                auto qual = content.substr(nl + 1, content.size() - nl - 2);
+                bool validQual = qual == "inductive" || qual == "vacuous" ||
+                                 qual == "bounded, unwind=" + std::to_string(bound);
+                if (validQual && mac == digest("safe:" + r.key + ":" + qual)) {
+                    r.hit = true;
+                    r.qualifier = std::move(qual);
+                }
+            }
+        }
         if (!r.hit)
             Executor(body, ctx, r, selected, induction, bound).execute();
     }
@@ -837,9 +889,14 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
             std::cout << "FAIL " << name << '\n' << r.trace;
             status = 10;
         } else {
-            if (!r.hit)
-                publish(fs::path(".tmc") / (r.key + ".native"), digest("safe:" + r.key));
-            std::cout << (r.hit ? "HIT " : "PASS ") << name << '\n';
+            if (!r.hit) {
+                r.qualifier = r.vacuous ? "vacuous"
+                            : (induction && r.inducted > 0) ? "inductive"
+                            : "bounded, unwind=" + std::to_string(bound);
+                publish(fs::path(".tmc") / (r.key + ".native"),
+                        digest("safe:" + r.key + ":" + r.qualifier) + "\n" + r.qualifier + "\n");
+            }
+            std::cout << (r.hit ? "HIT " : "PASS ") << name << " (" << r.qualifier << ")\n";
         }
         if (stats)
             std::cerr << "native " << name << " queries=" << r.queries << " interval=" << r.intervals

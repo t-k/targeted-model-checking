@@ -174,13 +174,33 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
             return q;
         q.type = trim(decl.substr(0, vstart));
         q.var = decl.substr(vstart, end - vstart);
-        // Find top-level `==>` in expr if present.
-        int pdepth = 0;
+        // Find top-level `==>` in expr if present (tracking (), {}, [], strings, and comments).
+        int pdepth = 0, bdepth = 0, sdepth = 0;
         size_t impPos = std::string::npos;
         for (size_t i = 0; i + 2 < expr.size(); ++i) {
-            if (expr[i] == '(') ++pdepth;
-            else if (expr[i] == ')') --pdepth;
-            else if (pdepth == 0 && expr[i] == '=' && expr[i + 1] == '=' && expr[i + 2] == '>') {
+            char c = expr[i];
+            if (c == '"' || c == '\'') {
+                char quote = c;
+                ++i;
+                while (i < expr.size() && expr[i] != quote) {
+                    if (expr[i] == '\\' && i + 1 < expr.size()) ++i;
+                    ++i;
+                }
+            } else if (i + 1 < expr.size() && c == '/' && expr[i + 1] == '/') {
+                i += 2;
+                while (i < expr.size() && expr[i] != '\n') ++i;
+            } else if (i + 1 < expr.size() && c == '/' && expr[i + 1] == '*') {
+                i += 2;
+                while (i + 1 < expr.size() && !(expr[i] == '*' && expr[i + 1] == '/')) ++i;
+                if (i + 1 < expr.size()) ++i;
+            } else if (c == '(') ++pdepth;
+            else if (c == ')') --pdepth;
+            else if (c == '{') ++bdepth;
+            else if (c == '}') --bdepth;
+            else if (c == '[') ++sdepth;
+            else if (c == ']') --sdepth;
+            else if (pdepth == 0 && bdepth == 0 && sdepth == 0 &&
+                     expr[i] == '=' && expr[i + 1] == '=' && expr[i + 2] == '>') {
                 impPos = i;
                 break;
             }
@@ -291,17 +311,86 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
                 e = trim(e.substr(1, e.size() - 2));
             return e;
         };
-        // Recursively flatten nested `&&` clauses (including parenthesized ones).
+        // Skip string/char literals and comments when scanning C expressions.
+        auto skipLiteralOrComment = [](const std::string &e, size_t k) -> size_t {
+            if (e[k] == '"' || e[k] == '\'') {
+                char quote = e[k];
+                ++k;
+                while (k < e.size() && e[k] != quote) {
+                    if (e[k] == '\\' && k + 1 < e.size()) ++k;
+                    ++k;
+                }
+                return k;
+            }
+            if (k + 1 < e.size() && e[k] == '/' && e[k + 1] == '/') {
+                k += 2;
+                while (k < e.size() && e[k] != '\n') ++k;
+                return k;
+            }
+            if (k + 1 < e.size() && e[k] == '/' && e[k + 1] == '*') {
+                k += 2;
+                while (k + 1 < e.size() && !(e[k] == '*' && e[k + 1] == '/')) ++k;
+                if (k + 1 < e.size()) ++k;
+                return k;
+            }
+            return k;
+        };
+        // Check whether `expr` has any top-level operator with lower precedence than `&&`
+        // (`||`, `?:`, assignment, `,`).
+        auto hasLowerThanAnd = [&](const std::string &expr) -> bool {
+            int pd = 0, bd = 0, sd = 0;
+            for (size_t k = 0; k < expr.size(); ++k) {
+                size_t next = skipLiteralOrComment(expr, k);
+                if (next != k) { k = next; continue; }
+                char c = expr[k];
+                if (c == '(') ++pd;
+                else if (c == ')') --pd;
+                else if (c == '{') ++bd;
+                else if (c == '}') --bd;
+                else if (c == '[') ++sd;
+                else if (c == ']') --sd;
+                else if (pd == 0 && bd == 0 && sd == 0) {
+                    if (c == ',' || c == '?' || c == ':')
+                        return true;
+                    if (c == '|' && k + 1 < expr.size() && expr[k + 1] == '|')
+                        return true;
+                    if (c == '=') {
+                        char prev = k > 0 ? expr[k - 1] : '\0';
+                        char nxt = k + 1 < expr.size() ? expr[k + 1] : '\0';
+                        // Ignore `==`, `!=`, `<=`, `>=`; reject assignment `=`, `+=`, `&=`, etc.
+                        if (nxt != '=' && prev != '=' && prev != '!' && prev != '<' && prev != '>')
+                            return true;
+                    }
+                }
+            }
+            return false;
+        };
+        // Recursively flatten nested `&&` clauses (including parenthesized ones),
+        // refusing to split across any lower-precedence top-level operator.
         std::vector<std::string> clauses;
         auto collectAnd = [&](auto &self, std::string expr) -> void {
             expr = stripParens(expr);
-            int pd = 0;
+            if (expr.empty())
+                return;
+            if (hasLowerThanAnd(expr)) {
+                clauses.push_back(expr);
+                return;
+            }
+            int pd = 0, bd = 0, sd = 0;
             size_t st = 0;
             bool split = false;
-            for (size_t k = 0; k + 1 < expr.size(); ++k) {
-                if (expr[k] == '(') ++pd;
-                else if (expr[k] == ')') --pd;
-                else if (pd == 0 && expr[k] == '&' && expr[k + 1] == '&') {
+            for (size_t k = 0; k < expr.size(); ++k) {
+                size_t next = skipLiteralOrComment(expr, k);
+                if (next != k) { k = next; continue; }
+                char c = expr[k];
+                if (c == '(') ++pd;
+                else if (c == ')') --pd;
+                else if (c == '{') ++bd;
+                else if (c == '}') --bd;
+                else if (c == '[') ++sd;
+                else if (c == ']') --sd;
+                else if (pd == 0 && bd == 0 && sd == 0 &&
+                         c == '&' && k + 1 < expr.size() && expr[k + 1] == '&') {
                     self(self, expr.substr(st, k - st));
                     st = k + 2;
                     ++k;
@@ -310,49 +399,166 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
             }
             if (split)
                 self(self, expr.substr(st));
-            else if (!expr.empty())
+            else
                 clauses.push_back(expr);
         };
         collectAnd(collectAnd, rangeSrc);
-        std::string lo, hi;
-        bool hiInclusive = false;
-        std::vector<std::string> rest;
-        for (auto &cl : clauses) {
-            // Try matching `A <= var`, `var >= A`, `var < B`, `var <= B`.
-            auto findOp = [&](const std::string &op) -> size_t {
-                int d = 0;
-                for (size_t k = 0; k + op.size() <= cl.size(); ++k) {
-                    if (cl[k] == '(') ++d;
-                    else if (cl[k] == ')') --d;
-                    else if (d == 0 && cl.compare(k, op.size(), op) == 0) {
-                        if (op.size() == 1 && ((k + 1 < cl.size() && cl[k + 1] == '=') ||
-                                               (k > 0 && (cl[k - 1] == '<' || cl[k - 1] == '>' || cl[k - 1] == '=' || cl[k - 1] == '!'))))
-                            continue;
-                        return k;
+        // Collect all `#define` macro names in `src` so macro-expanded bounds (which can
+        // hide `q.var`, lower-precedence operators, or side effects) are conservatively
+        // rejected as UNKNOWN rather than misparsed pre-preprocessing.
+        auto collectDefinedMacros = [&]() -> std::vector<std::string> {
+            std::vector<std::string> macros;
+            size_t pos = 0;
+            while (pos < src.size()) {
+                size_t nl = src.find('\n', pos);
+                size_t lineEnd = nl == std::string::npos ? src.size() : nl;
+                size_t p = pos;
+                while (p < lineEnd && std::isspace(static_cast<unsigned char>(src[p]))) ++p;
+                if (p < lineEnd && src[p] == '#') {
+                    ++p;
+                    while (p < lineEnd && std::isspace(static_cast<unsigned char>(src[p]))) ++p;
+                    if (p + 6 <= lineEnd && src.compare(p, 6, "define") == 0 &&
+                        (p + 6 == lineEnd || std::isspace(static_cast<unsigned char>(src[p + 6])))) {
+                        p += 6;
+                        while (p < lineEnd && std::isspace(static_cast<unsigned char>(src[p]))) ++p;
+                        size_t nameStart = p;
+                        while (p < lineEnd && isIdent(src[p])) ++p;
+                        if (p > nameStart)
+                            macros.push_back(src.substr(nameStart, p - nameStart));
                     }
                 }
-                return std::string::npos;
-            };
-            size_t p;
-            if ((p = findOp("<=")) != std::string::npos) {
-                auto lhs = trim(cl.substr(0, p)), rhs = trim(cl.substr(p + 2));
-                if (rhs == q.var && lo.empty()) { lo = lhs; continue; }
-                if (lhs == q.var && hi.empty()) { hi = rhs; hiInclusive = true; continue; }
-            } else if ((p = findOp(">=")) != std::string::npos) {
-                auto lhs = trim(cl.substr(0, p)), rhs = trim(cl.substr(p + 2));
-                if (lhs == q.var && lo.empty()) { lo = rhs; continue; }
-                if (rhs == q.var && hi.empty()) { hi = lhs; hiInclusive = true; continue; }
-            } else if ((p = findOp("<")) != std::string::npos) {
-                auto lhs = trim(cl.substr(0, p)), rhs = trim(cl.substr(p + 1));
-                if (lhs == q.var && hi.empty()) { hi = rhs; hiInclusive = false; continue; }
-            } else if ((p = findOp(">")) != std::string::npos) {
-                auto lhs = trim(cl.substr(0, p)), rhs = trim(cl.substr(p + 1));
-                if (rhs == q.var && hi.empty()) { hi = lhs; hiInclusive = false; continue; }
+                if (nl == std::string::npos) break;
+                pos = nl + 1;
             }
+            return macros;
+        };
+        auto definedMacros = collectDefinedMacros();
+        auto unsafeBound = [&](const std::string &expr) -> bool {
+            for (size_t k = 0; k < expr.size(); ++k) {
+                size_t next = skipLiteralOrComment(expr, k);
+                if (next != k) { k = next; continue; }
+                if (isIdent(expr[k])) {
+                    size_t j = k;
+                    while (j < expr.size() && isIdent(expr[j])) ++j;
+                    auto tok = expr.substr(k, j - k);
+                    if (tok == q.var)
+                        return true;
+                    for (const auto &m : definedMacros)
+                        if (tok == m)
+                            return true;
+                    k = j - 1;
+                }
+            }
+            return false;
+        };
+        // Check whether a clause has any top-level operator of lower precedence than relational
+        // (`==`, `!=`, `&`, `^`, `|`, `&&`, `||`, `?:`, assignment, `,`) or more than one relational op.
+        auto findUniqueRelational = [&](const std::string &cl, std::string &opOut, size_t &posOut) -> bool {
+            int pd = 0, bd = 0, sd = 0;
+            size_t foundPos = std::string::npos;
+            std::string foundOp;
+            for (size_t k = 0; k < cl.size(); ++k) {
+                size_t next = skipLiteralOrComment(cl, k);
+                if (next != k) { k = next; continue; }
+                char c = cl[k];
+                if (c == '(') ++pd;
+                else if (c == ')') --pd;
+                else if (c == '{') ++bd;
+                else if (c == '}') --bd;
+                else if (c == '[') ++sd;
+                else if (c == ']') --sd;
+                else if (pd == 0 && bd == 0 && sd == 0) {
+                    char nxt = k + 1 < cl.size() ? cl[k + 1] : '\0';
+                    if (c == ',' || c == '?' || c == ':' || c == '^' || c == '|')
+                        return false;
+                    if (c == '&')
+                        return false;
+                    if (c == '=' || (c == '!' && nxt == '='))
+                        return false;
+                    if (c == '<' || c == '>') {
+                        // Skip shift operators `<<`, `>>` and arrow `->`.
+                        if (c == '<' && nxt == '<') { ++k; continue; }
+                        if (c == '>' && nxt == '>') { ++k; continue; }
+                        if (c == '>' && k > 0 && cl[k - 1] == '-') continue;
+                        if (foundPos != std::string::npos)
+                            return false; // Chained comparison like `a < i < b`
+                        foundPos = k;
+                        if (nxt == '=') {
+                            foundOp = cl.substr(k, 2);
+                            ++k;
+                        } else {
+                            foundOp = cl.substr(k, 1);
+                        }
+                    }
+                }
+            }
+            if (foundPos == std::string::npos)
+                return false;
+            opOut = foundOp;
+            posOut = foundPos;
+            return true;
+        };
+        auto isPureAtom = [&](std::string e) -> bool {
+            e = stripParens(e);
+            if (e.empty()) return false;
+            size_t pos = 0;
+            bool signedLit = false;
+            if (e[pos] == '+' || e[pos] == '-') {
+                signedLit = true;
+                ++pos;
+            }
+            if (pos >= e.size()) return false;
+            if (std::isdigit(static_cast<unsigned char>(e[pos]))) {
+                // Simple integer literal (reject floating-point `.`, `e`/`E`/`p`/`P` outside hex).
+                bool hex = pos + 1 < e.size() && e[pos] == '0' && (e[pos + 1] == 'x' || e[pos + 1] == 'X');
+                for (size_t k = pos; k < e.size(); ++k) {
+                    char ch = e[k];
+                    if (ch == '.') return false;
+                    if (!hex && (ch == 'e' || ch == 'E')) return false;
+                    if (hex && (ch == 'p' || ch == 'P')) return false;
+                    if (!std::isalnum(static_cast<unsigned char>(ch))) return false;
+                }
+                return true;
+            }
+            if (!signedLit && (std::isalpha(static_cast<unsigned char>(e[pos])) || e[pos] == '_')) {
+                for (size_t k = pos; k < e.size(); ++k)
+                    if (!isIdent(e[k])) return false;
+                return true;
+            }
+            return false;
+        };
+        std::string lo, hi;
+        bool hiInclusive = false;
+        bool seenClause = false;
+        std::vector<std::string> rest;
+        for (auto &rawCl : clauses) {
+            auto cl = stripParens(rawCl);
+            std::string op;
+            size_t p = std::string::npos;
+            if (findUniqueRelational(cl, op, p)) {
+                auto lhs = trim(cl.substr(0, p));
+                auto rhs = trim(cl.substr(p + op.size()));
+                auto canHoist = [&](const std::string &boundExpr) {
+                    return rest.empty() && (!seenClause || isPureAtom(boundExpr));
+                };
+                if (op == "<=") {
+                    if (rhs == q.var && lo.empty() && !unsafeBound(lhs) && canHoist(lhs)) { lo = lhs; seenClause = true; continue; }
+                    if (lhs == q.var && hi.empty() && !unsafeBound(rhs) && canHoist(rhs)) { hi = rhs; hiInclusive = true; seenClause = true; continue; }
+                } else if (op == ">=") {
+                    if (lhs == q.var && lo.empty() && !unsafeBound(rhs) && canHoist(rhs)) { lo = rhs; seenClause = true; continue; }
+                    if (rhs == q.var && hi.empty() && !unsafeBound(lhs) && canHoist(lhs)) { hi = lhs; hiInclusive = true; seenClause = true; continue; }
+                } else if (op == "<") {
+                    if (lhs == q.var && hi.empty() && !unsafeBound(rhs) && canHoist(rhs)) { hi = rhs; hiInclusive = false; seenClause = true; continue; }
+                } else if (op == ">") {
+                    if (rhs == q.var && hi.empty() && !unsafeBound(lhs) && canHoist(lhs)) { hi = lhs; hiInclusive = false; seenClause = true; continue; }
+                }
+            }
+            seenClause = true;
             rest.push_back(cl);
         }
-        if (lo.empty() && (q.type.find("unsigned") != std::string::npos || q.type == "size_t" ||
-                           q.type.find("uint") != std::string::npos))
+        bool isUnsigned = q.type.find("unsigned") != std::string::npos || q.type == "size_t" ||
+                          q.type.find("uint") != std::string::npos;
+        if (lo.empty() && isUnsigned)
             lo = "0";
         if (lo.empty() || hi.empty())
             return "";
@@ -369,38 +575,70 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
         }
         std::string resVar = "__tmc_q_" + std::to_string(serial++);
         std::string idxVar = "__tmc_qi_" + std::to_string(serial++);
+        std::string loVar = "__tmc_qlo_" + std::to_string(serial++);
+        std::string hiVar = "__tmc_qhi_" + std::to_string(serial++);
+        std::string loUVar = "__tmc_qlou_" + std::to_string(serial++);
+        std::string hiUVar = "__tmc_qhiu_" + std::to_string(serial++);
+        std::string hiOkVar = "__tmc_qhiok_" + std::to_string(serial++);
+        std::string loValVar = "__tmc_qlov_" + std::to_string(serial++);
+        std::string hiValVar = "__tmc_qhiv_" + std::to_string(serial++);
         std::string cmpOp = hiInclusive ? "<=" : "<";
-        bool isUnsigned = q.type.find("unsigned") != std::string::npos || q.type == "size_t" ||
-                          q.type.find("uint") != std::string::npos;
         std::string wideTy = isUnsigned ? "unsigned long long" : "long long";
-        // Iterate in a wider integer type so out-of-range bounds cannot truncate and create false matches.
-        // Preserve the signedness of lo/hi via __typeof__ so ULLONG_MAX is never misread as negative.
-        std::string loInit = isUnsigned
-            ? "(((__typeof__(" + lo + "))-1 > (__typeof__(" + lo + "))0) ? (unsigned long long)(" + lo +
-              ") : ((" + lo + ") < 0 ? 0ULL : (unsigned long long)(" + lo + ")))"
-            : "(long long)(" + lo + ")";
-        std::string hiCond = isUnsigned
-            ? "((((__typeof__(" + hi + "))-1 > (__typeof__(" + hi + "))0) || (" + hi + ") >= 0) && " +
-              idxVar + " " + cmpOp + " (unsigned long long)(" + hi + "))"
-            : "(" + idxVar + " " + cmpOp + " (long long)(" + hi + "))";
+        // Convert lo and hi using C's usual arithmetic conversions against `q.type`,
+        // matching the exact semantics of `lo <= var` and `var <(=) hi` in C.
+        // Reject floating-point or >64-bit bounds as UNKNOWN so truncation never alters semantics.
+        std::string setup =
+            "__typeof__((" + lo + ") + ((" + q.type + ")0)) " + loVar + " = (" + lo + "); " +
+            "__typeof__((" + hi + ") + ((" + q.type + ")0)) " + hiVar + " = (" + hi + "); " +
+            "if (_Generic((" + loVar + "), float: 1, double: 1, long double: 1, default: 0) || " +
+            "_Generic((" + hiVar + "), float: 1, double: 1, long double: 1, default: 0) || " +
+            "sizeof(" + loVar + ") > sizeof(unsigned long long) || " +
+            "sizeof(" + hiVar + ") > sizeof(unsigned long long)) " +
+            "(void)__tmc_unsupported_quantifier(); " +
+            "_Bool " + loUVar + " = ((__typeof__(" + loVar + "))-1 > (__typeof__(" + loVar + "))0); " +
+            "_Bool " + hiUVar + " = ((__typeof__(" + hiVar + "))-1 > (__typeof__(" + hiVar + "))0); ";
+        if (isUnsigned) {
+            setup +=
+                "unsigned long long " + loValVar + " = " + loUVar +
+                " ? (unsigned long long)" + loVar +
+                " : (" + loVar + " < 0 ? 0ULL : (unsigned long long)" + loVar + "); " +
+                "_Bool " + hiOkVar + " = " + hiUVar + " || (" + hiVar + " >= 0); " +
+                "unsigned long long " + hiValVar + " = " + hiOkVar + " ? (unsigned long long)" + hiVar + " : 0ULL; ";
+        } else {
+            // For signed quantifier variables, if either bound promotes to unsigned, negative values
+            // of `q.type` can wrap and satisfy the comparison; allow only the safe all-non-negative case
+            // where both bounds are unsigned and `hi <= T_max`, otherwise report UNKNOWN.
+            std::string tmax = "(((unsigned long long)1ULL << (sizeof(" + q.type + ") * 8 - 1)) - 1ULL)";
+            setup +=
+                "if ((" + loUVar + " || " + hiUVar + ") && !(" + loUVar + " && " + hiUVar +
+                " && (unsigned long long)" + hiVar + " <= " + tmax + ")) " +
+                "(void)__tmc_unsupported_quantifier(); " +
+                "_Bool " + hiOkVar + " = !(" + loUVar + " && (unsigned long long)" + loVar + " > (unsigned long long)" + hiVar + "); " +
+                "long long " + loValVar + " = " + hiOkVar + " ? (long long)" + loVar + " : 0LL; " +
+                "long long " + hiValVar + " = " + hiOkVar + " ? (long long)" + hiVar + " : 0LL; ";
+        }
+        std::string hiCond = "(" + hiOkVar + " && " + idxVar + " " + cmpOp + " " + hiValVar + ")";
         std::string bindCheck = q.type + " " + q.var + " = (" + q.type + ")" + idxVar + "; " +
                                 "if ((" + wideTy + ")" + q.var + " != " + idxVar + ") { " +
-                                (hiInclusive ? "if (" + idxVar + " == (" + wideTy + ")(" + hi + ")) break; " : "") +
+                                (hiInclusive ? "if (" + idxVar + " == " + hiValVar + ") break; " : "") +
                                 "continue; } ";
-        std::string endGuard = hiInclusive ? " if (" + idxVar + " == (" + wideTy + ")(" + hi + ")) break;" : "";
+        std::string endGuard = hiInclusive ? " if (" + idxVar + " == " + hiValVar + ") break;" : "";
         if (q.isForall) {
-            return "({ _Bool " + resVar + " = 1; for (" + wideTy + " " + idxVar + " = " + loInit + "; " +
+            return "({ _Bool " + resVar + " = 1; " + setup +
+                   "for (" + wideTy + " " + idxVar + " = " + loValVar + "; " +
                    hiCond + "; ++" + idxVar + ") { " + bindCheck +
                    "if (!(" + cond + ")) { " + resVar + " = 0; break; }" + endGuard + " } " + resVar + "; })";
         }
-        return "({ _Bool " + resVar + " = 0; for (" + wideTy + " " + idxVar + " = " + loInit + "; " +
+        return "({ _Bool " + resVar + " = 0; " + setup +
+               "for (" + wideTy + " " + idxVar + " = " + loValVar + "; " +
                hiCond + "; ++" + idxVar + ") { " + bindCheck +
                "if (" + cond + ") { " + resVar + " = 1; break; }" + endGuard + " } " + resVar + "; })";
     };
 
-    {
+    for (unsigned pass = 0; pass < 16; ++pass) {
         std::string next;
         size_t i = 0;
+        bool passChanged = false;
         while (i < out.size()) {
             if (out[i] == '"' || out[i] == '\'') {
                 char q = out[i];
@@ -410,6 +648,21 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
                     ++j;
                 }
                 if (j < out.size()) ++j;
+                next.append(out, i, j - i);
+                i = j;
+                continue;
+            }
+            if (i + 1 < out.size() && out[i] == '/' && out[i + 1] == '/') {
+                size_t j = i + 2;
+                while (j < out.size() && out[j] != '\n') ++j;
+                next.append(out, i, j - i);
+                i = j;
+                continue;
+            }
+            if (i + 1 < out.size() && out[i] == '/' && out[i + 1] == '*') {
+                size_t j = i + 2;
+                while (j + 1 < out.size() && !(out[j] == '*' && out[j + 1] == '/')) ++j;
+                if (j + 1 < out.size()) j += 2;
                 next.append(out, i, j - i);
                 i = j;
                 continue;
@@ -425,14 +678,31 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
                     if (!lowered.empty()) {
                         next += lowered;
                         changed = true;
+                        passChanged = true;
                         i = afterQ;
                         continue;
                     }
+                    next += "(__tmc_unsupported_quantifier())";
+                    changed = true;
+                    passChanged = true;
+                    i = afterQ;
+                    continue;
+                }
+                size_t openB = skipWs(out, i + 16);
+                size_t closeB = matchDelim(out, openB, '{', '}');
+                if (closeB != std::string::npos) {
+                    next += "(__tmc_unsupported_quantifier())";
+                    changed = true;
+                    passChanged = true;
+                    i = closeB + 1;
+                    continue;
                 }
             }
             next.push_back(out[i++]);
         }
         out = std::move(next);
+        if (!passChanged)
+            break;
     }
 
     // Pass 3: loop contracts `while (COND) __CPROVER_... { BODY }`.
@@ -482,6 +752,21 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
                     ++j;
                 }
                 if (j < out.size()) ++j;
+                next.append(out, i, j - i);
+                i = j;
+                continue;
+            }
+            if (i + 1 < out.size() && out[i] == '/' && out[i + 1] == '/') {
+                size_t j = i + 2;
+                while (j < out.size() && out[j] != '\n') ++j;
+                next.append(out, i, j - i);
+                i = j;
+                continue;
+            }
+            if (i + 1 < out.size() && out[i] == '/' && out[i + 1] == '*') {
+                size_t j = i + 2;
+                while (j + 1 < out.size() && !(out[j] == '*' && out[j + 1] == '/')) ++j;
+                if (j + 1 < out.size()) j += 2;
                 next.append(out, i, j - i);
                 i = j;
                 continue;

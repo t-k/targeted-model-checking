@@ -101,7 +101,7 @@ static int worker(int argc, char **argv) try {
                                 : option == "--max-paths" ? "TMC_MAX_PATHS" : "TMC_MAX_OBJECTS";
             setenv(envName, std::to_string(parsed).c_str(), 1);
         } else if (option == "--version") {
-            std::cout << "tmc 0.7.0\n";
+            std::cout << "tmc 0.8.0\n";
             return 0;
         } else {
             usage();
@@ -192,7 +192,7 @@ static int worker(int argc, char **argv) try {
         auto file = fs::path(".tmc") / (key + ".ok");
         auto marker = digest("success:" + key);
         if (!full && fs::exists(file) && read_file(file) == marker) {
-            std::cout << "HIT " << entry << '\n';
+            std::cout << "HIT " << entry << " (bounded, unwind=" << bound << ")\n";
             continue;
         }
         int rc = backend.verify(entry, bound, log.path);
@@ -200,7 +200,7 @@ static int worker(int argc, char **argv) try {
         if (rc == 0 && report.find("VERIFICATION SUCCESSFUL") != string::npos) {
             if (!full)
                 publish(file, marker);
-            std::cout << "PASS " << entry << '\n';
+            std::cout << "PASS " << entry << " (bounded, unwind=" << bound << ")\n";
         } else {
             bool failure = rc == 10 && report.find("VERIFICATION FAILED") != string::npos;
             std::cout << (failure ? "FAIL " : "ERROR ") << entry << '\n' << report;

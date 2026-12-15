@@ -44,12 +44,12 @@ jobs:
             build/group build/trip build/array build/grid \
             build/stack build/linear build/quotient build/ir_loop \
             build/batch build/range build/returns build/forward \
-            build/cond build/race build/atomic build/ir_float
+            build/cond build/race build/atomic build/ir_float build/ir_cache
           for bin in build/kernel build/pulse_cache build/pal_parser build/budget \
                      build/group build/trip build/array build/grid \
                      build/stack build/linear build/quotient build/ir_loop \
                      build/batch build/range build/returns build/forward \
-                     build/cond build/race build/atomic build/ir_float; do
+                     build/cond build/race build/atomic build/ir_float build/ir_cache; do
             echo "Running $bin"
             "$bin"
           done
@@ -66,6 +66,7 @@ jobs:
           rc=$?
           set -e
           test "$rc" -eq 10
+          python3 tests/verdict_soundness.py
 
   macos-arm64:
     runs-on: macos-latest
@@ -101,12 +102,12 @@ jobs:
             build/group build/trip build/array build/grid \
             build/stack build/linear build/quotient build/ir_loop \
             build/batch build/range build/returns build/forward \
-            build/cond build/race build/atomic build/ir_float
+            build/cond build/race build/atomic build/ir_float build/ir_cache
           for bin in build/kernel build/pulse_cache build/pal_parser build/budget \
                      build/group build/trip build/array build/grid \
                      build/stack build/linear build/quotient build/ir_loop \
                      build/batch build/range build/returns build/forward \
-                     build/cond build/race build/atomic build/ir_float; do
+                     build/cond build/race build/atomic build/ir_float build/ir_cache; do
             echo "Running $bin"
             "$bin"
           done
@@ -123,3 +124,4 @@ jobs:
           rc=$?
           set -e
           test "$rc" -eq 10
+          python3 tests/verdict_soundness.py

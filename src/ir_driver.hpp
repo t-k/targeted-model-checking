@@ -80,6 +80,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                "void __tmc_assigns_allow(const void *, unsigned long);\n"
                "void __tmc_assigns_allow_whole(const void *);\n"
                "void __tmc_assigns_end(void);\n"
+               "_Bool __tmc_unsupported_quantifier(void);\n"
                "int __CPROVER_nondet_int(void);\n"
                "unsigned int __CPROVER_nondet_uint(void);\n"
                "long __CPROVER_nondet_long(void);\n"
@@ -263,8 +264,9 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         // Prevent a passing reply for the same entry from hiding a counterexample or unknown result in another.
         if (combined && results[index].first==0 && unsuccessful.count(entry))
             continue;
-        if ((!combined || results[index].first==0) && proof.known()) {
-            std::cout << "HIT " << entry << '\n';
+        string cachedQual;
+        if ((!combined || results[index].first==0) && proof.known(&cachedQual)) {
+            std::cout << "HIT " << entry << (cachedQual.empty() ? "" : " (" + cachedQual + ")") << '\n';
             continue;
         }
         int rc;
@@ -279,8 +281,9 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             rc = run(cmd, log.path);
             report = read_file(log.path);
         }
-        if (rc == 0 && acceptSlice(report, stamp, entry)) {
-            publish(proof.file, proof.marker);
+        string acceptedQual;
+        if (rc == 0 && acceptSlice(report, stamp, entry, true, &acceptedQual)) {
+            proof.save(acceptedQual);
         } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
             if (!status)
                 status = 10;

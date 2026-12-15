@@ -28,11 +28,11 @@ curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /u
 echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
 sudo apt-get update && sudo apt-get install -y clang-22 libllvm22 libclang-cpp22 libz3-4 libssl3
 
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.7.0/targeted-model-checking-v0.7.0-linux-x86_64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.7.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.8.0/targeted-model-checking-v0.8.0-linux-x86_64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.8.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.7.0-linux-x86_64.tar.gz
-cd targeted-model-checking-v0.7.0-linux-x86_64
+tar -xzf targeted-model-checking-v0.8.0-linux-x86_64.tar.gz
+cd targeted-model-checking-v0.8.0-linux-x86_64
 ./tmc --version
 ```
 
@@ -40,11 +40,11 @@ cd targeted-model-checking-v0.7.0-linux-x86_64
 
 ```sh
 brew install llvm@22 z3 openssl@3
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.7.0/targeted-model-checking-v0.7.0-macos-arm64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.7.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.8.0/targeted-model-checking-v0.8.0-macos-arm64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.8.0/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.7.0-macos-arm64.tar.gz
-cd targeted-model-checking-v0.7.0-macos-arm64
+tar -xzf targeted-model-checking-v0.8.0-macos-arm64.tar.gz
+cd targeted-model-checking-v0.8.0-macos-arm64
 ./tmc --version
 ```
 
@@ -136,14 +136,19 @@ Options must precede the first input file. If no entry function is given, `main`
 | `--version` | Prints the `tmc` version and exits. |
 | `--help` | Prints usage summary and exits. |
 
-### Exit Codes
+### Exit Codes & Verdict Output
 
 | Code | Meaning |
 | --- | --- |
-| `0` | `PASS` or `HIT` (cached pass) for all entry functions. |
+| `0` | `PASS <entry> (<qualifier>)` or `HIT <entry> (<qualifier>)` (cached pass) for all entry functions. |
 | `10` | `FAIL` — assertion failure, UB/memory/race violation, or insufficient unwind bound. |
 | `124` | `UNKNOWN` — unsupported construct, resource budget reached, or `--timeout-ms` exceeded. |
 | `2` | Invalid arguments, compilation error, or tool failure. |
+
+Passing and cached-hit lines always include one of three qualifiers:
+- `(inductive)` — proved by inductive summarization (`--induct`) without bounded-unwind fallback.
+- `(bounded, unwind=N)` — no counterexample found within unwind bound `N`.
+- `(vacuous)` — contradictory assumptions left zero feasible execution paths and zero feasibly reached assertions.
 
 ## Verification Scope (`--engine independent`)
 

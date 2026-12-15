@@ -142,7 +142,8 @@ class Machine {
     const Instruction *current = nullptr;
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats, induct, sampling = false;
-    unsigned summaries = 0, exits = 0;
+    unsigned summaries = 0, exits = 0, completedPaths = 0, feasibleChecks = 0;
+    bool usedBoundedUnwind = false;
     std::optional<expr> ordinal;
     using Writes = std::vector<std::pair<expr,expr>>;
     Writes *writes = nullptr;
@@ -660,6 +661,8 @@ class Machine {
         for (auto &fr : s.frames)
             if (fr.function == f)
                 ++depth;
+        if (depth > 0)
+            usedBoundedUnwind = true;
         check(ctx.bool_val(depth < bound), "recursion bound");
         if (!loops.count(f)) {
             // Reject async labels lowered to ordinary basic blocks instead of letting sequential execution pass them.
@@ -779,8 +782,10 @@ class Machine {
             auto &count = f.iterations[dest];
             if (!loop->contains(from))
                 count = 0;
-            else
+            else {
+                usedBoundedUnwind = true;
                 check(ctx.bool_val(++count < bound), "unwinding assertion");
+            }
         }
         std::map<const Value *, expr> incoming;
         std::map<const Value *, std::map<unsigned, expr>> incomingPtrs;
@@ -1370,6 +1375,7 @@ class Machine {
                         if (!schedule())
                             break;
                 }
+                ++completedPaths;
             } catch (const Infeasible &) {
             }
             if (pending.empty())
@@ -1379,6 +1385,13 @@ class Machine {
             s.parked = 0;
         }
         checkDeadline();
+    }
+    string verdictQualifier() const {
+        if (completedPaths == 0 && feasibleChecks == 0)
+            return "vacuous";
+        if (induct && summaries > 0 && !usedBoundedUnwind)
+            return "inductive";
+        return "bounded, unwind=" + std::to_string(bound);
     }
     ~Machine() {
         if (stats) {
@@ -1429,6 +1442,8 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         ret(a[0]);
     } else if (name == "__CPROVER_assert") {
         need(a.size() == 2, "assert signature");
+        if (!sampling && possible(s.guard))
+            ++feasibleChecks;
         check(a[0] != 0, "assertion");
     } else if (f.getIntrinsicID() == Intrinsic::assume) {
         need(a.size() == 1, "assume signature");
@@ -1742,9 +1757,12 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         if (s.threads.workers.size() > 1)
             access(a[0], n, false, true, false);
         s.mem.transfer(a[0], bv(0, 8), n, true);
+    } else if (name == "__tmc_unsupported_quantifier") {
+        throw std::domain_error("unsupported quantifier");
     } else if (name == "bcmp") {
         auto cmp = scan(call, "memcmp", a);
-        auto nonZero = fresh("bcmp", 32) | bv(1, 32);
+        auto nonZero = fresh("bcmp", 32);
+        s.guard = (s.guard && (cmp == 0 || nonZero != 0)).simplify();
         ret(z3::ite(cmp == 0, bv(0, 32), nonZero).simplify());
     } else if (name == "memcpy" || name == "memmove" || name == "memset" || isa<MemIntrinsic>(&call) ||
                name == "__memcpy_chk" || name == "__memmove_chk" || name == "__memset_chk") {
@@ -2569,6 +2587,7 @@ bool Program::ensureLinked() {
                           "__CPROVER_havoc_object","__CPROVER_havoc_slice",
                           "__CPROVER_is_fresh","__CPROVER_precondition",
                           "__tmc_assigns_begin","__tmc_assigns_allow","__tmc_assigns_allow_whole","__tmc_assigns_end",
+                          "__tmc_unsupported_quantifier",
                           "__tmc.row","\01__tmc.row"}) {
             auto *symbol = input->getNamedValue(name);
             if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {
@@ -2649,15 +2668,16 @@ int Program::driver(const string &name, std::ostream &out) {
         WriteBitcodeToFile(*copy, stream);
         return digest(string_view(data.data(), data.size()));
     }();
-    if (knownSlice(sliceKey(stamp, name, fingerprint))) {
+    string cachedQual;
+    if (knownSlice(sliceKey(stamp, name, fingerprint), &cachedQual)) {
         if (stats)
             writeDiag("llvm slice hit\n");
-        out << "HIT " << name << "\n" << fingerprint << "\n";
+        out << "HIT " << name << (cachedQual.empty() ? "" : " (" + cachedQual + ")") << "\n" << fingerprint << "\n";
         return 0;
     }
     Machine machine(module->getDataLayout(), std::stoul(bound), stats, StringRef(bound).ends_with("i"));
     machine.run(*module, entry);
-    out << "PASS " << name << "\n" << fingerprint << "\n";
+    out << "PASS " << name << " (" << machine.verdictQualifier() << ")\n" << fingerprint << "\n";
     return 0;
 }
 } // namespace ir

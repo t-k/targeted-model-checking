@@ -19,10 +19,47 @@ inline std::string sdkPath(std::string path) {
     return path;
 }
 
+// Validate canonical verdict qualifiers: `inductive`, `vacuous`, or `bounded, unwind=<N>`.
+inline bool validVerdictQualifier(const std::string &qual) {
+    if (qual == "inductive" || qual == "vacuous")
+        return true;
+    const std::string prefix = "bounded, unwind=";
+    if (qual.rfind(prefix, 0) != 0)
+        return false;
+    auto num = qual.substr(prefix.size());
+    return !num.empty() && num.size() <= 9 && num[0] != '0' &&
+           num.find_first_not_of("0123456789") == std::string::npos;
+}
+
+// Parse an optional parenthesized verdict qualifier ` (<qual>)` at the end of a verdict line.
+inline bool parseVerdictLine(const std::string &line, const std::string &prefix,
+                             std::string *qualifierOut = nullptr) {
+    if (line == prefix) {
+        if (qualifierOut)
+            qualifierOut->clear();
+        return true;
+    }
+    if (line.rfind(prefix + " (", 0) == 0 && line.size() > prefix.size() + 3 && line.back() == ')') {
+        auto qual = line.substr(prefix.size() + 2, line.size() - prefix.size() - 3);
+        if (validVerdictQualifier(qual)) {
+            if (qualifierOut)
+                *qualifierOut = std::move(qual);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Fingerprints following a pass/hit reply are verified by the shared acceptSlice helper.
 inline int batchCode(const std::string &text, const std::string &name) {
-    if (text.rfind("0\nPASS "+name+"\n",0)==0 || text.rfind("0\nHIT "+name+"\n",0)==0)
-        return 0;
+    if (text.rfind("0\n", 0) == 0) {
+        auto end = text.find('\n', 2);
+        if (end != std::string::npos) {
+            auto line = text.substr(2, end - 2);
+            if (parseVerdictLine(line, "PASS " + name) || parseVerdictLine(line, "HIT " + name))
+                return 0;
+        }
+    }
     auto fail = "10\nFAIL "+name+"\nTrace for "+name+"\n";
     if (text.rfind(fail,0)==0 && text.size()!=fail.size() && text.back()=='\n' && text[fail.size()]!='\n')
         return 10;

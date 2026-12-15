@@ -211,7 +211,7 @@ for units, count in [(1, 1), (2, 1), (9, 1), (33, 1), (1, 8)]:
                         wall = time.perf_counter()-start
                         after = resource.getrusage(resource.RUSAGE_CHILDREN)
                         assert p.returncode == 0 and p.stdout.splitlines() == [
-                            f"{verdict} {name}" for name in entries], p
+                            f"{verdict} {name} (bounded, unwind=8)" for name in entries], p
                         assert ("clang batch" in p.stderr) == (mode != "external"), p
                         times.append((wall, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
             print(f"units={units} entries={count} {mode} cold/warm wall,cpu ms",
@@ -236,7 +236,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 p = subprocess.run([*command,source,"check"], cwd=cwd, capture_output=True, text=True)
                 elapsed = time.perf_counter()-start
                 after = resource.getrusage(resource.RUSAGE_CHILDREN)
-                assert p.returncode == 0 and p.stdout == "PASS check\n",p
+                expected_line = "PASS check (inductive)\n" if induction else "PASS check (bounded, unwind=257)\n"
+                assert p.returncode == 0 and p.stdout == expected_line,p
                 assert f"induction={int(induction)} " in p.stderr,p
                 times.append((elapsed, after.ru_utime+after.ru_stime-before.ru_utime-before.ru_stime))
         print(f"counter induction={induction} wall,cpu ms",

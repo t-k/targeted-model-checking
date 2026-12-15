@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory() as temp:
     if sdk:
         assert b"parallel sdk" in p.stderr,p
     q=run(args,cwd=work,capture_output=True,timeout=15,env=dict(os.environ,TMC_CLANG="serial"))
-    assert q.stdout==b"HIT check\n" and b"clang workers=1" in q.stderr,q
+    assert q.stdout==b"HIT check (bounded, unwind=8)\n" and b"clang workers=1" in q.stderr,q
 print("Parallel compilation, SDK failures and ordered cache reuse passed")
 
 if sdk:
@@ -199,7 +199,7 @@ if sdk:
         args=[bin_dir/"tmc","--engine","llvm","--stats",source,"check"]
         p=run(args,cwd=work,capture_output=True,timeout=15,preexec_fn=lambda:os.close(0),
               env=dict(os.environ,TMC_CLANG="batch"))
-        assert p.returncode==0 and p.stdout==b"PASS check\n" and b"parallel sdk" in p.stderr,p
+        assert p.returncode==0 and p.stdout==b"PASS check (bounded, unwind=8)\n" and b"parallel sdk" in p.stderr,p
         assert not list((work/".tmc").glob("tmp.*"))
     print("SDK pipe with closed standard input passed")
 
@@ -234,8 +234,8 @@ void other(void){__CPROVER_assert(table[0].x==0,"zero");}
         assert p.returncode==status and p.stderr.count("llvm link units=2")==links,p
         return p
     names=["stable","changed","other"]
-    assert verify(names,0,1).stdout.splitlines()==["PASS "+n for n in names]
-    assert verify(names[::-1],0,0).stdout.splitlines()==["HIT "+n for n in names[::-1]]
+    assert verify(names,0,1).stdout.splitlines()==[f"PASS {n} (bounded, unwind=8)" for n in names]
+    assert verify(names[::-1],0,0).stdout.splitlines()==[f"HIT {n} (bounded, unwind=8)" for n in names[::-1]]
     unit.write_text(data.replace("42","43"))
     p=verify(names[::-1],10,1)
     assert "FAIL changed" in p.stdout,p
@@ -243,7 +243,7 @@ void other(void){__CPROVER_assert(table[0].x==0,"zero");}
     assert "PASS other" in p.stdout,p
     p=verify(names,10,1)
     assert p.stderr.count("clang cached")==2 and "FAIL changed" in p.stdout,p
-    assert verify(["stable","other"],0,0).stdout=="HIT stable\nHIT other\n"
+    assert verify(["stable","other"],0,0).stdout=="HIT stable (bounded, unwind=8)\nHIT other (bounded, unwind=8)\n"
 print("Shared linking, reversed entries, partial cache and changed globals passed")
 
 with tempfile.TemporaryDirectory() as tmp:
