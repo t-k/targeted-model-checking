@@ -30,7 +30,7 @@ int main() {
     test("HIT other\n" + hash + "\n", false, "8", "other");
     test("HIT check\n" + string(64, 'b') + "\n", false);
     auto key = ir::sliceKey(ir::engineStamp(engine.path,"8"), "check", hash);
-    assert(key==digest("slice-v1"+digest("test")+digest(Z3_get_full_version())+digest("8")+digest("check")+hash));
+    assert(key==digest("slice-v1"+digest("test")+digest(Z3_get_full_version())+digest("8:steps=250000:paths=2048:objects=65536:strict_subobject=0")+digest("check")+hash));
     engine.write("changed");
     test(hit, false);
     engine.write("test");

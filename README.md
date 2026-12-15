@@ -28,11 +28,11 @@ curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /u
 echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
 sudo apt-get update && sudo apt-get install -y clang-22 libllvm22 libclang-cpp22 libz3-4 libssl3
 
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.6.0/targeted-model-checking-v0.6.0-linux-x86_64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.6.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.7.0/targeted-model-checking-v0.7.0-linux-x86_64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.7.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.6.0-linux-x86_64.tar.gz
-cd targeted-model-checking-v0.6.0-linux-x86_64
+tar -xzf targeted-model-checking-v0.7.0-linux-x86_64.tar.gz
+cd targeted-model-checking-v0.7.0-linux-x86_64
 ./tmc --version
 ```
 
@@ -40,11 +40,11 @@ cd targeted-model-checking-v0.6.0-linux-x86_64
 
 ```sh
 brew install llvm@22 z3 openssl@3
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.6.0/targeted-model-checking-v0.6.0-macos-arm64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.6.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.7.0/targeted-model-checking-v0.7.0-macos-arm64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.7.0/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.6.0-macos-arm64.tar.gz
-cd targeted-model-checking-v0.6.0-macos-arm64
+tar -xzf targeted-model-checking-v0.7.0-macos-arm64.tar.gz
+cd targeted-model-checking-v0.7.0-macos-arm64
 ./tmc --version
 ```
 
@@ -124,7 +124,7 @@ Options must precede the first input file. If no entry function is given, `main`
 | `-Ipath`, `-Dname=value` | Preprocessor include/define flags forwarded to all translation units (no space after `-I`/`-D`). |
 | `--pal MODULE.c` | Adds a PAL-verified C module for function substitution (repeatable). |
 | `--stats` | Prints verification path, query counts, merges, cache hits, and induction summaries. |
-| `--timeout-ms N` | Wall-clock time budget in milliseconds across all entries (process-group isolated). |
+| `--timeout-ms N` | Wall-clock time budget in milliseconds across all entries (process-group isolated). Verification runs always isolate workers in a dedicated process group with a lifetime-pipe guardian and helper watchdogs (`tmc-clang` / `tmc-ir`) so descendants terminate on parent exit, `SIGTERM`/`SIGINT`/`SIGHUP`, or `SIGKILL`. Helper wall-clock timeout defaults to `600000` ms (10 minutes; `N + 5000` ms when `--timeout-ms N` is set), configurable via `TMC_HELPER_TIMEOUT_MS` (`0` = unlimited). |
 | `--indep-timeout-ms N` | Per-entry time budget in milliseconds for the independent engine (`0` = unlimited, env `TMC_INDEP_TIMEOUT_MS`; CLI takes precedence). Defaults to `10000` ms under `--engine auto` so timed-out entries fall back to CBMC automatically, and unlimited (`0`) under `--engine independent` / `--engine llvm`. |
 | `--object-bits N` | Forwards `--object-bits N` (`1..63`) to CBMC when the CBMC backend runs (including `--engine auto` fallbacks) and includes it in the CBMC cache key. |
 | `--unsigned-overflow-check` | Reports unsigned integer wraparound (addition, subtraction, multiplication) as `FAIL`. |

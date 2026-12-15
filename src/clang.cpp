@@ -1,6 +1,7 @@
 #include "clang_row.hpp"
 #include "ir_entry.hpp"
 #include "ir_identity.hpp"
+#include "watchdog.hpp"
 #include <clang/Driver/Compilation.h>
 #include <clang/Driver/Driver.h>
 #include <clang/Frontend/CompilerInstance.h>
@@ -83,6 +84,7 @@ int main(int argc, char **argv) try {
     int start = 5+opts, end = start+2*units;
     if (end == argc || (argc-end)%2)
         return 2;
+    tmc_watchdog::Guard watchdog("tmc-clang");
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
     std::vector<string> files;

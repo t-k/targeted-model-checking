@@ -25,7 +25,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/cprover_contracts.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/cprover_contracts.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/watchdog.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -84,6 +84,9 @@ test: all kernel build/pulse_cache build/pal_parser build/budget build/simd test
 	python3 tests/differential.py
 	build/budget
 	python3 tests/budget.py
+	pict tests/watchdog.pict /e:tests/watchdog.seed.tsv > build/watchdog.tsv
+	pict-check tests/watchdog.pict tests/watchdog.seed.tsv build/watchdog.tsv
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/watchdog.py
 	pict tests/backend.pict /e:tests/backend.seed.tsv > build/backend.tsv
 	pict-check tests/backend.pict tests/backend.seed.tsv build/backend.tsv
 	python3 tests/backend.py
@@ -153,6 +156,7 @@ proof: all core-check pal-cache | build
 	tla2tools -metadir build/compile-states proof/Compile.tla
 	tla2tools -metadir build/toolchain-states proof/Toolchain.tla
 	tla2tools -metadir build/budget-states proof/Budget.tla
+	tla2tools -deadlock -metadir build/watchdog-states proof/Watchdog.tla
 	tla2tools -metadir build/states proof/Cache.tla
 	tla2tools -metadir build/impact-states proof/Impact.tla
 	build/tmc --engine independent --unit src/reuse.c --unwind 9 tests/kernel.c
@@ -217,7 +221,7 @@ fuzz: | build
 	build/fuzz_batch -max_total_time=$(FUZZ_TIME) -max_len=1024
 
 IR_FLAGS = -Isrc $(PREFIX_SYSINC) -isystem $(LLVM_ROOT)/include
-IR_LIBS = $(PREFIX_LIB) -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 $(LLVM_LIB) -lcrypto
+IR_LIBS = $(PREFIX_LIB) -L$(LLVM_ROOT)/lib -Wl,-rpath,$(LLVM_ROOT)/lib -lz3 $(LLVM_LIB) -lcrypto -pthread
 
 build/tmc build/ir.o: src/quotient.hpp
 
@@ -226,8 +230,8 @@ build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float bu
 build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
-build/tmc-ir: src/ir_main.cpp build/ir.o
-	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $^ $(IR_LIBS) -o $@
+build/tmc-ir: src/ir_main.cpp src/watchdog.hpp build/ir.o
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) src/ir_main.cpp build/ir.o $(IR_LIBS) -o $@
 
 # Shrink the library loaded at startup on macOS when the corresponding static archives exist.
 ifeq ($(shell uname -s),Darwin)
@@ -237,7 +241,7 @@ endif
 endif
 CLANG_LINK ?= shared
 
-build/clang.o: src/clang.cpp src/clang_row.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp | build
+build/clang.o: src/clang.cpp src/clang_row.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp src/watchdog.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 # Do not reuse an existing output solely by timestamp if the link mode changed within the same second.

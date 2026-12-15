@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-15
+
+### Added
+
+- Parent-death and wall-clock watchdog (`src/watchdog.hpp`) in `tmc-clang` and `tmc-ir`: monitors parent death via inherited lifetime-pipe EOF (`TMC_LIFETIME_FD`), `getppid()` / `TMC_PARENT_PID`, and OS-native events (macOS `kqueue` `EVFILT_PROC`/`EVFILT_READ`, Linux `PR_SET_PDEATHSIG` + `poll`) so orphaned helpers exit promptly (`143`) even when blocked on stdin or Z3.
+- Helper self-imposed wall-clock timeout via `TMC_HELPER_TIMEOUT_MS` (`0` = unlimited, `1..999999999` ms; default `600000` ms / 10 minutes, automatically set to `timeout_ms + 5000` ms when `--timeout-ms` is specified), exiting with code `124` on overrun.
+- Lifetime-pipe guardian process in `supervised()` (`src/budget.hpp`) that inherits `SIGTERM` ignore from birth and tears down the entire worker process group (`SIGTERM` -> 50 ms -> `SIGKILL`) if the supervisor itself is `SIGKILL`ed at any point (including mid-shutdown).
+
+### Changed
+
+- `tmc` now isolates verification workers in a dedicated process group even when `--timeout-ms` is omitted (except `--version`, `--help`, and passthrough `--cbmc`), ensuring external `SIGINT`/`SIGTERM`/`SIGHUP` stops `tmc-clang`, `tmc-ir`, `cbmc`, and all descendants.
+- Normal worker exit (`CLD_EXITED`) now force-stops any stray lingering descendants in the worker's process group before reaping the leader PID while preserving the worker's exit code.
+
+### Fixed
+
+- Prevented orphaned `tmc-clang` processes from running indefinitely after parent termination or timeout fallback.
+- Stopped diagnostic writes on worker signal death or watchdog exit from blocking on full/closed stderr pipes (`stop()` runs before diagnostics; `poll(POLLOUT)` + `SIGPIPE` ignore preserves expected exit codes).
+- Updated `tests/ir_cache.cpp` expected stamp to match canonicalized `ir::engineStamp()`.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

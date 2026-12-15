@@ -1,0 +1,10 @@
+TimeoutMode: none, short, long
+HelperLimit: default, zero, short, invalid
+Event: normal, parent_sigterm, supervisor_sigkill, worker_crash, helper_hang
+Target: tmc_clang, tmc_ir
+
+IF [TimeoutMode] = "short" THEN [Event] = "helper_hang";
+IF [HelperLimit] = "short" THEN [Event] = "helper_hang";
+IF [Event] = "helper_hang" THEN [TimeoutMode] = "short" OR [HelperLimit] = "short";
+IF [Event] = "normal" THEN [TimeoutMode] <> "short" AND [HelperLimit] <> "short";
+IF [Event] = "supervisor_sigkill" THEN [HelperLimit] <> "short";

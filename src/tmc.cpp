@@ -1,6 +1,7 @@
 #include "contract.hpp"
 #include "native.hpp"
 #include "budget.hpp"
+#include "watchdog.hpp"
 #include "backend.hpp"
 #include "ir_driver.hpp"
 #include <algorithm>
@@ -100,7 +101,7 @@ static int worker(int argc, char **argv) try {
                                 : option == "--max-paths" ? "TMC_MAX_PATHS" : "TMC_MAX_OBJECTS";
             setenv(envName, std::to_string(parsed).c_str(), 1);
         } else if (option == "--version") {
-            std::cout << "tmc 0.6.0\n";
+            std::cout << "tmc 0.7.0\n";
             return 0;
         } else {
             usage();
@@ -136,6 +137,8 @@ static int worker(int argc, char **argv) try {
             throw runtime_error("invalid entry point");
 
     auto self = string(argv[0]).find('/') == string::npos ? program(argv[0]) : fs::canonical(argv[0]);
+    if (setenv("TMC_PARENT_PID", std::to_string(getpid()).c_str(), 1))
+        throw runtime_error("setenv");
     fs::create_directories(".tmc");
     if (indepTimeoutMs) {
         if (setenv("TMC_INDEP_TIMEOUT_MS", std::to_string(*indepTimeoutMs).c_str(), 1))
@@ -214,10 +217,17 @@ static int worker(int argc, char **argv) try {
 
 int main(int argc, char **argv) {
     unsigned timeout = 0;
+    bool passthrough = false;
     for (int i = 1; i < argc && argv[i][0] == '-'; ++i) {
         string opt = argv[i];
-        if (opt == "--cbmc")
+        if (opt == "--cbmc") {
+            passthrough = true;
             break;
+        }
+        if (opt == "--version" || opt == "--help") {
+            passthrough = true;
+            continue;
+        }
         if (opt == "--engine" || opt == "--pal" || opt == "--unit" || opt == "--function" ||
             opt == "--unwind" || opt == "--object-bits" || opt == "--indep-timeout-ms" ||
             opt == "--max-steps" || opt == "--max-paths" || opt == "--max-objects") {
@@ -239,8 +249,13 @@ int main(int argc, char **argv) {
         timeout = std::stoul(value);
     }
     unsetenv("TMC_TEMP");
-    if (!timeout)
-        return worker(argc, argv);
+    unsetenv("TMC_PARENT_PID");
+    unsetenv("TMC_LIFETIME_FD");
+    if (!timeout) {
+        if (passthrough)
+            return worker(argc, argv);
+        return supervised(0, argc, argv, worker, true);
+    }
     // Ensure the supervisor cleans up only this run's scratch directory even if the child dies by signal.
     std::error_code ec;
     fs::create_directories(".tmc", ec);
@@ -255,8 +270,13 @@ int main(int argc, char **argv) {
         return 2;
     }
     int rc = 2;
-    if (!setenv("TMC_TEMP", scratch.c_str(), 1) && !setenv("TMPDIR", scratch.c_str(), 1))
-        rc = supervised(timeout, argc, argv, worker);
+    bool envOk = !setenv("TMC_TEMP", scratch.c_str(), 1) && !setenv("TMPDIR", scratch.c_str(), 1);
+    if (envOk && !tmc_watchdog::parseTimeoutMs(getenv("TMC_HELPER_TIMEOUT_MS"))) {
+        unsigned helperLimit = timeout <= tmc_watchdog::maxTimeoutMs - 5000 ? timeout + 5000 : tmc_watchdog::maxTimeoutMs;
+        envOk = !setenv("TMC_HELPER_TIMEOUT_MS", std::to_string(helperLimit).c_str(), 1);
+    }
+    if (envOk)
+        rc = supervised(timeout, argc, argv, worker, true);
     else
         std::perror("tmc: setenv");
     fs::remove_all(scratch, ec);
