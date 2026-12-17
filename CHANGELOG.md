@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- `--json` CLI option (`src/verdict_json.hpp`) emitting a single strict UTF-8 JSON verdict report (`version: 1`) on stdout with independent per-entry `verdict`, `engine`, `cached`, `proof_method` (`inductive`/`bounded`/`none`), `reachability` (`reachable`/`vacuous`/`unchecked`/`unknown`), `reason`, `unwind_bound`, and optional `detail` fields. Global `--timeout-ms` expiries, worker abnormal exits, and CLI argument errors also emit valid JSON with an `error` field, and `--engine auto` preserves command-line entry ordering across LLVM and CBMC fallbacks.
+- `--fail-on-vacuous` CLI option to treat `vacuous` verdicts (both fresh and cached) as `FAIL` (exit `10`), rejecting legacy qualifier-less LLVM cache markers across batch and external Clang paths (`TMC_REQUIRE_QUALIFIER=1`) so reachability is re-verified.
+- `--unwind-as-unknown` CLI option to report loop/recursion unwinding bound exhaustion (`unwinding_assertion` / `recursion_bound`) as `UNKNOWN` (exit `124`) instead of `FAIL` (`10`) without falling back to CBMC under `--engine auto`, while preserving `FAIL` (`10`) when a real counterexample is present in `native` or `cbmc`.
+- PICT combinatorial and direct regression suite (`tests/ci_verdicts.py`, `tests/ci_verdicts.pict`, `tests/ci_verdicts.seed.tsv`) wired into `Makefile` and `.github/workflows/ci.yml`.
+
+### Changed
+
+- Clarified `README.md` Quick Start by separating prebuilt-tarball examples from the source-checkout-only clause-reuse kernel example (`src/reuse.c` + `tests/kernel.c`), and expanded `.github/workflows/release.yml` tarball smoke tests to exercise inductive Quick Start examples.
+- Under `--json`, CBMC/SMT passing results explicitly report `reachability: "unchecked"` because the CBMC backend does not separately check assumption satisfiability, and `--pal` progress lines are routed to `stderr` so `stdout` remains a single valid JSON document.
+
+### Fixed
+
+- Updated `tests/reuse_bench.py` and `tests/bench.py` verdict line checks to match v0.8.0's parenthesized verdict qualifiers (`PASS <entry> (bounded, unwind=8)` / `HIT <entry> (bounded, unwind=8)`).
+- Prevented `native` unwinding-bound violations in an earlier loop from hiding real counterexamples or producing false counterexamples in subsequent loops/assertions within the same entry.
+
 ## [0.8.0] - 2026-12-15
 
 ### Added
