@@ -75,13 +75,14 @@ struct Proof {
         child.emplace(command,log->path);
     }
 
-    void finish(const fs::path &bin, bool independent) {
+    void finish(const fs::path &bin, bool independent, bool quiet = false) {
+        std::ostream &diag = quiet ? std::cerr : std::cout;
         if (!generated) {
-            std::cout << "PAL HIT " << module.name << '\n';
+            diag << "PAL HIT " << module.name << '\n';
             return;
         }
         if (reused)
-            std::cout << "PULSE HIT " << module.name << '\n';
+            diag << "PULSE HIT " << module.name << '\n';
         bool verified = child && child->finish()==0;
         if (child && !verified) {
             std::cerr << read_file(log->path);
@@ -108,7 +109,9 @@ struct Proof {
                         setenv("TMC_INDEP_TIMEOUT_MS", saved.c_str(), 1);
                 }
             } suspend;
-            equivalent = ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin,{},nullptr,false)==0;
+            verdict::Policy quietPolicy;
+            quietPolicy.json = quiet;
+            equivalent = ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin,{},nullptr,false,false,quietPolicy)==0;
         } else {
             equivalent = run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log->path)==0 &&
                          read_file(log->path).find("VERIFICATION SUCCESSFUL") != string::npos;
@@ -122,12 +125,12 @@ struct Proof {
         if (publication==2)
             publish(pulseRecord, pulseExpected);
         publish(record, expected);
-        std::cout << "PROVED " << module.name << '\n';
+        diag << "PROVED " << module.name << '\n';
     }
 };
 
 inline string library(const std::vector<fs::path> &paths, bool full, const fs::path &bin,
-                      bool independent, bool stats) {
+                      bool independent, bool stats, bool quiet = false) {
     if (paths.empty())
         return {};
     std::set<string> names;
@@ -140,7 +143,7 @@ inline string library(const std::vector<fs::path> &paths, bool full, const fs::p
         auto &job = pending.front();
         if (job.child)
             --running;
-        job.finish(bin,independent);
+        job.finish(bin,independent,quiet);
         pending.pop_front();
     };
     for (auto &path : paths) {

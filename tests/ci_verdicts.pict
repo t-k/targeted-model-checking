@@ -1,0 +1,10 @@
+engine: native, independent, auto, cbmc
+scenario: bounded_pass, inductive_pass, vacuous, unwind_fail, assert_fail, unknown
+fmt: text, json
+fail_vac: off, on
+unwind_unk: off, on
+cache: cold, hit
+
+IF [cache] = "hit" THEN [scenario] IN {"bounded_pass", "inductive_pass", "vacuous"};
+IF [scenario] = "inductive_pass" THEN [engine] <> "cbmc";
+IF [scenario] = "unknown" THEN [engine] IN {"native", "independent"};

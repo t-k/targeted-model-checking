@@ -3,6 +3,7 @@
 #include "ir_cache.hpp"
 #include "ir_batch.hpp"
 #include "ir_identity.hpp"
+#include "verdict_json.hpp"
 #include <memory>
 #include <fcntl.h>
 #include <set>
@@ -54,7 +55,9 @@ inline bool compileWithSdk(const std::vector<string> &command, const fs::path &l
 inline int drive(const std::vector<fs::path> &sources, const std::vector<string> &flags,
                  const std::vector<string> &entries, const string &bound, bool stats, const fs::path &bin,
                  const string &library = {}, std::vector<string> *deferred = nullptr, bool allowBatch = true,
-                 bool unsignedOverflow = false) {
+                 bool unsignedOverflow = false,
+                 const verdict::Policy &policy = {},
+                 std::vector<verdict::Record> *records = nullptr) {
     if (sources.empty() || entries.empty())
         return 2;
     fs::create_directories(".tmc");
@@ -257,6 +260,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         bitcode.push_back(std::move(bc));
     }
 
+    unsigned unwindBound = static_cast<unsigned>(std::stoul(bound));
     int status = 0;
     for (size_t index=0; index<entries.size(); ++index) {
         const auto &entry = entries[index];
@@ -265,8 +269,20 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         if (combined && results[index].first==0 && unsuccessful.count(entry))
             continue;
         string cachedQual;
-        if ((!combined || results[index].first==0) && proof.known(&cachedQual)) {
-            std::cout << "HIT " << entry << (cachedQual.empty() ? "" : " (" + cachedQual + ")") << '\n';
+        if ((!combined || results[index].first==0) && proof.known(&cachedQual) &&
+            !(policy.failOnVacuous && cachedQual.empty())) {
+            bool vacFail = cachedQual == "vacuous" && policy.failOnVacuous;
+            if (vacFail && !status)
+                status = 10;
+            if (records)
+                records->push_back(verdict::makePassRecord(entry, "llvm", true, cachedQual,
+                                                           unwindBound, policy.failOnVacuous));
+            if (!policy.json) {
+                if (vacFail)
+                    std::cout << "FAIL " << entry << " (vacuous)\n";
+                else
+                    std::cout << "HIT " << entry << (cachedQual.empty() ? "" : " (" + cachedQual + ")") << '\n';
+            }
             continue;
         }
         int rc;
@@ -284,20 +300,58 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         string acceptedQual;
         if (rc == 0 && acceptSlice(report, stamp, entry, true, &acceptedQual)) {
             proof.save(acceptedQual);
-        } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
-            if (!status)
+            bool wasHit = report.rfind("HIT " + entry, 0) == 0;
+            bool vacFail = acceptedQual == "vacuous" && policy.failOnVacuous;
+            if (vacFail && !status)
                 status = 10;
+            if (records)
+                records->push_back(verdict::makePassRecord(entry, "llvm", wasHit, acceptedQual,
+                                                           unwindBound, policy.failOnVacuous));
+            if (!policy.json) {
+                if (vacFail)
+                    std::cout << "FAIL " << entry << " (vacuous)\n";
+                else
+                    std::cout << report;
+            }
+            continue;
+        } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
+            string reason = verdict::classifyIrFailReason(report);
+            bool asUnknown = verdict::isUnwindingReason(reason) && policy.unwindAsUnknown;
+            if (asUnknown)
+                status = 124;
+            else if (!status)
+                status = 10;
+            if (records)
+                records->push_back({entry, asUnknown ? "UNKNOWN" : "FAIL", "llvm", false,
+                                    "none", "reachable", reason, unwindBound, report});
+            if (!policy.json) {
+                if (asUnknown)
+                    std::cout << "UNKNOWN " << entry << " ("
+                              << (reason == "recursion_bound" ? "recursion bound" : "unwinding assertion") << ")\n";
+                else
+                    std::cout << report;
+            }
+            continue;
         } else if (rc==124 && deferred) {
             std::cerr << "tmc: CBMC fallback for " << entry << " after " << report;
             deferred->push_back(entry);
             continue;
         } else if (rc == 124) {
             status = 124;
+            string detail = verdict::extractIrUnknownDetail(report, entry);
+            if (records)
+                records->push_back({entry, "UNKNOWN", "llvm", false, "none", "unknown",
+                                    verdict::classifyIrUnknownReason(detail), unwindBound, detail});
+            if (!policy.json)
+                std::cout << report;
+            continue;
         } else {
             std::cerr << "tmc-ir: error checking " << entry << " (exit " << rc << ")\n" << report;
+            if (records)
+                records->push_back({entry, "ERROR", "llvm", false, "none", "unknown",
+                                    "tool_error", unwindBound, report});
             return 2;
         }
-        std::cout << report;
     }
     return status;
 }

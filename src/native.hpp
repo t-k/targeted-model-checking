@@ -6,6 +6,7 @@
 #include "trip.hpp"
 #include "array.hpp"
 #include "grid.hpp"
+#include "verdict_json.hpp"
 #include <z3++.h>
 #include <algorithm>
 #include <chrono>
@@ -133,7 +134,7 @@ inline Range arithmetic(const string &op, Range a, Range b) {
 
 struct Report {
     string name, key, trace, qualifier;
-    bool hit = false, vacuous = false;
+    bool hit = false, vacuous = false, unwinding = false;
     unsigned grids = 0, prefixes = 0, queries = 0, intervals = 0, joins = 0, loops = 0, inducted = 0,
              quadratic = 0, arrays = 0, simplified = 0;
 };
@@ -256,8 +257,10 @@ class Executor : public Cursor {
         }
         return false;
     }
-    void verify(const z3::expr &condition, const string &label, bool by_range = false) {
-        if (!active || probe || !report.trace.empty())
+    void verify(const z3::expr &condition, const string &label, bool by_range = false, bool isUnwinding = false) {
+        if (!active || probe)
+            return;
+        if (!report.trace.empty() && (!report.unwinding || isUnwinding))
             return;
         if (by_range) {
             ++report.intervals;
@@ -304,6 +307,7 @@ class Executor : public Cursor {
                     out << sym.name() << " = " << m.get_const_interp(sym) << "\n";
             }
             report.trace = out.str();
+            report.unwinding = isUnwinding;
         }
     }
     Value binary(const string &op, const Value &a, const Value &b) {
@@ -681,7 +685,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
     run();
     firstTrial = priorTrial;
     path = outer;
-    if (entered.is_false() || !report.trace.empty()) {
+    if (entered.is_false() || (!report.trace.empty() && !report.unwinding)) {
         recording = parent;
         --loopLevel;
         vars = initial;
@@ -772,7 +776,7 @@ inline void Executor::loop(bool counted, unsigned depth) {
     }
     if (!probe) {
         if (!induct)
-            verify(z3::ult(n, bv(unwind)), "unwinding assertion");
+            verify(z3::ult(n, bv(unwind)), "unwinding assertion", false, true);
         path = outer && z3::ult(k, n);
         auto current = stateAt(k, quadratic ? triangle(k) : bv(0));
         if (!saved.empty() && loopLevel == 1) {
@@ -845,7 +849,9 @@ inline std::map<string, Tokens> split(const Tokens &ts) {
 }
 
 inline int check(const string &source, const std::vector<string> &entries, unsigned bound,
-                 bool induction, bool stats, const fs::path &self) {
+                 bool induction, bool stats, const fs::path &self,
+                 const verdict::Policy &policy = {},
+                 std::vector<verdict::Record> *records = nullptr) {
     auto funcs = split(lex(source));
     for (auto &name : entries)
         require(funcs.count(name));
@@ -886,8 +892,21 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
     for (auto &name : entries) {
         auto &r = results.at(name);
         if (!r.trace.empty()) {
-            std::cout << "FAIL " << name << '\n' << r.trace;
-            status = 10;
+            string reason = r.unwinding ? "unwinding_assertion" : "assertion_violation";
+            bool asUnknown = r.unwinding && policy.unwindAsUnknown;
+            if (asUnknown)
+                status = 124;
+            else if (!status)
+                status = 10;
+            if (records)
+                records->push_back({name, asUnknown ? "UNKNOWN" : "FAIL", "native", false,
+                                    "none", "reachable", reason, bound, r.trace});
+            if (!policy.json) {
+                if (asUnknown)
+                    std::cout << "UNKNOWN " << name << " (unwinding assertion)\n";
+                else
+                    std::cout << "FAIL " << name << '\n' << r.trace;
+            }
         } else {
             if (!r.hit) {
                 r.qualifier = r.vacuous ? "vacuous"
@@ -896,7 +915,18 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
                 publish(fs::path(".tmc") / (r.key + ".native"),
                         digest("safe:" + r.key + ":" + r.qualifier) + "\n" + r.qualifier + "\n");
             }
-            std::cout << (r.hit ? "HIT " : "PASS ") << name << " (" << r.qualifier << ")\n";
+            bool vacFail = r.qualifier == "vacuous" && policy.failOnVacuous;
+            if (vacFail && !status)
+                status = 10;
+            if (records)
+                records->push_back(verdict::makePassRecord(name, "native", r.hit, r.qualifier,
+                                                           bound, policy.failOnVacuous));
+            if (!policy.json) {
+                if (vacFail)
+                    std::cout << "FAIL " << name << " (vacuous)\n";
+                else
+                    std::cout << (r.hit ? "HIT " : "PASS ") << name << " (" << r.qualifier << ")\n";
+            }
         }
         if (stats)
             std::cerr << "native " << name << " queries=" << r.queries << " interval=" << r.intervals

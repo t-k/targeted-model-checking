@@ -100,6 +100,8 @@ jobs:
           "$smoke/${pkg}/tmc" --version | grep -qx "$expected"
           "$smoke/${pkg}/tmc" --engine independent "$smoke/${pkg}/examples/memory.c" valid
           "$smoke/${pkg}/tmc" --engine independent "$smoke/${pkg}/examples/annotated.c" sum
+          "$smoke/${pkg}/tmc" --engine native --induct "$smoke/${pkg}/examples/induction.c" count
+          "$smoke/${pkg}/tmc" --engine independent --induct "$smoke/${pkg}/examples/ir_loop.c" check
           rm -rf "$smoke"
 
       - name: Upload release tarball

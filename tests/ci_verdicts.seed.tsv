@@ -1,0 +1,16 @@
+engine	scenario	fmt	fail_vac	unwind_unk	cache
+independent	bounded_pass	json	off	off	cold
+independent	bounded_pass	json	off	off	hit
+native	inductive_pass	json	off	off	cold
+independent	inductive_pass	json	off	off	hit
+native	vacuous	text	off	off	cold
+native	vacuous	json	on	off	cold
+independent	vacuous	json	on	off	hit
+cbmc	vacuous	json	on	off	cold
+cbmc	bounded_pass	json	off	off	hit
+native	unwind_fail	json	off	on	cold
+independent	unwind_fail	json	off	on	cold
+cbmc	unwind_fail	json	off	on	cold
+independent	assert_fail	json	off	on	cold
+independent	unknown	json	off	off	cold
+native	unknown	json	off	off	cold

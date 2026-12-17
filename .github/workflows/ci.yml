@@ -67,6 +67,7 @@ jobs:
           set -e
           test "$rc" -eq 10
           python3 tests/verdict_soundness.py
+          python3 tests/ci_verdicts.py
 
   macos-arm64:
     runs-on: macos-latest
@@ -125,3 +126,4 @@ jobs:
           set -e
           test "$rc" -eq 10
           python3 tests/verdict_soundness.py
+          python3 tests/ci_verdicts.py

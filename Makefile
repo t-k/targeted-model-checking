@@ -25,7 +25,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/cprover_contracts.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/watchdog.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/verdict_json.hpp src/cprover_contracts.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/watchdog.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -359,6 +359,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover_contracts.py
 	python3 tests/verdict_soundness.py
+	python3 tests/ci_verdicts.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/weak_ptrint.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/advanced_c.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/stdlib.py

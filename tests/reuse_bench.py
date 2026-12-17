@@ -29,9 +29,15 @@ def measure(work, files, entries, binary, current):
         samples.append(((time.perf_counter()-start)*1000, (cpu()-used)*1000))
         changed = stage in ("edit","repeat")
         assert p.returncode == (10 if changed else 0),p
+        lines = p.stdout.splitlines()
         for i, entry in enumerate(entries):
             expected = "PASS" if stage=="cold" else "FAIL" if changed and i==7 else "HIT"
-            assert f"{expected} {entry}" in p.stdout.splitlines(),p
+            if expected == "FAIL":
+                assert f"FAIL {entry}" in lines, p
+            elif current:
+                assert f"{expected} {entry} (bounded, unwind=8)" in lines, p
+            else:
+                assert any(l == f"{expected} {entry}" or l.startswith(f"{expected} {entry} (") for l in lines), p
         if current:
             assert p.stderr.count("llvm link units=")==int(stage!="warm"),p
         if stage=="edit":

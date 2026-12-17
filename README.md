@@ -83,9 +83,6 @@ By default on macOS, `make` links an in-process Clang driver (`CLANG_LINK=local`
 ./tmc --engine independent --stats --timeout-ms 30000 examples/memory.c valid
 ./tmc --engine independent --stats examples/memory.c invalid
 
-# Verify TMC's own C clause-reuse kernel
-./tmc --engine independent --stats --unit src/reuse.c --unwind 9 tests/kernel.c
-
 # Unbounded inductive verification for loops, arrays, and 2D grids
 ./tmc --engine native --stats --induct examples/induction.c count
 ./tmc --engine native --stats --induct examples/series.c series
@@ -95,6 +92,13 @@ By default on macOS, `make` links an in-process Clang driver (`CLANG_LINK=local`
 
 # Detect a bug that only triggers after 1,000,000 iterations
 ./tmc --engine native --stats --induct examples/induction.c late
+```
+
+From a source checkout (requires `src/` and `tests/`, not bundled in prebuilt release tarballs):
+
+```sh
+# Verify TMC's own C clause-reuse kernel
+./tmc --engine independent --stats --unit src/reuse.c --unwind 9 tests/kernel.c
 ```
 
 ## CLI Reference
@@ -124,6 +128,9 @@ Options must precede the first input file. If no entry function is given, `main`
 | `-Ipath`, `-Dname=value` | Preprocessor include/define flags forwarded to all translation units (no space after `-I`/`-D`). |
 | `--pal MODULE.c` | Adds a PAL-verified C module for function substitution (repeatable). |
 | `--stats` | Prints verification path, query counts, merges, cache hits, and induction summaries. |
+| `--json` | Prints a machine-readable JSON verdict report (`version: 1`) on stdout with per-entry `verdict`, `engine`, `cached`, `proof_method` (`inductive`/`bounded`/`none`), `reachability` (`reachable`/`vacuous`/`unchecked`/`unknown`), `reason`, `unwind_bound`, and optional `detail`. |
+| `--fail-on-vacuous` | Fails (`FAIL`, exit code `10`) when any entry is proved vacuously (contradictory assumptions), including cached `vacuous` hits. |
+| `--unwind-as-unknown` | Reports unwinding/recursion bound exhaustion (`unwinding_assertion` / `recursion_bound`) as `UNKNOWN` (exit code `124`) instead of `FAIL` (`10`) without falling back to CBMC under `--engine auto`. Within a single entry, real counterexamples take precedence in `native` and `cbmc` (the LLVM engine stops at the first violation encountered in exploration order). |
 | `--timeout-ms N` | Wall-clock time budget in milliseconds across all entries (process-group isolated). Verification runs always isolate workers in a dedicated process group with a lifetime-pipe guardian and helper watchdogs (`tmc-clang` / `tmc-ir`) so descendants terminate on parent exit, `SIGTERM`/`SIGINT`/`SIGHUP`, or `SIGKILL`. Helper wall-clock timeout defaults to `600000` ms (10 minutes; `N + 5000` ms when `--timeout-ms N` is set), configurable via `TMC_HELPER_TIMEOUT_MS` (`0` = unlimited). |
 | `--indep-timeout-ms N` | Per-entry time budget in milliseconds for the independent engine (`0` = unlimited, env `TMC_INDEP_TIMEOUT_MS`; CLI takes precedence). Defaults to `10000` ms under `--engine auto` so timed-out entries fall back to CBMC automatically, and unlimited (`0`) under `--engine independent` / `--engine llvm`. |
 | `--object-bits N` | Forwards `--object-bits N` (`1..63`) to CBMC when the CBMC backend runs (including `--engine auto` fallbacks) and includes it in the CBMC cache key. |
@@ -149,6 +156,8 @@ Passing and cached-hit lines always include one of three qualifiers:
 - `(inductive)` — proved by inductive summarization (`--induct`) without bounded-unwind fallback.
 - `(bounded, unwind=N)` — no counterexample found within unwind bound `N`.
 - `(vacuous)` — contradictory assumptions left zero feasible execution paths and zero feasibly reached assertions.
+
+For CI automation, pass `--json` to inspect `proof_method`, `reachability`, and `reason` independently (entries are emitted in command-line order, and global timeouts or argument errors also emit valid JSON with an `error` field). Across multiple entry functions, exit code precedence is `2` (error) > `124` (any `UNKNOWN`) > `10` (any `FAIL`) > `0` (all `PASS`/`HIT`). In particular, the CBMC/SMT backend does not separately check assumption satisfiability on passing runs and therefore reports `reachability: "unchecked"` (whereas the native and LLVM engines report `"reachable"` or `"vacuous"`). Combine with `--fail-on-vacuous` and `--unwind-as-unknown` to fail on vacuous harnesses and distinguish unwinding exhaustion (`124`) from counterexamples (`10`).
 
 ## Verification Scope (`--engine independent`)
 

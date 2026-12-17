@@ -4,6 +4,7 @@
 #include "watchdog.hpp"
 #include "backend.hpp"
 #include "ir_driver.hpp"
+#include "verdict_json.hpp"
 #include <algorithm>
 #include <cctype>
 #include <optional>
@@ -19,10 +20,84 @@ static void usage() {
     std::cerr
         << "usage: tmc [--timeout-ms N] [--indep-timeout-ms N] [--engine auto|native|llvm|independent|cbmc|smt] [--interval] "
            "[--loop-contracts] [--unsigned-overflow-check] [--strict-subobject-bounds] [--object-bits N] [--unit FILE.c] [--stats] [--induct] [--full] [--pal MODULE.c] "
+           "[--json] [--fail-on-vacuous] [--unwind-as-unknown] "
            "[--unwind N] [--max-steps N] [--max-paths N] [--max-objects N] FILE.c [FUNCTION ...]\n";
 }
 
-static int worker(int argc, char **argv) try {
+static verdict::Policy scanPolicy(int argc, char **argv) {
+    verdict::Policy p;
+    for (int i = 1; i < argc && argv[i][0] == '-'; ++i) {
+        string opt = argv[i];
+        if (opt == "--cbmc")
+            break;
+        if (opt == "--json") {
+            p.json = true;
+        } else if (opt == "--induct") {
+            p.induct = true;
+        } else if (opt == "--fail-on-vacuous") {
+            p.failOnVacuous = true;
+        } else if (opt == "--unwind-as-unknown") {
+            p.unwindAsUnknown = true;
+        } else if (opt == "--unwind" && i + 1 < argc && argv[i + 1][0] != '-') {
+            string v = argv[++i];
+            if (!v.empty() && v.size() <= 9 && v[0] != '0' &&
+                v.find_first_not_of("0123456789") == string::npos)
+                p.unwindBound = static_cast<unsigned>(std::stoul(v));
+        } else if ((opt == "--engine" || opt == "--pal" || opt == "--unit" || opt == "--function" ||
+                    opt == "--object-bits" || opt == "--indep-timeout-ms" || opt == "--timeout-ms" ||
+                    opt == "--max-steps" || opt == "--max-paths" || opt == "--max-objects") &&
+                   i + 1 < argc && argv[i + 1][0] != '-') {
+            ++i;
+        }
+    }
+    return p;
+}
+
+static void emitJsonDone(const verdict::Policy &policy, int exitCode,
+                         const std::vector<verdict::Record> &records, string_view err = {}) {
+    string payload = verdict::formatJson(policy, exitCode, records, err);
+    if (const char *outFile = std::getenv("TMC_JSON_OUT_FILE"); outFile && *outFile) {
+        publish(fs::path(outFile), std::to_string(exitCode) + "\n" + payload);
+        return;
+    }
+    std::cout.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    std::cout.flush();
+}
+
+static int failArg(const verdict::Policy &policy, string_view msg) {
+    if (policy.json)
+        emitJsonDone(policy, 2, {}, msg);
+    else
+        usage();
+    return 2;
+}
+
+static void reorderRecords(std::vector<verdict::Record> &records, const std::vector<string> &order) {
+    if (records.size() <= 1)
+        return;
+    std::vector<verdict::Record> sorted;
+    sorted.reserve(records.size());
+    std::vector<bool> used(records.size(), false);
+    for (const auto &name : order) {
+        for (size_t j = 0; j < records.size(); ++j) {
+            if (!used[j] && records[j].entry == name) {
+                used[j] = true;
+                sorted.push_back(std::move(records[j]));
+                break;
+            }
+        }
+    }
+    for (size_t j = 0; j < records.size(); ++j)
+        if (!used[j])
+            sorted.push_back(std::move(records[j]));
+    records = std::move(sorted);
+}
+
+static int worker(int argc, char **argv) {
+    verdict::Policy policy = scanPolicy(argc, argv);
+    std::vector<verdict::Record> records;
+    std::vector<string> origEntries;
+    try {
     string engine = "auto";
     bool stats = false, induct = false, strictSubobject = false;
     Backend backend;
@@ -49,22 +124,16 @@ static int worker(int argc, char **argv) try {
         } else if (option == "--object-bits" && i < argc) {
             string val = argv[i++];
             if (val.empty() || val.size() > 2 || val[0] == '0' ||
-                val.find_first_not_of("0123456789") != string::npos) {
-                usage();
-                return 2;
-            }
+                val.find_first_not_of("0123456789") != string::npos)
+                return failArg(policy, "invalid --object-bits");
             unsigned long parsed = std::stoul(val);
-            if (parsed == 0 || parsed >= 64) {
-                usage();
-                return 2;
-            }
+            if (parsed == 0 || parsed >= 64)
+                return failArg(policy, "invalid --object-bits");
             backend.objectBits = val;
         } else if (option == "--indep-timeout-ms" && i < argc) {
             auto parsed = parseTimeoutMs(argv[i++]);
-            if (!parsed) {
-                usage();
-                return 2;
-            }
+            if (!parsed)
+                return failArg(policy, "invalid --indep-timeout-ms");
             indepTimeoutMs = *parsed;
         } else if (option == "--unit" && i < argc)
             backend.units.emplace_back(argv[i++]);
@@ -76,6 +145,12 @@ static int worker(int argc, char **argv) try {
             stats = true;
         else if (option == "--induct")
             induct = true;
+        else if (option == "--json")
+            policy.json = true;
+        else if (option == "--fail-on-vacuous")
+            policy.failOnVacuous = true;
+        else if (option == "--unwind-as-unknown")
+            policy.unwindAsUnknown = true;
         else if (option == "--engine" && i < argc)
             engine = argv[i++];
         else if (option == "--timeout-ms" && i < argc)
@@ -85,18 +160,20 @@ static int worker(int argc, char **argv) try {
             argv[i - 1] = path.data();
             execv(path.c_str(), argv + i - 1);
             throw runtime_error("cannot execute cbmc");
-        } else if (option == "--unwind" && i < argc)
+        } else if (option == "--unwind") {
+            if (i >= argc || argv[i][0] == '-')
+                return failArg(policy, "missing --unwind value");
             bound = argv[i++];
-        else if ((option == "--max-steps" || option == "--max-paths" || option == "--max-objects") && i < argc) {
+        } else if (option == "--max-steps" || option == "--max-paths" || option == "--max-objects") {
+            if (i >= argc || argv[i][0] == '-')
+                return failArg(policy, "missing " + option + " value");
             string val = argv[i++];
             errno = 0;
             char *end = nullptr;
             unsigned long long parsed = std::strtoull(val.c_str(), &end, 10);
             if (val.empty() || !std::all_of(val.begin(), val.end(), [](unsigned char c) { return std::isdigit(c); }) ||
-                errno != 0 || end != val.c_str() + val.size() || parsed == 0) {
-                usage();
-                return 2;
-            }
+                errno != 0 || end != val.c_str() + val.size() || parsed == 0)
+                return failArg(policy, "invalid " + option);
             const char *envName = option == "--max-steps" ? "TMC_MAX_STEPS"
                                 : option == "--max-paths" ? "TMC_MAX_PATHS" : "TMC_MAX_OBJECTS";
             setenv(envName, std::to_string(parsed).c_str(), 1);
@@ -104,8 +181,11 @@ static int worker(int argc, char **argv) try {
             std::cout << "tmc 0.8.0\n";
             return 0;
         } else {
-            usage();
-            return option == "--help" ? 0 : 2;
+            if (option == "--help") {
+                usage();
+                return 0;
+            }
+            return failArg(policy, "invalid option: " + option);
         }
     }
     backend.smt = engine == "smt";
@@ -117,14 +197,20 @@ static int worker(int argc, char **argv) try {
         (effectiveStrict && (full || engine == "cbmc" || engine == "native" || backend.smt || backend.needs_goto())) ||
         i == argc ||
         bound.empty() || bound.size() > 9 || bound[0] == '0' ||
-        bound.find_first_not_of("0123456789") != string::npos) {
-        usage();
-        return 2;
-    }
+        bound.find_first_not_of("0123456789") != string::npos)
+        return failArg(policy, "invalid arguments");
     if (strictSubobject) {
         if (setenv("TMC_STRICT_SUBOBJECT_BOUNDS", "1", 1))
             throw runtime_error("setenv");
     }
+    if (policy.failOnVacuous) {
+        if (setenv("TMC_REQUIRE_QUALIFIER", "1", 1))
+            throw runtime_error("setenv");
+    } else {
+        unsetenv("TMC_REQUIRE_QUALIFIER");
+    }
+    policy.unwindBound = static_cast<unsigned>(std::stoul(bound));
+    policy.induct = induct;
     fs::path src = argv[i++];
     if (src.extension() != ".c")
         throw runtime_error("expected .c input");
@@ -157,18 +243,31 @@ static int worker(int argc, char **argv) try {
     }
     if (!full && !effectiveStrict && engine != "llvm" && engine != "cbmc" && !backend.required() && modules.empty()) {
         try {
-            return native::check(read_file(src), entries, std::stoul(bound), induct, stats, self);
+            int rc = native::check(read_file(src), entries, policy.unwindBound, induct, stats, self, policy,
+                                   policy.json ? &records : nullptr);
+            if (policy.json)
+                emitJsonDone(policy, rc, records);
+            return rc;
         } catch (const native::Unsupported &) {
+            records.clear();
             if (stats)
                 std::cerr << "native: unsupported translation unit or inconclusive solver\n";
         }
     }
     if (engine == "native") {
-        std::cerr << "UNKNOWN native\n";
+        if (policy.json) {
+            for (const auto &entry : entries)
+                records.push_back({entry, "UNKNOWN", "native", false, "none", "unknown",
+                                   "unsupported", policy.unwindBound, "unsupported translation unit or inconclusive solver"});
+            emitJsonDone(policy, 124, records);
+        } else {
+            std::cerr << "UNKNOWN native\n";
+        }
         return 124;
     }
+    origEntries = entries;
     bool attemptIR = irEnabled || (engine=="auto" && !full && !backend.needs_goto());
-    auto library=pal_contract::library(modules,full,self.parent_path(),attemptIR,stats);
+    auto library=pal_contract::library(modules,full,self.parent_path(),attemptIR,stats,policy.json);
     int status=0;
     if(attemptIR) {
         if(induct || stats) std::cerr<<(induct ? "llvm: induction with bounded fallback, unwind=" : "llvm: bounded verification, unwind=")<<bound<<'\n';
@@ -177,8 +276,15 @@ static int worker(int argc, char **argv) try {
         std::vector<string> deferred;
         bool noFallback = irEnabled || effectiveStrict;
         status=ir::drive(sources,backend.flags,entries,induct ? bound+"i" : bound,stats,self.parent_path(),library,
-                         noFallback?nullptr:&deferred,true,backend.unsignedOverflow);
-        if(noFallback || deferred.empty() || status==2) return status;
+                         noFallback?nullptr:&deferred,true,backend.unsignedOverflow,policy,
+                         policy.json ? &records : nullptr);
+        if(noFallback || deferred.empty() || status==2) {
+            if (policy.json) {
+                reorderRecords(records, origEntries);
+                emitJsonDone(policy, status, records, status == 2 ? "ir verification error" : "");
+            }
+            return status;
+        }
         entries=std::move(deferred);
     }
     if (stats || induct)
@@ -186,13 +292,19 @@ static int worker(int argc, char **argv) try {
     Temp log(".tmc");
     backend.prepare(src, library, self.parent_path(), bound);
     auto base = full ? string() : "tmc2" + digest(read_file(self)) + digest(backend.identity);
+    string cbmcEngine = backend.smt ? "smt" : "cbmc";
+    string cbmcQual = "bounded, unwind=" + bound;
 
     for (auto &entry : entries) {
         auto key = digest(base + entry);
         auto file = fs::path(".tmc") / (key + ".ok");
         auto marker = digest("success:" + key);
         if (!full && fs::exists(file) && read_file(file) == marker) {
-            std::cout << "HIT " << entry << " (bounded, unwind=" << bound << ")\n";
+            if (policy.json)
+                records.push_back(verdict::makePassRecord(entry, cbmcEngine, true, cbmcQual,
+                                                          policy.unwindBound, policy.failOnVacuous));
+            else
+                std::cout << "HIT " << entry << " (" << cbmcQual << ")\n";
             continue;
         }
         int rc = backend.verify(entry, bound, log.path);
@@ -200,22 +312,63 @@ static int worker(int argc, char **argv) try {
         if (rc == 0 && report.find("VERIFICATION SUCCESSFUL") != string::npos) {
             if (!full)
                 publish(file, marker);
-            std::cout << "PASS " << entry << " (bounded, unwind=" << bound << ")\n";
+            if (policy.json)
+                records.push_back(verdict::makePassRecord(entry, cbmcEngine, false, cbmcQual,
+                                                          policy.unwindBound, policy.failOnVacuous));
+            else
+                std::cout << "PASS " << entry << " (" << cbmcQual << ")\n";
         } else {
             bool failure = rc == 10 && report.find("VERIFICATION FAILED") != string::npos;
-            std::cout << (failure ? "FAIL " : "ERROR ") << entry << '\n' << report;
-            if (!failure)
+            if (!failure) {
+                if (policy.json) {
+                    records.push_back({entry, "ERROR", cbmcEngine, false, "none", "unknown",
+                                       "tool_error", policy.unwindBound, report});
+                    reorderRecords(records, origEntries);
+                    emitJsonDone(policy, 2, records, "cbmc verification error");
+                } else {
+                    std::cout << "ERROR " << entry << '\n' << report;
+                }
                 return 2;
-            status = 10;
+            }
+            string reason = verdict::classifyCbmcFailReason(report);
+            bool asUnknown = verdict::isUnwindingReason(reason) && policy.unwindAsUnknown;
+            if (asUnknown)
+                status = 124;
+            else if (!status)
+                status = 10;
+            if (policy.json) {
+                records.push_back({entry, asUnknown ? "UNKNOWN" : "FAIL", cbmcEngine, false,
+                                   "none", "reachable", reason, policy.unwindBound, report});
+            } else if (asUnknown) {
+                std::cout << "UNKNOWN " << entry << " (unwinding assertion)\n";
+            } else {
+                std::cout << "FAIL " << entry << '\n' << report;
+            }
         }
+    }
+    if (policy.json) {
+        reorderRecords(records, origEntries);
+        emitJsonDone(policy, status, records);
     }
     return status;
 } catch (const std::exception &e) {
-    std::cerr << "tmc: " << e.what() << '\n';
+    if (policy.json) {
+        reorderRecords(records, origEntries);
+        emitJsonDone(policy, 2, records, e.what());
+    } else {
+        std::cerr << "tmc: " << e.what() << '\n';
+    }
     return 2;
+}
 }
 
 int main(int argc, char **argv) {
+    unsetenv("TMC_TEMP");
+    unsetenv("TMC_PARENT_PID");
+    unsetenv("TMC_LIFETIME_FD");
+    unsetenv("TMC_JSON_OUT_FILE");
+    unsetenv("TMC_REQUIRE_QUALIFIER");
+    verdict::Policy prePolicy = scanPolicy(argc, argv);
     unsigned timeout = 0;
     bool passthrough = false;
     for (int i = 1; i < argc && argv[i][0] == '-'; ++i) {
@@ -231,42 +384,89 @@ int main(int argc, char **argv) {
         if (opt == "--engine" || opt == "--pal" || opt == "--unit" || opt == "--function" ||
             opt == "--unwind" || opt == "--object-bits" || opt == "--indep-timeout-ms" ||
             opt == "--max-steps" || opt == "--max-paths" || opt == "--max-objects") {
+            if (i + 1 >= argc || argv[i + 1][0] == '-')
+                return failArg(prePolicy, "missing " + opt + " value");
             ++i;
             continue;
         }
         if (opt != "--timeout-ms")
             continue;
-        if (++i >= argc) {
-            usage();
-            return 2;
-        }
+        if (++i >= argc)
+            return failArg(prePolicy, "missing --timeout-ms value");
         string value = argv[i];
         if (value.empty() || value.size() > 9 || value[0] == '0' ||
-            value.find_first_not_of("0123456789") != string::npos || timeout) {
-            usage();
-            return 2;
-        }
+            value.find_first_not_of("0123456789") != string::npos || timeout)
+            return failArg(prePolicy, "invalid --timeout-ms");
         timeout = std::stoul(value);
     }
-    unsetenv("TMC_TEMP");
-    unsetenv("TMC_PARENT_PID");
-    unsetenv("TMC_LIFETIME_FD");
+    if (passthrough)
+        return worker(argc, argv);
+    auto runSupervised = [&](unsigned limit, const fs::path &outFile) {
+        if (prePolicy.json && !outFile.empty())
+            setenv("TMC_JSON_OUT_FILE", outFile.c_str(), 1);
+        int rc = supervised(limit, argc, argv, worker, true);
+        if (prePolicy.json && !outFile.empty()) {
+            std::error_code dec;
+            string payload;
+            bool ok = false;
+            try {
+                if (fs::exists(outFile, dec)) {
+                    string raw = read_file(outFile);
+                    auto nl = raw.find('\n');
+                    if (nl != string::npos && raw.substr(0, nl) == std::to_string(rc) && nl + 1 < raw.size()) {
+                        payload = raw.substr(nl + 1);
+                        ok = true;
+                    }
+                }
+            } catch (...) {
+                ok = false;
+            }
+            fs::remove(outFile, dec);
+            if (ok) {
+                std::cout.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+                std::cout.flush();
+            } else {
+                verdict::emitJson(std::cout, prePolicy, rc, {},
+                                  rc == 124 ? "global timeout exceeded" : "worker terminated abnormally");
+            }
+        }
+        return rc;
+    };
     if (!timeout) {
-        if (passthrough)
-            return worker(argc, argv);
-        return supervised(0, argc, argv, worker, true);
+        if (!prePolicy.json)
+            return supervised(0, argc, argv, worker, true);
+        std::error_code tec;
+        auto tmpDir = fs::temp_directory_path(tec);
+        if (tec) {
+            verdict::emitJson(std::cout, prePolicy, 2, {}, "temp directory unavailable");
+            return 2;
+        }
+        string runDir = (tmpDir / "tmc-json.XXXXXX").string();
+        if (!mkdtemp(runDir.data())) {
+            verdict::emitJson(std::cout, prePolicy, 2, {}, "mkdtemp failed");
+            return 2;
+        }
+        int rc = runSupervised(0, fs::path(runDir) / "json.out");
+        fs::remove_all(runDir, tec);
+        return rc;
     }
     // Ensure the supervisor cleans up only this run's scratch directory even if the child dies by signal.
     std::error_code ec;
     fs::create_directories(".tmc", ec);
     if (ec) {
-        std::cerr << "tmc: .tmc: " << ec.message() << '\n';
+        if (prePolicy.json)
+            verdict::emitJson(std::cout, prePolicy, 2, {}, ".tmc: " + ec.message());
+        else
+            std::cerr << "tmc: .tmc: " << ec.message() << '\n';
         return 2;
     }
     auto scratch = fs::absolute(".tmc/run.XXXXXX", ec).string();
     if (ec || !mkdtemp(scratch.data())) {
-        std::cerr << "tmc: .tmc/run: " << (ec ? ec.message() :
-            std::error_code(errno, std::generic_category()).message()) << '\n';
+        string msg = ".tmc/run: " + (ec ? ec.message() : std::error_code(errno, std::generic_category()).message());
+        if (prePolicy.json)
+            verdict::emitJson(std::cout, prePolicy, 2, {}, msg);
+        else
+            std::cerr << "tmc: " << msg << '\n';
         return 2;
     }
     int rc = 2;
@@ -276,7 +476,9 @@ int main(int argc, char **argv) {
         envOk = !setenv("TMC_HELPER_TIMEOUT_MS", std::to_string(helperLimit).c_str(), 1);
     }
     if (envOk)
-        rc = supervised(timeout, argc, argv, worker, true);
+        rc = runSupervised(timeout, prePolicy.json ? fs::path(scratch) / "json.out" : fs::path{});
+    else if (prePolicy.json)
+        verdict::emitJson(std::cout, prePolicy, 2, {}, "setenv failed");
     else
         std::perror("tmc: setenv");
     fs::remove_all(scratch, ec);

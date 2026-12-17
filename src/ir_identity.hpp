@@ -44,6 +44,9 @@ inline string formatProofMarker(const string &tag, const string &key, const stri
 inline bool matchProofMarker(const string &content, const string &tag, const string &key,
                              string *qualifierOut = nullptr) {
     if (content == digest(tag + ":" + key)) {
+        const char *req = std::getenv("TMC_REQUIRE_QUALIFIER");
+        if (req && string_view(req) == "1")
+            return false;
         if (qualifierOut)
             qualifierOut->clear();
         return true;

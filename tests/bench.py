@@ -32,7 +32,10 @@ def measure(label, commands, expected, reused=False):
             verdict = "FAIL" if entry == "bit" and expected[-1] == 10 else "PASS"
             if label.endswith("warm") or (label == "edit" and entry=="multiply"):
                 verdict = "HIT"
-            assert f"{verdict} {entry}" in lines, (label, lines)
+            if verdict == "FAIL":
+                assert f"FAIL {entry}" in lines, (label, lines)
+            else:
+                assert f"{verdict} {entry} (bounded, unwind=8)" in lines, (label, lines)
         if reused:
             assert "UNSAT reuse" in results[0].stderr
     samples.setdefault(label, []).append((elapsed, cpu))
