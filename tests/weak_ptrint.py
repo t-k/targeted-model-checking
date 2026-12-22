@@ -382,4 +382,50 @@ void check(void) {
     __CPROVER_assert((uintptr_t)&a != (uintptr_t)&b, "distinct");
 }""", 0)
 
+# M2 regression: saved inequality of two co-live allocations survives free().
+check("""
+#include <stdint.h>
+#include <stdlib.h>
+void check(void) {
+    int *p = malloc(sizeof(int)), *q = malloc(sizeof(int));
+    if (!p || !q) { free(p); free(q); return; }
+    _Bool same = ((uintptr_t)p == (uintptr_t)q);
+    free(p);
+    __CPROVER_assert(!same, "co_live_after_free");
+    free(q);
+}""", 0)
+
+# S1 regression: casting two live objects and round-tripping one via intToPtr succeeds (no spurious UNKNOWN).
+check("""
+#include <stdint.h>
+void check(void) {
+    int a = 11, b = 22;
+    uintptr_t ua = (uintptr_t)&a, ub = (uintptr_t)&b;
+    int *pa = (int *)ua;
+    int *pb = (int *)ub;
+    __CPROVER_assert(*pa == 11 && *pb == 22, "two_obj_roundtrip");
+}""", 0)
+
+# Codex #2 regression: distinct unresolved integer addresses must not compare equal as pointers.
+check("""
+#include <stdint.h>
+void check(void) {
+    _Alignas(8) char c = 1;
+    uintptr_t u = (uintptr_t)&c;
+    void *p = (void *)(u | 2u);
+    void *q = (void *)(u | 3u);
+    __CPROVER_assert(p == q, "unresolved_distinct");
+}""", 10, "assertion")
+
+# Helium #4 regression: non-null malloc(0) and malloc(4) have distinct addresses.
+check("""
+#include <stdint.h>
+#include <stdlib.h>
+void check(void) {
+    void *p = malloc(0), *q = malloc(4);
+    if (p && q) __CPROVER_assert((uintptr_t)p != (uintptr_t)q, "size0_distinct");
+    free(p);
+    free(q);
+}""", 0)
+
 print("Weak atomics and uintptr_t pointer-int checks passed")

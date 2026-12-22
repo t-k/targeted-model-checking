@@ -1,4 +1,5 @@
 #pragma once
+#include "backend.hpp"
 #include "common.hpp"
 #include "generated/TmcCore.h"
 #include "ir_driver.hpp"
@@ -113,7 +114,16 @@ struct Proof {
             quietPolicy.json = quiet;
             equivalent = ir::drive({miter.path},{},{"tmc_compare"},"8",false,bin,{},nullptr,false,false,quietPolicy)==0;
         } else {
-            equivalent = run({program("cbmc"), miter.path, "--function", "tmc_compare"}, log->path)==0 &&
+            auto cbmcPath = program("cbmc");
+            {
+                Temp ver(".tmc");
+                if (run({cbmcPath, "--version"}, ver.path))
+                    throw runtime_error("failed to query cbmc version");
+                auto vtext = read_file(ver.path);
+                if (!cbmcVersionSupported(vtext))
+                    throw runtime_error("cbmc 6.11 or newer is required");
+            }
+            equivalent = run({cbmcPath, miter.path, "--function", "tmc_compare"}, log->path)==0 &&
                          read_file(log->path).find("VERIFICATION SUCCESSFUL") != string::npos;
         }
         auto publication = TmcCore_palPublish(reused,verified,equivalent);

@@ -143,7 +143,7 @@ proof: all core-check pal-cache | build
 	tla2tools -metadir build/loop-states proof/Loop.tla
 	tla2tools -metadir build/threads-states proof/Threads.tla
 	tla2tools -metadir build/weakmo-states -config proof/WeakMo.cfg proof/WeakMo.tla
-	! tla2tools -metadir build/weakmo-bug-states -config proof/WeakMoBug.cfg proof/WeakMo.tla
+	sh -c 'out=$$(tla2tools -metadir build/weakmo-bug-states -config proof/WeakMoBug.cfg proof/WeakMo.tla 2>&1); rc=$$?; test $$rc -ne 0 && printf "%s\n" "$$out" | grep -q "Invariant Soundness is violated."'
 	tla2tools -metadir build/threadscan-states proof/ThreadScan.tla
 	tla2tools -metadir build/publication-states proof/Publication.tla
 	tla2tools -metadir build/forward-states proof/Forward.tla

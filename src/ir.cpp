@@ -285,14 +285,14 @@ class Machine {
         return res == z3::unsat;
     }
     // Discard a path only when unsatisfiability is confirmed.
-    bool possible(const expr &guard, bool model = false) {
+    bool possible(const expr &guard, bool model = false, bool includeMemAxioms = true) {
         checkDeadline();
         auto g = guard.simplify();
         if (g.is_false())
             return false;
         if (g.is_true() && !model)
             return true;
-        if (s.mem.hasIntBase())
+        if (includeMemAxioms && s.mem.hasIntBase())
             g = (g && s.mem.ptrIntAxioms(ctx)).simplify();
         ++queries;
         auto goal = representative(g);
@@ -704,6 +704,7 @@ class Machine {
                 access(x, bv(sz, 64), true, false, false);
                 auto copy = s.mem.allocate(bv(sz, 64), Storage::Stack, align);
                 frame().locals.push_back(copy);
+                checkReadable(x);
                 s.mem.transfer(copy, x, bv(sz, 64), false);
                 bind(&arg, copy);
             } else if (layoutKind == 2) {
@@ -813,6 +814,8 @@ class Machine {
     // When both straight-line arms reach a common join block, check safety separately before merging.
     // Exclude calls, lifetime changes, and loop entries/exits from this fast path.
     bool join(const BranchInst &branch, const expr &cond) {
+        if (!s.jumpBufs.empty() || !s.freshRegions.empty())
+            return false;
         auto *from = branch.getParent();
         auto *left = branch.getSuccessor(0), *right = branch.getSuccessor(1);
         auto *li = loops.at(frame().function).get();
@@ -980,7 +983,8 @@ class Machine {
         return end;
     }
     bool joinArms(const BasicBlock *from, const Edges &edges) {
-        if (!combineReturns || s.threads.workers.size()!=1 || sampling || writes)
+        if (!combineReturns || s.threads.workers.size()!=1 || sampling || writes ||
+            !s.jumpBufs.empty() || !s.freshRegions.empty())
             return false;
         auto *end = commonEnd(from,edges);
         if (!end)
@@ -1091,10 +1095,12 @@ class Machine {
     // Merge with an earlier DFS exit of the same loop without mixing outer iteration counts.
     void takeEdge(const BasicBlock *dest, const BasicBlock *from) {
         enter(dest, from);
-        if (!combineReturns || pending.empty() || s.threads.workers.size()!=1)
+        if (!combineReturns || pending.empty() || s.threads.workers.size()!=1 ||
+            !s.jumpBufs.empty() || !s.freshRegions.empty())
             return;
         auto &other = pending.back();
-        if (other.frames.empty() || other.frames.back().pc!=frame().pc)
+        if (other.frames.empty() || other.frames.back().pc!=frame().pc ||
+            !other.jumpBufs.empty() || !other.freshRegions.empty())
             return;
         auto &prior = other.frames.back();
         if (!canCombine(frame().invocation,prior.invocation,other.threads.workers.size(),
@@ -1180,7 +1186,8 @@ class Machine {
     }
     // Park one return below unexplored sibling branches of the same call; if the rest are infeasible, normal search resumes it.
     void collect(uint64_t id, uint64_t epoch, const CallInst *dest, bool hasValue) {
-        if (!combineReturns || s.threads.workers.size() != 1 || s.syncEpoch != epoch)
+        if (!combineReturns || s.threads.workers.size() != 1 || s.syncEpoch != epoch ||
+            !s.jumpBufs.empty() || !s.freshRegions.empty())
             return;
         size_t base = pending.size();
         while (base) {
@@ -1193,7 +1200,7 @@ class Machine {
         if (base && canCombine(id, pending[base-1].parked, pending[base-1].threads.workers.size(),
                                epoch, pending[base-1].syncEpoch)) {
             auto &other = pending[base-1];
-            if (!compatibleMemory(other))
+            if (!compatibleMemory(other) || !other.jumpBufs.empty() || !other.freshRegions.empty())
                 return;
             // Branch guards are mutually exclusive; do not leak path-specific constant substitutions to the caller.
             s.mem.merge(other.guard, other.mem);
@@ -1393,7 +1400,7 @@ class Machine {
         }
         if (completedPaths == 0 && feasibleChecks == 0) {
             for (const auto &g : deferredAssertGuards) {
-                if (possible(g)) {
+                if (possible(g, false, false)) {
                     feasibleChecks = 1;
                     break;
                 }
@@ -1401,6 +1408,10 @@ class Machine {
             deferredAssertGuards.clear();
         }
         checkDeadline();
+    }
+    void checkReadable(const expr &p) {
+        if (s.mem.hasSetjmpClobbered())
+            check(!s.mem.isSetjmpClobbered(p), "read of non-volatile local modified before longjmp");
     }
     void invalidateMo(const expr &p, const expr &len, bool isAtomic) {
         auto &t = s.threads;
@@ -1530,11 +1541,13 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
     } else if (name == "__CPROVER_assert") {
         need(a.size() == 2, "assert signature");
         if (!sampling && completedPaths == 0 && feasibleChecks == 0) {
-            if (s.guard.is_true()) {
+            if (s.guard.is_true() && !s.mem.hasIntBase()) {
                 feasibleChecks = 1;
                 deferredAssertGuards.clear();
-            } else if (deferredAssertGuards.empty() || !z3::eq(deferredAssertGuards.back(), s.guard)) {
-                deferredAssertGuards.push_back(s.guard);
+            } else {
+                auto snap = s.mem.hasIntBase() ? (s.guard && s.mem.ptrIntAxioms(ctx)).simplify() : s.guard;
+                if (deferredAssertGuards.empty() || !z3::eq(deferredAssertGuards.back(), snap))
+                    deferredAssertGuards.push_back(snap);
             }
         }
         check(a[0] != 0, "assertion");
@@ -1587,6 +1600,50 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         for (size_t idx : fr.dynamicLocals)
             dynLocals.push_back(fr.locals.at(idx));
         uint64_t jmpRegion = key >> 32;
+        // IR-level fallback for volatile locals when AST markers were bypassed (e.g., TMC_CLANG=external).
+        auto allVolatileAccess = [](const AllocaInst *ai) {
+            bool sawAccess = false;
+            std::vector<const Value *> work{ai};
+            std::set<const Value *> seen{ai};
+            while (!work.empty()) {
+                const Value *v = work.back();
+                work.pop_back();
+                for (const User *u : v->users()) {
+                    if (auto *ld = dyn_cast<LoadInst>(u)) {
+                        if (!ld->isVolatile())
+                            return false;
+                        sawAccess = true;
+                    } else if (auto *st = dyn_cast<StoreInst>(u)) {
+                        if (st->getPointerOperand() == v) {
+                            if (!st->isVolatile())
+                                return false;
+                            sawAccess = true;
+                        }
+                    } else if (isa<GetElementPtrInst, BitCastInst>(u)) {
+                        if (seen.insert(u).second)
+                            work.push_back(u);
+                    } else if (auto *intr = dyn_cast<IntrinsicInst>(u)) {
+                        if (intr->getIntrinsicID() == Intrinsic::lifetime_start ||
+                            intr->getIntrinsicID() == Intrinsic::lifetime_end)
+                            continue;
+                        return false;
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            return sawAccess;
+        };
+        for (const auto &[val, ptrVal] : fr.values) {
+            auto *ai = dyn_cast<AllocaInst>(val);
+            if (!ai)
+                continue;
+            uint64_t laddr = 0;
+            if (!ptrVal.extract(63, 0).simplify().is_numeral_u64(laddr))
+                continue;
+            if ((laddr >> 32) != jmpRegion && allVolatileAccess(ai))
+                s.mem.object(ptrVal).volatileLocal = true;
+        }
         std::vector<std::pair<expr, uint64_t>> savedLocals;
         for (const auto &lp : fr.locals) {
             uint64_t laddr = 0;
@@ -1677,6 +1734,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         auto pId = a[0].extract(63, 32);
         auto pOff = resize(a[0].extract(31, 0), 64);
         auto pEnd = (pOff + n).simplify();
+        ok = (ok && z3::ule(pOff, pEnd)).simplify();
         for (const auto &[fp, fn] : s.freshRegions) {
             auto fId = fp.extract(63, 32);
             auto fOff = resize(fp.extract(31, 0), 64);
@@ -1685,7 +1743,8 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             auto overlap = same && n != 0 && fn != 0 && z3::ult(pOff, fEnd) && z3::ult(fOff, pEnd);
             ok = (ok && !overlap).simplify();
         }
-        s.freshRegions.emplace_back(a[0], n);
+        if (possible(s.guard && ok))
+            s.freshRegions.emplace_back(a[0], n);
         ret(resize(bit(ok), bits(call.getType())));
     } else if (name == "__tmc_assigns_begin") {
         s.assignsScopes.push_back({s.mem.regions().size(), {}});
@@ -1736,6 +1795,8 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
                 frame().locals.at(*pos)=next;
             }
             bind(base, next);
+        } else {
+            obj.readonly = false;
         }
     } else if (f.getIntrinsicID() == Intrinsic::is_fpclass) {
         ret(fpClass(a.at(0), concrete(a.at(1))));
@@ -1811,6 +1872,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             access(a[0], 8, false, true, false);
         }
         auto cur = s.mem.load(a[1], 8, true, [&](auto cond, auto why) { limit(cond, why); });
+        checkReadable(a[1]);
         writeMem(a[0], cur, true);
     } else if (rawName == "\01__tmc.freeze" || rawName == "__tmc.freeze") {
         need(a.size() == 1 && width(a[0]) == 128, "freeze signature");
@@ -1870,7 +1932,6 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             auto retired = z3::ite(success || release, s.mem.heapSize(a[0]), bv(0));
             access(a[0], retired, true, true, false);
         }
-        invalidateMoObject(a[0]);
         ret(s.mem.reallocate(a[0],size,success,release));
     } else if (name == "free") {
         need(a.size() == 1 && width(a.front()) == 128, "free signature");
@@ -1915,6 +1976,8 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         checkAssigns(dest, n);
         if (!fill) {
             check(n == 0 || s.mem.valid(src, n, 1, false), "source bounds");
+            if (s.mem.hasSetjmpClobbered())
+                check(n == 0 || !s.mem.isSetjmpClobbered(src), "read of non-volatile local modified before longjmp");
             if (name == "memcpy" || name == "__memcpy_chk" || isa<MemCpyInst>(&call))
                 check(z3::ule(resize(dest, 64) + n, resize(src, 64)) ||
                           z3::ule(resize(src, 64) + n, resize(dest, 64)),
@@ -1996,6 +2059,7 @@ bool Machine::execute(bool inArm) {
         unsigned n = pointer ? 8 : bits(ty)/8;
         auto align = rmw ? rmw->getAlign() : cas->getAlign();
         check(s.mem.valid(p,n,align.value(),true), "invalid atomic update");
+        checkReadable(p);
         checkAssigns(p, bv(n, 64));
         bool acqSucc = isAcquireOrder(succOrd), acqFail = isAcquireOrder(failOrd);
         auto &wkr = s.threads.workers[s.threads.active];
@@ -2251,7 +2315,10 @@ bool Machine::execute(bool inArm) {
                     auto p64 = resize(p, 64).simplify();
                     if (ord != llvm::AtomicOrdering::SequentiallyConsistent) {
                         if (p64.is_numeral_u64(addr)) {
-                            need(!s.threads.moTainted.count({addr, n}), "unsupported weak atomic aliasing");
+                            for (const auto &[a, sz] : s.threads.moTainted) {
+                                if (a < addr + n && addr < a + sz)
+                                    need(false, "unsupported weak atomic aliasing");
+                            }
                             for (const auto &[sp, sn] : s.threads.moSymbolicAtomics) {
                                 auto overlap = (sn != 0 && z3::ult(sp, bv(addr + n, 64)) &&
                                                 z3::ult(bv(addr, 64), (sp + sn).simplify())).simplify();
@@ -2346,6 +2413,7 @@ bool Machine::execute(bool inArm) {
         if (s.threads.workers.size() > 1)
             access(ap, 8, true, true, false);
         auto cur = s.mem.load(ap, 8, true, [&](auto cond, auto why) { limit(cond, why); });
+        checkReadable(ap);
         check(s.mem.valid(cur, 8, 8, false), "va_arg out of bounds");
         auto *ty = inst->getType();
         bool pointer = ty->isPointerTy();
@@ -2389,6 +2457,14 @@ bool Machine::execute(bool inArm) {
         if (inst->getOperand(0)->getType()->isPointerTy() && !inst->isEquality())
             check(a.extract(63, 32) == b.extract(63, 32), "comparison of unrelated pointers");
         if (inst->getOperand(0)->getType()->isPointerTy()) {
+            if (inst->isEquality()) {
+                auto aId = a.extract(63, 32), bId = b.extract(63, 32);
+                auto aInvalid = aId == bv(UINT32_MAX, 32), bInvalid = bId == bv(UINT32_MAX, 32);
+                auto eq = (a.extract(63, 0) == b.extract(63, 0)) &&
+                          (!(aInvalid && bInvalid) || a.extract(127, 96) == b.extract(127, 96));
+                output(bit(inst->getPredicate() == CmpInst::ICMP_EQ ? eq : !eq));
+                return true;
+            }
             a = resize(a, 64);
             b = resize(b, 64);
         }

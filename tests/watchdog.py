@@ -310,6 +310,9 @@ with tempfile.TemporaryDirectory() as tmp:
     stub = work / "cbmc"
     stub.write_text(f"""#!/usr/bin/python3
 import os, signal, sys, time
+if "--version" in sys.argv:
+    print("6.11.0 (cbmc-6.11.0)")
+    sys.exit(0)
 if "--preprocess" in sys.argv:
     print('# 1 "case.c"')
     print('void check(void) {{}}')
@@ -359,6 +362,9 @@ with tempfile.TemporaryDirectory() as tmp:
     stub = work / "cbmc"
     stub.write_text(f"""#!/usr/bin/python3
 import os, signal, sys, time
+if "--version" in sys.argv:
+    print("6.11.0 (cbmc-6.11.0)")
+    sys.exit(0)
 if "--preprocess" in sys.argv:
     print('# 1 "case.c"')
     print('void check(void) {{}}')
@@ -462,6 +468,9 @@ with tempfile.TemporaryDirectory() as tmp:
     stub = work / "cbmc"
     stub.write_text(f"""#!/usr/bin/python3
 import os, signal, sys, time
+if "--version" in sys.argv:
+    print("6.11.0 (cbmc-6.11.0)")
+    sys.exit(0)
 if "--preprocess" in sys.argv:
     print('# 1 "case.c"')
     print('void check(void) {{}}')

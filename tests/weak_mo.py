@@ -173,4 +173,33 @@ for row in rows:
     src, expected = make_program(*row)
     run_case(src, expected)
 
-print("Weak atomic modification-order invalidation cases passed", len(rows))
+# M1 regression: partial-overlap taint check (4-byte write, 1-byte write at byte 0, weak load at byte 1).
+run_case("""
+#include <pthread.h>
+#include <stdatomic.h>
+union U { atomic_int w; atomic_uchar b[4]; } u;
+atomic_int flag = 0;
+void *writer(void *p) {
+    (void)p;
+    atomic_store_explicit(&u.w, 0x0101, memory_order_relaxed);
+    atomic_store_explicit(&u.b[0], 5, memory_order_relaxed);
+    atomic_store_explicit(&flag, 1, memory_order_relaxed);
+    return 0;
+}
+void *reader(void *p) {
+    (void)p;
+    if (atomic_load_explicit(&flag, memory_order_relaxed) == 1) {
+        int v = (int)atomic_load_explicit(&u.b[1], memory_order_relaxed);
+        __CPROVER_assert(v == 1, "m1");
+    }
+    return 0;
+}
+void check(void) {
+    pthread_t t1, t2;
+    pthread_create(&t1, 0, writer, 0);
+    pthread_create(&t2, 0, reader, 0);
+    pthread_join(t1, 0);
+    pthread_join(t2, 0);
+}""", {124})
+
+print("Weak atomic modification-order invalidation cases passed", len(rows) + 1)

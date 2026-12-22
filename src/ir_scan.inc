@@ -15,6 +15,11 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
     need(!sampling, "sampled byte scan");
     bool concurrent = s.threads.workers.size() > 1;
     auto n = bounded ? a[args].simplify() : bv(UINT64_MAX);
+    if (s.mem.hasSetjmpClobbered()) {
+        check(n == 0 || !s.mem.isSetjmpClobbered(a[0]), "read of non-volatile local modified before longjmp");
+        if (pair)
+            check(n == 0 || !s.mem.isSetjmpClobbered(a[1]), "read of non-volatile local modified before longjmp");
+    }
     if (name == "memcmp") {
         for (unsigned j = 0; j < 2; ++j)
             check(n == 0 || s.mem.valid(a[j], n, 1, false), "memcmp bounds");

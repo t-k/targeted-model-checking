@@ -161,9 +161,7 @@ class Memory {
                 const auto &oj = objects[idxs[b]];
                 const auto &bj = *oj.intBase;
                 auto ej = (bj + oj.size).simplify();
-                auto bothLive = oi.live && oj.live;
-                auto nonZero = (oi.size != 0) && (oj.size != 0);
-                ax = ax && (!(bothLive && nonZero) || z3::ule(ei, bj) || z3::ule(ej, bi));
+                ax = ax && (bi != bj) && (z3::ule(ei, bj) || z3::ule(ej, bi));
             }
         }
         return ax.simplify();
@@ -318,11 +316,15 @@ class Memory {
         auto &c = v.ctx();
         auto val = resize(v, 64);
         auto nullPtr = c.bv_val(0, 128);
-        auto invalid = z3::concat(c.bv_val(0, 64),
-                       z3::concat(c.bv_val(UINT32_MAX, 32), c.bv_val(0, 32)));
-        auto res = z3::ite(val == 0, nullPtr, invalid);
-        auto matchedAny = c.bool_val(false);
-        auto ambiguous = c.bool_val(false);
+        // Preserve full 64-bit identity in unresolved non-null pointers (hi=val[63:32], id=UINT32_MAX, off=val[31:0]).
+        auto invalid = z3::concat(val.extract(63, 32),
+                       z3::concat(c.bv_val(0, 32),
+                       z3::concat(c.bv_val(UINT32_MAX, 32), val.extract(31, 0))));
+        auto bodyRes = z3::ite(val == 0, nullPtr, invalid);
+        auto endRes = bodyRes;
+        auto matchedBody = c.bool_val(false);
+        auto matchedEnd = c.bool_val(false);
+        auto ambiguousEnd = c.bool_val(false);
         for (unsigned i = 0; i < objects.size(); ++i) {
             auto &o = objects[i];
             if (!o.intBase)
@@ -330,9 +332,8 @@ class Memory {
             need(o.castSubBounds.size() <= 1 && !(o.castWholeObject && !o.castSubBounds.empty()),
                  "ambiguous subobject address cast");
             auto rel = (val - *o.intBase).simplify();
-            auto match = z3::ule(rel, o.size);
-            ambiguous = ambiguous || (matchedAny && match);
-            matchedAny = matchedAny || match;
+            auto inBody = o.live && z3::ult(rel, o.size);
+            auto atEnd = z3::ule(rel, o.size) && !inBody;
             auto lo32 = c.bv_val(0, 32);
             auto hi32 = o.castWholeObject ? resize(o.size, 32) : c.bv_val(0, 32);
             auto rel32 = resize(rel, 32);
@@ -343,10 +344,15 @@ class Memory {
             }
             auto ptr = z3::concat(hi32, z3::concat(lo32,
                        z3::concat(c.bv_val(i + 1, 32), rel32)));
-            res = z3::ite(val != 0 && match, ptr, res);
+            bodyRes = z3::ite(val != 0 && inBody, ptr, bodyRes);
+            matchedBody = matchedBody || inBody;
+            ambiguousEnd = ambiguousEnd || (matchedEnd && atEnd);
+            matchedEnd = matchedEnd || atEnd;
+            endRes = z3::ite(val != 0 && atEnd, ptr, endRes);
         }
-        limitFn(val == 0 || !ambiguous, "ambiguous integer-to-pointer address");
-        return res.simplify();
+        // Live interior matches are uniquely disjoint; only ambiguous non-interior (one-past/dead) matches fail closed.
+        limitFn(val == 0 || matchedBody || !ambiguousEnd, "ambiguous integer-to-pointer address");
+        return z3::ite(val == 0, nullPtr, z3::ite(matchedBody, bodyRes, endRes)).simplify();
     }
     // CBMC's __CPROVER_r_ok/__CPROVER_w_ok check against the full allocated object rather than subobject bounds.
     z3::expr objectValid(const z3::expr &p, const z3::expr &bytes, bool write) const {

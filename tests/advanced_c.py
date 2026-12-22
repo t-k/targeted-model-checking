@@ -337,4 +337,77 @@ void check(void) {
     __CPROVER_assert(x == 5, "reassigned");
 }""", 0)
 
+# M3 regression: const local re-entered via longjmp or switch must not fail initialization.
+check("""
+#include <setjmp.h>
+void check(void) {
+    jmp_buf env;
+    volatile int n = 0;
+    setjmp(env);
+    if (n < 2) {
+        const int k = n;
+        __CPROVER_assert(k == n, "reenter_const");
+        n = n + 1;
+        longjmp(env, 1);
+    }
+}""", 0)
+
+# M4 regression: conditional modification before longjmp must not clobber unmodified path.
+check("""
+#include <setjmp.h>
+void check(int c) {
+    jmp_buf env;
+    int x = 1;
+    if (setjmp(env) == 0) {
+        if (c) x = 2;
+        longjmp(env, 1);
+    }
+    if (!c) __CPROVER_assert(x == 1, "unmodified_path");
+}""", 0)
+
+# M5 regression: memcpy reading a setjmp-clobbered local must FAIL.
+check("""
+#include <setjmp.h>
+#include <string.h>
+void check(void) {
+    jmp_buf env;
+    int x = 1, y = 0;
+    if (setjmp(env) == 0) {
+        x = 2;
+        longjmp(env, 1);
+    }
+    memcpy(&y, &x, sizeof(x));
+}""", 10, "non-volatile local modified before longjmp")
+
+# S3 regression: volatile parameter survives longjmp (PASS); const parameter write fails (FAIL).
+check("""
+#include <setjmp.h>
+static int helper(volatile int v) {
+    jmp_buf env;
+    if (setjmp(env) == 0) {
+        v = 42;
+        longjmp(env, 1);
+    }
+    return v;
+}
+void check(void) {
+    __CPROVER_assert(helper(1) == 42, "volatile_param");
+}""", 0)
+
+check("""
+static void bad_const_param(const int x) {
+    *(int *)&x = 9;
+}
+void check(void) {
+    bad_const_param(1);
+}""", 10, "invalid write")
+
+# Helium #9 regression: unsupported %ls/%lc length modifiers return UNKNOWN, not silent narrow read.
+check("""
+#include <stdio.h>
+void check(void) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%ls", "a");
+}""", 124, "unsupported format specifier")
+
 print("Advanced C (setjmp/longjmp, snprintf, qsort/bsearch, struct va_arg, long double) checks passed")

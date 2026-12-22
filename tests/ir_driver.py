@@ -99,8 +99,8 @@ void pass(int x) {
         record.write_text("corrupt")
     assert "PASS pass" in drive("pass")
     assert "PASS second" in drive("second")
-    assert "UNKNOWN" in drive("fail", "unknown", code=124)
-    assert "UNKNOWN" in drive("unknown", "fail", code=124)
+    assert "UNKNOWN" in drive("fail", "unknown", code=10)
+    assert "UNKNOWN" in drive("unknown", "fail", code=10)
     scratch = work / "private scratch"
     scratch.mkdir()
     env.update(TMC_TEMP=str(scratch), TMPDIR=str(scratch))

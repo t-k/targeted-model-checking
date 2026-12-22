@@ -6,6 +6,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
     };
     // Safely compute string length up to the NUL terminator or limit (checking read bounds and pointer tags).
     auto stringLen = [&](const expr &p, const expr &limitVal) -> expr {
+        checkReadable(p);
         bool concurrent = s.threads.workers.size() > 1;
         auto lim = resize(limitVal, 64).simplify();
         auto result = lim;
@@ -225,6 +226,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
                 bufSize = objSize;
         }
         // Read concrete format string (fail-closed if not NUL-terminated within 4096 bytes).
+        checkReadable(a[fmtIdx]);
         std::string fmt;
         bool terminated = false;
         for (uint64_t i = 0; i < 4096; ++i) {
@@ -275,10 +277,15 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             auto val = a[argIdx];
             i = j;
             if (spec == 'c') {
+                if (isLong || isLongLong)
+                    throw std::domain_error("unsupported format specifier");
                 check(ctx.bool_val(argTy->isIntegerTy() && bits(argTy) <= 32), "format %c type mismatch");
                 outBytes.push_back(resize(val, 8));
             } else if (spec == 's') {
+                if (isLong || isLongLong)
+                    throw std::domain_error("unsupported format specifier");
                 check(ctx.bool_val(argTy->isPointerTy()), "format %s type mismatch");
+                checkReadable(val);
                 auto slen = stringLen(val, bv(UINT64_MAX, 64));
                 uint64_t n = concrete(slen);
                 strArgs.emplace_back(val, n + 1);

@@ -317,12 +317,26 @@ class RowBoundsRewriter {
             std::vector<clang::Stmt *> out;
             out.reserve(cs->size());
             bool changed = false;
+            auto unwrapDeclStmt = [](clang::Stmt *st) -> clang::DeclStmt * {
+                while (st) {
+                    if (auto *ds = llvm::dyn_cast<clang::DeclStmt>(st))
+                        return ds;
+                    if (auto *ls = llvm::dyn_cast<clang::LabelStmt>(st))
+                        st = ls->getSubStmt();
+                    else if (auto *sc = llvm::dyn_cast<clang::SwitchCase>(st))
+                        st = sc->getSubStmt();
+                    else
+                        break;
+                }
+                return nullptr;
+            };
             for (clang::Stmt *item : cs->body()) {
                 clang::Stmt *rewritten = rewrite(item);
                 if (rewritten != item)
                     changed = true;
+                clang::DeclStmt *ds = unwrapDeclStmt(rewritten);
                 out.push_back(rewritten);
-                if (auto *ds = llvm::dyn_cast<clang::DeclStmt>(rewritten)) {
+                if (ds) {
                     for (clang::Decl *d : ds->decls()) {
                         auto *vd = llvm::dyn_cast<clang::VarDecl>(d);
                         if (!vd || !vd->hasLocalStorage() || vd->isStaticLocal())
@@ -345,6 +359,32 @@ class RowBoundsRewriter {
                 return cs;
             return clang::CompoundStmt::Create(ctx, out, cs->getStoredFPFeaturesOrDefault(),
                                                cs->getLBracLoc(), cs->getRBracLoc());
+        }
+        if (auto *fs = llvm::dyn_cast<clang::ForStmt>(s)) {
+            for (clang::Stmt *&child : fs->children())
+                child = rewrite(child);
+            if (auto *ds = llvm::dyn_cast_or_null<clang::DeclStmt>(fs->getInit())) {
+                std::vector<clang::Stmt *> prefix;
+                for (clang::Decl *d : ds->decls()) {
+                    auto *vd = llvm::dyn_cast<clang::VarDecl>(d);
+                    if (!vd || !vd->hasLocalStorage() || vd->isStaticLocal())
+                        continue;
+                    clang::QualType ty = vd->getType();
+                    if (ty.isConstant(ctx))
+                        prefix.push_back(makeMarkerCall(
+                            vd, markerHelper(freezeHelper, "__tmc_freeze", "__tmc.freeze")));
+                    if (ty.isVolatileQualified() || ctx.getBaseElementType(ty).isVolatileQualified())
+                        prefix.push_back(makeMarkerCall(
+                            vd, markerHelper(volatileHelper, "__tmc_volatile", "__tmc.volatile")));
+                }
+                if (!prefix.empty() && fs->getBody()) {
+                    prefix.push_back(fs->getBody());
+                    fs->setBody(clang::CompoundStmt::Create(
+                        ctx, prefix, clang::FPOptionsOverride(),
+                        fs->getBody()->getBeginLoc(), fs->getBody()->getEndLoc()));
+                }
+            }
+            return fs;
         }
         if (auto *declStmt = llvm::dyn_cast<clang::DeclStmt>(s)) {
             for (clang::Decl *d : declStmt->decls()) {
@@ -392,8 +432,34 @@ class RowBoundsRewriter {
             for (clang::ParmVarDecl *param : fd->parameters())
                 rewriteType(param->getType());
             if (fd->hasBody()) {
-                if (auto *body = fd->getBody())
-                    fd->setBody(rewrite(body));
+                if (auto *body = fd->getBody()) {
+                    clang::Stmt *rewritten = rewrite(body);
+                    std::vector<clang::Stmt *> paramMarkers;
+                    for (clang::ParmVarDecl *param : fd->parameters()) {
+                        if (!param->getIdentifier())
+                            continue;
+                        clang::QualType ty = param->getType();
+                        if (ty.isConstant(ctx))
+                            paramMarkers.push_back(makeMarkerCall(
+                                param, markerHelper(freezeHelper, "__tmc_freeze", "__tmc.freeze")));
+                        if (ty.isVolatileQualified() || ctx.getBaseElementType(ty).isVolatileQualified())
+                            paramMarkers.push_back(makeMarkerCall(
+                                param, markerHelper(volatileHelper, "__tmc_volatile", "__tmc.volatile")));
+                    }
+                    if (!paramMarkers.empty()) {
+                        if (auto *cs = llvm::dyn_cast<clang::CompoundStmt>(rewritten)) {
+                            std::vector<clang::Stmt *> out;
+                            out.reserve(paramMarkers.size() + cs->size());
+                            out.insert(out.end(), paramMarkers.begin(), paramMarkers.end());
+                            for (clang::Stmt *st : cs->body())
+                                out.push_back(st);
+                            rewritten = clang::CompoundStmt::Create(
+                                ctx, out, cs->getStoredFPFeaturesOrDefault(),
+                                cs->getLBracLoc(), cs->getRBracLoc());
+                        }
+                    }
+                    fd->setBody(rewritten);
+                }
             }
         }
     }
