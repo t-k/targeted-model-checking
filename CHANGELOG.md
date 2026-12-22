@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-22
+
+### Added
+
+- TLA+ specification (`proof/WeakMo.tla`, positive `proof/WeakMo.cfg`, and negative bug-reproduction `proof/WeakMoBug.cfg`) and PICT combinatorial regression suite (`tests/weak_mo.pict`, `tests/weak_mo.seed.tsv`, `tests/weak_mo.py`) covering weak-atomic modification-order invalidation and fail-closed aliasing.
+- Deterministic differential fuzzer (`tests/diff_fuzz.py`) checking randomly generated C programs against exhaustive Python ground truth, plus parallel CI test runner (`tests/ci_suite.py`) wired into both `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
+
+### Changed
+
+- **Multi-entry exit code precedence**: Across multiple entry points, real failures (`FAIL`, exit `10`) now take precedence over inconclusive entries (`UNKNOWN`, exit `124`): `2` (error) > `10` (`FAIL`) > `124` (`UNKNOWN`) > `0` (`PASS`/`HIT`). Previously `124` took precedence over `10`, which could mask counterexamples in CI pipelines that allow `124`.
+- **CBMC version gate**: `Backend::prepare` (`src/backend.hpp`) and PAL CBMC equivalence checks (`src/contract.hpp`) now verify `cbmc --version` is `6.11` or newer and fail with exit `2` on older versions instead of running with weaker default checks.
+- **CI and Release hardening**: Pinned Linux GitHub Actions runners in `.github/workflows/ci.yml` and `.github/workflows/release.yml` to `ubuntu-24.04` (matching `README.md`), expanded CI to run `tests/ci_suite.py`, and gated `.github/workflows/release.yml` packaging/publishing on unit tests and `tests/ci_suite.py`.
+
+### Fixed
+
+- **Soundness (Weak-atomic `moHistory` false PASS)**: Unified memory writes in the LLVM IR engine (`writeMem`/`transferMem`/`invalidateMo`) so non-atomic writes (`atomic_init`, `memset`, `memcpy`, plain stores, `havoc`, stdlib writes) invalidate overlapping concrete `moHistory` entries instead of leaving stale values in `relaxed`/`acquire` loads, while symbolic-address and mixed-width overlapping atomic writes fail closed (`UNKNOWN`) with byte-range overlap checks against `moTainted` and `moSymbolicAtomics`.
+- **Soundness (`ptrtoint`/`inttoptr` address-order false PASS)**: Replaced fixed allocation-order upper bits (`(i + 1) << 36`) in `src/ir_memory.hpp` with symbolic 64-bit base addresses constrained only by non-nullity, alignment, no-wrap, and pairwise non-overlap (`ptrIntAxioms`), preventing false proofs of `(uintptr_t)&a < (uintptr_t)&b` or forced high-bit assumptions while preserving unresolved pointer identity on equality comparisons and unambiguous interior round-trips.
+- **Query-count regression (`tests/overflow.py` & `tests/returns.py`)**: Deferred vacuous assertion-reachability checks (`deferredAssertGuards`, snapshotting `s.guard && ptrIntAxioms`) until `completedPaths == 0`, eliminating redundant Z3 queries on normal verifying runs.
+- **Undefined behavior detection**:
+  - `snprintf`/`sprintf` now check destination overlap with the format string and `%s` arguments, enforce argument count and type/width matching, and reject unsupported `%lc`/`%ls` length modifiers (`UNKNOWN`).
+  - `tmc-clang` (`src/clang_row.hpp`) now marks `const` local variables/parameters with `__tmc.freeze` so writes through pointer casts report `FAIL` while permitting valid re-initialization on `lifetime.start`.
+  - `setjmp`/`longjmp` now track modifications to non-`volatile` locals (with `__tmc.volatile` AST markers and an IR volatile-access fallback) and report `FAIL` on reads (including `memcpy`, `strlen`/`memcmp`, `byval`, `snprintf`, and atomic RMW) of clobbered locals unless overwritten after `longjmp`.
+- **Contracts & docs**: Tightened `__CPROVER_is_fresh` to reject overlapping repeated claims on the same path, documented its scope in `README.md`, and updated outdated `ptrtoint` notes in `docs/DESIGN.ja.md`.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

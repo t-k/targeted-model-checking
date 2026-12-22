@@ -28,11 +28,11 @@ curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /u
 echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
 sudo apt-get update && sudo apt-get install -y clang-22 libllvm22 libclang-cpp22 libz3-4 libssl3
 
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.9.0/targeted-model-checking-v0.9.0-linux-x86_64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.9.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.10.0/targeted-model-checking-v0.10.0-linux-x86_64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.10.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.9.0-linux-x86_64.tar.gz
-cd targeted-model-checking-v0.9.0-linux-x86_64
+tar -xzf targeted-model-checking-v0.10.0-linux-x86_64.tar.gz
+cd targeted-model-checking-v0.10.0-linux-x86_64
 ./tmc --version
 ```
 
@@ -40,11 +40,11 @@ cd targeted-model-checking-v0.9.0-linux-x86_64
 
 ```sh
 brew install llvm@22 z3 openssl@3
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.9.0/targeted-model-checking-v0.9.0-macos-arm64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.9.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.10.0/targeted-model-checking-v0.10.0-macos-arm64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.10.0/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.9.0-macos-arm64.tar.gz
-cd targeted-model-checking-v0.9.0-macos-arm64
+tar -xzf targeted-model-checking-v0.10.0-macos-arm64.tar.gz
+cd targeted-model-checking-v0.10.0-macos-arm64
 ./tmc --version
 ```
 
@@ -157,7 +157,7 @@ Passing and cached-hit lines always include one of three qualifiers:
 - `(bounded, unwind=N)` — no counterexample found within unwind bound `N`.
 - `(vacuous)` — contradictory assumptions left zero feasible execution paths and zero feasibly reached assertions.
 
-For CI automation, pass `--json` to inspect `proof_method`, `reachability`, and `reason` independently (entries are emitted in command-line order, and global timeouts or argument errors also emit valid JSON with an `error` field). Across multiple entry functions, exit code precedence is `2` (error) > `124` (any `UNKNOWN`) > `10` (any `FAIL`) > `0` (all `PASS`/`HIT`). In particular, the CBMC/SMT backend does not separately check assumption satisfiability on passing runs and therefore reports `reachability: "unchecked"` (whereas the native and LLVM engines report `"reachable"` or `"vacuous"`). Combine with `--fail-on-vacuous` and `--unwind-as-unknown` to fail on vacuous harnesses and distinguish unwinding exhaustion (`124`) from counterexamples (`10`).
+For CI automation, pass `--json` to inspect `proof_method`, `reachability`, and `reason` independently (entries are emitted in command-line order, and global timeouts or argument errors also emit valid JSON with an `error` field). Across multiple entry functions, exit code precedence is `2` (error) > `10` (any `FAIL`) > `124` (any `UNKNOWN`) > `0` (all `PASS`/`HIT`). In particular, the CBMC/SMT backend does not separately check assumption satisfiability on passing runs and therefore reports `reachability: "unchecked"` (whereas the native and LLVM engines report `"reachable"` or `"vacuous"`). Combine with `--fail-on-vacuous` and `--unwind-as-unknown` to fail on vacuous harnesses and distinguish unwinding exhaustion (`124`) from counterexamples (`10`).
 
 ## Verification Scope (`--engine independent`)
 
@@ -174,7 +174,8 @@ For CI automation, pass `--json` to inspect `proof_method`, `reachability`, and 
 
 - `snprintf`/`sprintf` currently require concrete format strings (up to 4096 bytes) and concrete integer format arguments.
 - `va_list` assumes the ARM64 pointer-type `va_list` ABI (`char *`) and checks LLVM type category and size/width (distinct C struct tags with identical LLVM ABI layout are not distinguished); `long double` assumes ARM64 64-bit IEEE 754 `double`.
-- Weak-memory exploration models C11 release-acquire synchronization and TSO-style modification-order store-buffering (up to 64 atomic writes per location); out-of-thin-air relaxed load-buffering cycles are not modeled.
+- Weak-memory exploration models C11 release-acquire synchronization and TSO-style modification-order store-buffering (up to 64 atomic writes per location) with fail-closed tainting on overlapping mixed-width or symbolic-address atomic writes; out-of-thin-air relaxed load-buffering cycles and `seq_cst`/RMW reads observing stale non-`seq_cst` writes are not modeled.
+- `__CPROVER_is_fresh(p, n)` checks that `p` is a valid writable object of at least `n` bytes disjoint from previously claimed `is_fresh` regions in the same path (unlike CBMC contract assumptions, it does not allocate a fresh heap object or exclude stack locals).
 - Loop contracts (`__CPROVER_loop_invariant`) require `__CPROVER_assigns` and reject top-level `break`/`continue`/`goto`/`return` inside the loop body.
 - External OS syscalls, file I/O, signals, and `volatile atomic` hardware MMIO remain out of scope and return `UNKNOWN`.
 
