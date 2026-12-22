@@ -18,7 +18,7 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: linux-x86_64
           - os: macos-latest
             target: macos-arm64
@@ -74,7 +74,21 @@ jobs:
             export CPPFLAGS="-I${PREFIX}/include -I${OPENSSL_PREFIX}/include"
             export LDLIBS="-L${PREFIX}/lib -L${OPENSSL_PREFIX}/lib -lcrypto"
           fi
-          make -j4 PREFIX="$PREFIX" LLVM_ROOT="$LLVM_ROOT" all
+          make -j4 PREFIX="$PREFIX" LLVM_ROOT="$LLVM_ROOT" \
+            all kernel build/pulse_cache build/pal_parser build/budget \
+            build/group build/trip build/array build/grid \
+            build/stack build/linear build/quotient build/ir_loop \
+            build/batch build/range build/returns build/forward \
+            build/cond build/race build/atomic build/ir_float build/ir_cache
+          for bin in build/kernel build/pulse_cache build/pal_parser build/budget \
+                     build/group build/trip build/array build/grid \
+                     build/stack build/linear build/quotient build/ir_loop \
+                     build/batch build/range build/returns build/forward \
+                     build/cond build/race build/atomic build/ir_float build/ir_cache; do
+            echo "Running $bin"
+            "$bin"
+          done
+          python3 tests/ci_suite.py
           ver="$(./tmc --version)"
           echo "built: $ver"
           expected="tmc ${TAG#v}"
@@ -113,7 +127,7 @@ jobs:
 
   publish:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write

@@ -142,6 +142,8 @@ proof: all core-check pal-cache | build
 	$(LEAN) proof/Threads.lean
 	tla2tools -metadir build/loop-states proof/Loop.tla
 	tla2tools -metadir build/threads-states proof/Threads.tla
+	tla2tools -metadir build/weakmo-states -config proof/WeakMo.cfg proof/WeakMo.tla
+	! tla2tools -metadir build/weakmo-bug-states -config proof/WeakMoBug.cfg proof/WeakMo.tla
 	tla2tools -metadir build/threadscan-states proof/ThreadScan.tla
 	tla2tools -metadir build/publication-states proof/Publication.tla
 	tla2tools -metadir build/forward-states proof/Forward.tla
@@ -360,7 +362,9 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/cprover_contracts.py
 	python3 tests/verdict_soundness.py
 	python3 tests/ci_verdicts.py
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/weak_mo.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/weak_ptrint.py
+	python3 tests/diff_fuzz.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/advanced_c.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/stdlib.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/varargs.py

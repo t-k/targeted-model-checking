@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   linux-x86_64:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - name: Checkout
@@ -66,8 +66,7 @@ jobs:
           rc=$?
           set -e
           test "$rc" -eq 10
-          python3 tests/verdict_soundness.py
-          python3 tests/ci_verdicts.py
+          python3 tests/ci_suite.py
 
   macos-arm64:
     runs-on: macos-latest
@@ -125,5 +124,4 @@ jobs:
           rc=$?
           set -e
           test "$rc" -eq 10
-          python3 tests/verdict_soundness.py
-          python3 tests/ci_verdicts.py
+          python3 tests/ci_suite.py

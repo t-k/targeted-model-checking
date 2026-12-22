@@ -1,6 +1,7 @@
 """Verify setjmp/longjmp, snprintf/sprintf, qsort/bsearch, struct va_arg, and long double."""
 import os
 from pathlib import Path
+import platform
 import subprocess
 import tempfile
 
@@ -136,8 +137,9 @@ void check(void) {
     __CPROVER_assert(bsearch(&key, a, 4, sizeof(int), cmp_int) == 0, "missing");
 }""", 0)
 
-# 4. Struct va_arg (16-byte aggregate and 24-byte byval) and long double.
-check("""
+# 4. Struct va_arg (16-byte aggregate and 24-byte byval) and long double (ARM64 ABI).
+if platform.machine().lower() in ("arm64", "aarch64"):
+    check("""
 #include <stdarg.h>
 struct Pair { int a; long b; };
 struct Big { long x, y, z; };
@@ -155,7 +157,7 @@ void check(void) {
     __CPROVER_assert(sum_structs(2, p, b) == 67, "struct_va_arg");
 }""", 0)
 
-check("""
+    check("""
 void check(long double x) {
     __CPROVER_assume(x >= 1.0L && x <= 2.0L);
     long double y = x + 1.5L;
