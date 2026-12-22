@@ -97,13 +97,13 @@ with tempfile.TemporaryDirectory() as temp:
     for mode in ("external","batch"):
         env = dict(os.environ,TMC_CLANG=mode)
         p = run(args, cwd=work, env=env, capture_output=True)
-        assert p.returncode==124 and b"PASS ok" in p.stdout and b"FAIL fail" in p.stdout,p
+        assert p.returncode==10 and b"PASS ok" in p.stdout and b"FAIL fail" in p.stdout,p
         if mode=="external":
             baseline=p.stdout
         else:
             assert p.stdout==baseline and b"clang batch" in p.stderr,p
         q = run(args,cwd=work,env=env,capture_output=True)
-        assert q.returncode==124 and q.stdout==p.stdout.replace(b"PASS ok",b"HIT ok"),q
+        assert q.returncode==10 and q.stdout==p.stdout.replace(b"PASS ok",b"HIT ok"),q
     assert b"clang cached ok" in q.stderr,q
     single=run(args[:-2],cwd=work,env=env,capture_output=True)
     assert single.returncode==0 and b"llvm functions=" not in single.stderr,single

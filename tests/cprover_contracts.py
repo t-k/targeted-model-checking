@@ -249,4 +249,19 @@ void check(void) {
     A(ok);
 }""", 0)
 
+# __CPROVER_is_fresh detects overlapping/aliased regions while allowing disjoint objects.
+check("""
+void check(void) {
+    int x = 1, y = 2;
+    A(__CPROVER_is_fresh(&x, sizeof(x)));
+    A(__CPROVER_is_fresh(&y, sizeof(y)));
+}""", 0)
+
+check("""
+void check(void) {
+    int x = 1;
+    A(__CPROVER_is_fresh(&x, sizeof(x)));
+    A(__CPROVER_is_fresh(&x, sizeof(x)));
+}""", 10, "assertion")
+
 print("CBMC contracts, havoc, and quantifier checks passed")

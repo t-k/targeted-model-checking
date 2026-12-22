@@ -82,6 +82,7 @@ struct JumpTarget {
     uint64_t invocation = 0;
     size_t frameDepth = 0, dynamicLocalCount = 0;
     std::vector<expr> savedDynamicLocals;
+    std::vector<std::pair<expr, uint64_t>> savedLocals;
     const CallInst *callSite = nullptr;
     const Instruction *resumePc = nullptr;
     std::map<const Value *, expr> values;
@@ -99,6 +100,7 @@ struct State {
     std::map<uint64_t, std::vector<std::pair<unsigned, unsigned>>> varargTypes;
     std::vector<AssignsScope> assignsScopes;
     std::map<uint64_t, JumpTarget> jumpBufs;
+    std::vector<std::pair<expr, expr>> freshRegions;
     expr guard;
     std::vector<std::pair<expr,expr>> fixed;
     explicit State(z3::context &ctx) : guard(ctx.bool_val(true)) {}
@@ -1584,9 +1586,21 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         dynLocals.reserve(fr.dynamicLocals.size());
         for (size_t idx : fr.dynamicLocals)
             dynLocals.push_back(fr.locals.at(idx));
+        uint64_t jmpRegion = key >> 32;
+        std::vector<std::pair<expr, uint64_t>> savedLocals;
+        for (const auto &lp : fr.locals) {
+            uint64_t laddr = 0;
+            if (!lp.extract(63, 0).simplify().is_numeral_u64(laddr))
+                continue;
+            if ((laddr >> 32) == jmpRegion)
+                continue;
+            const auto &obj = s.mem.object(lp);
+            if (!obj.volatileLocal)
+                savedLocals.emplace_back(lp, obj.writeVersion);
+        }
         s.jumpBufs[key] = JumpTarget{
             fr.invocation, s.frames.size(), fr.dynamicLocals.size(), std::move(dynLocals),
-            &call, call.getNextNode(),
+            std::move(savedLocals), &call, call.getNextNode(),
             fr.values, fr.aggPtrs, fr.undefValues, fr.undefBits
         };
         ret(bv(0, bits(call.getType())));
@@ -1615,6 +1629,11 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         while (dst.dynamicLocals.size() > tgt.dynamicLocalCount) {
             s.mem.release(dst.locals.at(dst.dynamicLocals.back()));
             dst.dynamicLocals.pop_back();
+        }
+        for (const auto &[lp, savedVer] : tgt.savedLocals) {
+            const auto &obj = s.mem.object(lp);
+            if (!obj.volatileLocal && obj.writeVersion != savedVer)
+                s.mem.markSetjmpClobbered(lp);
         }
         dst.pc = tgt.resumePc;
         dst.values = tgt.values;
@@ -1654,7 +1673,20 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 2 && call.getArgOperand(0)->getType()->isPointerTy() &&
              call.getArgOperand(1)->getType()->isIntegerTy() && width(a[1]) <= 64, "is_fresh signature");
         auto n = resize(a[1], 64);
-        ret(resize(bit(s.mem.objectValid(a[0], n, true)), bits(call.getType())));
+        auto ok = s.mem.objectValid(a[0], n, true);
+        auto pId = a[0].extract(63, 32);
+        auto pOff = resize(a[0].extract(31, 0), 64);
+        auto pEnd = (pOff + n).simplify();
+        for (const auto &[fp, fn] : s.freshRegions) {
+            auto fId = fp.extract(63, 32);
+            auto fOff = resize(fp.extract(31, 0), 64);
+            auto fEnd = (fOff + fn).simplify();
+            auto same = pId == fId;
+            auto overlap = same && n != 0 && fn != 0 && z3::ult(pOff, fEnd) && z3::ult(fOff, pEnd);
+            ok = (ok && !overlap).simplify();
+        }
+        s.freshRegions.emplace_back(a[0], n);
+        ret(resize(bit(ok), bits(call.getType())));
     } else if (name == "__tmc_assigns_begin") {
         s.assignsScopes.push_back({s.mem.regions().size(), {}});
     } else if (name == "__tmc_assigns_allow") {
@@ -1780,6 +1812,12 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         }
         auto cur = s.mem.load(a[1], 8, true, [&](auto cond, auto why) { limit(cond, why); });
         writeMem(a[0], cur, true);
+    } else if (rawName == "\01__tmc.freeze" || rawName == "__tmc.freeze") {
+        need(a.size() == 1 && width(a[0]) == 128, "freeze signature");
+        s.mem.object(a[0]).readonly = true;
+    } else if (rawName == "\01__tmc.volatile" || rawName == "__tmc.volatile") {
+        need(a.size() == 1 && width(a[0]) == 128, "volatile signature");
+        s.mem.object(a[0]).volatileLocal = true;
     } else if (rawName == "\01__tmc.row" || rawName == "__tmc.row") {
         need(!f.isVarArg() && !call.hasOperandBundles() &&
              call.getCallingConv() == llvm::CallingConv::C &&
@@ -2149,6 +2187,8 @@ bool Machine::execute(bool inArm) {
             (void)bits(valTy);
             auto totalSize = sizeOf(valTy);
             check(s.mem.valid(p, totalSize, inst->getAlign().value(), false), "invalid read");
+            if (s.mem.hasSetjmpClobbered())
+                check(!s.mem.isSetjmpClobbered(p), "read of non-volatile local modified before longjmp");
             if (s.threads.workers.size() > 1 && !visibility.privateSlot(inst->getPointerOperand()))
                 access(p, totalSize, true, false, false);
             std::map<unsigned, expr> loadedPtrs;
@@ -2201,6 +2241,8 @@ bool Machine::execute(bool inArm) {
             bool pointer = valTy->isPointerTy();
             auto w = bits(valTy), n = pointer ? 8 : (w + 7) / 8;
             check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
+            if (s.mem.hasSetjmpClobbered())
+                check(!s.mem.isSetjmpClobbered(p), "read of non-volatile local modified before longjmp");
             if (s.threads.workers.size()>1 && !visibility.privateSlot(inst->getPointerOperand())) {
                 if (inst->isAtomic()) {
                     auto ord = inst->getOrdering();
@@ -2716,7 +2758,9 @@ bool Program::ensureLinked() {
                           "__CPROVER_is_fresh","__CPROVER_precondition",
                           "__tmc_assigns_begin","__tmc_assigns_allow","__tmc_assigns_allow_whole","__tmc_assigns_end",
                           "__tmc_unsupported_quantifier",
-                          "__tmc.row","\01__tmc.row"}) {
+                          "__tmc.row","\01__tmc.row",
+                          "__tmc.freeze","\01__tmc.freeze",
+                          "__tmc.volatile","\01__tmc.volatile"}) {
             auto *symbol = input->getNamedValue(name);
             if (symbol && (!isa<Function>(symbol) || !symbol->isDeclaration())) {
                 writeDiag("reserved verification function: " + string(name) + "\n");

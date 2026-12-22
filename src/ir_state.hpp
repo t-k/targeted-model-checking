@@ -23,7 +23,7 @@ class Seen {
     template<class State> bool duplicate(const State &s) {
         if (words >= 2000000 || pinned.size() >= 100000)
             return false;
-        if (!s.jumpBufs.empty() || !s.assignsScopes.empty() || !s.varargTypes.empty())
+        if (!s.jumpBufs.empty() || !s.assignsScopes.empty() || !s.varargTypes.empty() || !s.freshRegions.empty())
             return false;
         auto &t = s.threads;
         std::vector<uint64_t> key;

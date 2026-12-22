@@ -46,4 +46,15 @@ with TemporaryDirectory() as tmp:
     (Path(tmp)/"inc/value.h").write_text("#define VALUE 1\n")
     execute("-Iinc","-DMASK=1",case,"test")
     execute("-Iinc","-DMASK=2",case,"test",code=10)
+
+    # Reject CBMC older than 6.11 rather than silently returning PASS.
+    import os
+    fake_bin = Path(tmp) / "fakebin"
+    fake_bin.mkdir()
+    fake_cbmc = fake_bin / "cbmc"
+    fake_cbmc.write_text("#!/bin/sh\necho '6.10.0 (cbmc-6.10.0) 64-bit'\n")
+    fake_cbmc.chmod(0o755)
+    env = dict(os.environ, PATH=f"{fake_bin}:{os.environ.get('PATH', '')}")
+    r_old = run([tmc, "--engine", "cbmc", case, "test"], cwd=tmp, env=env, capture_output=True, text=True)
+    assert r_old.returncode == 2 and "cbmc 6.11 or newer is required" in (r_old.stdout + r_old.stderr), r_old
 print("GOTO contracts, intervals, incremental SMT and linked units passed")

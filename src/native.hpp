@@ -894,10 +894,12 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
         if (!r.trace.empty()) {
             string reason = r.unwinding ? "unwinding_assertion" : "assertion_violation";
             bool asUnknown = r.unwinding && policy.unwindAsUnknown;
-            if (asUnknown)
-                status = 124;
-            else if (!status)
+            if (asUnknown) {
+                if (!status)
+                    status = 124;
+            } else {
                 status = 10;
+            }
             if (records)
                 records->push_back({name, asUnknown ? "UNKNOWN" : "FAIL", "native", false,
                                     "none", "reachable", reason, bound, r.trace});
@@ -916,7 +918,7 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
                         digest("safe:" + r.key + ":" + r.qualifier) + "\n" + r.qualifier + "\n");
             }
             bool vacFail = r.qualifier == "vacuous" && policy.failOnVacuous;
-            if (vacFail && !status)
+            if (vacFail)
                 status = 10;
             if (records)
                 records->push_back(verdict::makePassRecord(name, "native", r.hit, r.qualifier,

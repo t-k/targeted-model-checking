@@ -59,6 +59,14 @@ class Visibility {
                     call->getIntrinsicID() == Intrinsic::lifetime_end)
                     continue;
             }
+            if (auto *call = dyn_cast<CallBase>(user)) {
+                if (auto *callee = call->getCalledFunction()) {
+                    auto nm = callee->getName();
+                    if (nm == "__tmc.freeze" || nm == "\01__tmc.freeze" ||
+                        nm == "__tmc.volatile" || nm == "\01__tmc.volatile")
+                        continue;
+                }
+            }
             return false;
         }
         return true;

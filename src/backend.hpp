@@ -1,6 +1,31 @@
 #pragma once
 #include "common.hpp"
+#include <cctype>
 #include <memory>
+
+inline bool cbmcVersionSupported(string_view output, unsigned minMajor = 6, unsigned minMinor = 11) {
+    size_t i = 0;
+    while (i < output.size() && !std::isdigit(static_cast<unsigned char>(output[i])))
+        ++i;
+    if (i >= output.size())
+        return false;
+    unsigned long major = 0, minor = 0;
+    while (i < output.size() && std::isdigit(static_cast<unsigned char>(output[i]))) {
+        major = major * 10 + static_cast<unsigned long>(output[i++] - '0');
+        if (major > 100000)
+            return false;
+    }
+    if (i >= output.size() || output[i++] != '.')
+        return false;
+    if (i >= output.size() || !std::isdigit(static_cast<unsigned char>(output[i])))
+        return false;
+    while (i < output.size() && std::isdigit(static_cast<unsigned char>(output[i]))) {
+        minor = minor * 10 + static_cast<unsigned long>(output[i++] - '0');
+        if (minor > 100000)
+            return false;
+    }
+    return major > minMajor || (major == minMajor && minor >= minMinor);
+}
 
 struct Backend {
     bool intervals = false, contracts = false, smt = false, full = false, unsignedOverflow = false;
@@ -17,6 +42,17 @@ struct Backend {
 
     void prepare(const fs::path &src, const string &library, const fs::path &bin, const string &bound) {
         cbmc = program("cbmc");
+        {
+            Temp ver(".tmc");
+            if (run({cbmc, "--version"}, ver.path))
+                throw runtime_error("failed to query cbmc version");
+            auto text = read_file(ver.path);
+            if (!cbmcVersionSupported(text)) {
+                auto nl = text.find('\n');
+                auto first = nl == string::npos ? text : text.substr(0, nl);
+                throw runtime_error("cbmc 6.11 or newer is required (got: " + first + ")");
+            }
+        }
         units.insert(units.begin(), src);
         for (const auto &path : units) {
             if (path.extension() != ".c")

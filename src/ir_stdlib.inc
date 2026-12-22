@@ -242,6 +242,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         if (s.threads.workers.size() > 1)
             access(a[fmtIdx], fmt.size() + 1, true, false, false);
         std::vector<expr> outBytes;
+        std::vector<std::pair<expr, uint64_t>> strArgs;
         unsigned argPos = fmtIdx + 1;
         auto pushStr = [&](const std::string &str) {
             for (unsigned char c : str)
@@ -266,16 +267,21 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             } else if (j < fmt.size() && fmt[j] == 'z') {
                 isLong = true; ++j;
             }
-            need(j < fmt.size() && argPos < a.size(), "format argument mismatch");
+            need(j < fmt.size(), "incomplete format specifier");
+            check(ctx.bool_val(argPos < a.size()), "format argument mismatch");
             char spec = fmt[j];
-            auto val = a[argPos++];
+            unsigned argIdx = argPos++;
+            auto *argTy = call.getArgOperand(argIdx)->getType();
+            auto val = a[argIdx];
             i = j;
             if (spec == 'c') {
+                check(ctx.bool_val(argTy->isIntegerTy() && bits(argTy) <= 32), "format %c type mismatch");
                 outBytes.push_back(resize(val, 8));
             } else if (spec == 's') {
-                need(width(val) == 128, "format %s pointer");
+                check(ctx.bool_val(argTy->isPointerTy()), "format %s type mismatch");
                 auto slen = stringLen(val, bv(UINT64_MAX, 64));
                 uint64_t n = concrete(slen);
+                strArgs.emplace_back(val, n + 1);
                 for (uint64_t k = 0; k < n; ++k) {
                     auto sp = z3::concat(val.extract(127, 32),
                                          (val.extract(31, 0) + bv(k, 32)).simplify()).simplify();
@@ -284,6 +290,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             } else if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X') {
                 uint64_t v = 0;
                 unsigned w = (isLong || isLongLong) ? 64u : 32u;
+                check(ctx.bool_val(argTy->isIntegerTy() && bits(argTy) == w), "format integer type mismatch");
                 auto rv = resize(val, w).simplify();
                 need(rv.is_numeral_u64(v), "symbolic integer in snprintf");
                 char tmp[32];
@@ -307,6 +314,13 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             }
         }
         uint64_t totalLen = outBytes.size();
+        uint64_t writeLen = !bounded ? (totalLen + 1)
+                                     : (bufSize > 0 ? std::min<uint64_t>(totalLen, bufSize - 1) + 1 : 0);
+        if (writeLen > 0) {
+            checkNoOverlap(a[0], bv(writeLen, 64), a[fmtIdx], bv(fmt.size() + 1, 64));
+            for (const auto &[sp, slen] : strArgs)
+                checkNoOverlap(a[0], bv(writeLen, 64), sp, bv(slen, 64));
+        }
         if (!bounded) {
             check(s.mem.valid(a[0], totalLen + 1, 1, true), "sprintf destination bounds");
             if (fortified)

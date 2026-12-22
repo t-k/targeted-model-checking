@@ -361,10 +361,16 @@ with tempfile.TemporaryDirectory() as d:
 
 r3 = run_tmc(MIXED_IR, engine="independent", entries=("unwind_entry", "fail_entry"),
              extra_args=("--unwind", "3", "--json", "--unwind-as-unknown"))
-assert r3.returncode == 124, (r3.returncode, r3.stdout, r3.stderr)
+assert r3.returncode == 10, (r3.returncode, r3.stdout, r3.stderr)
 j3 = json.loads(r3.stdout)
 assert [e["verdict"] for e in j3["entries"]] == ["UNKNOWN", "FAIL"], j3
 assert [e["reason"] for e in j3["entries"]] == ["unwinding_assertion", "assertion_violation"], j3
+
+r3_rev = run_tmc(MIXED_IR, engine="independent", entries=("fail_entry", "unwind_entry"),
+                 extra_args=("--unwind", "3", "--json", "--unwind-as-unknown"))
+assert r3_rev.returncode == 10, (r3_rev.returncode, r3_rev.stdout, r3_rev.stderr)
+j3_rev = json.loads(r3_rev.stdout)
+assert [e["verdict"] for e in j3_rev["entries"]] == ["FAIL", "UNKNOWN"], j3_rev
 
 
 # 5. Direct regression: CBMC mixed unwinding + real assertion failure in same entry must stay FAIL (10).

@@ -257,4 +257,82 @@ with tempfile.TemporaryDirectory() as tmp:
     r2 = subprocess.run([tmc, "--engine", "independent", "--max-steps", "3", p, "check"], cwd=tmp, text=True, capture_output=True, env=env)
     assert r2.returncode == 124, (r2.returncode, r2.stdout, r2.stderr)
 
+# 5. Undefined behavior checks: snprintf overlap & format-argument mismatch, const local write,
+# and reading non-volatile locals modified between setjmp and longjmp.
+check("""
+#include <stdio.h>
+void check(void) {
+    char buf[16] = "hello";
+    snprintf(buf, sizeof(buf), "%s!", buf);
+}""", 10, "overlapping")
+
+check("""
+#include <stdio.h>
+void check(void) {
+    char buf[16] = "%d";
+    snprintf(buf, sizeof(buf), buf, 1);
+}""", 10, "overlapping")
+
+check("""
+#include <stdio.h>
+void check(void) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%ld", 42);
+}""", 10, "format integer type mismatch")
+
+check("""
+#include <stdio.h>
+void check(void) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%s", 42);
+}""", 10, "format %s type mismatch")
+
+check("""
+#include <stdio.h>
+void check(void) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d %d", 1);
+}""", 10, "format argument mismatch")
+
+# Writing to a const local via pointer cast must FAIL; reading it must PASS.
+check("""
+void check(void) {
+    const int x = 7;
+    int *p = (int *)&x;
+    *p = 9;
+}""", 10, "invalid write")
+
+check("""
+void check(void) {
+    const int a[2] = {3, 4};
+    __CPROVER_assert(a[0] + a[1] == 7, "const_read");
+}""", 0)
+
+# Reading a non-volatile local modified between setjmp and longjmp must FAIL.
+check("""
+#include <setjmp.h>
+void check(void) {
+    jmp_buf env;
+    int x = 1;
+    if (setjmp(env) == 0) {
+        x = 2;
+        longjmp(env, 1);
+    }
+    __CPROVER_assert(x == 2, "clobbered");
+}""", 10, "non-volatile local modified before longjmp")
+
+# Overwriting a clobbered non-volatile local after longjmp before reading it is legal (PASS).
+check("""
+#include <setjmp.h>
+void check(void) {
+    jmp_buf env;
+    int x = 1;
+    if (setjmp(env) == 0) {
+        x = 2;
+        longjmp(env, 1);
+    }
+    x = 5;
+    __CPROVER_assert(x == 5, "reassigned");
+}""", 0)
+
 print("Advanced C (setjmp/longjmp, snprintf, qsort/bsearch, struct va_arg, long double) checks passed")

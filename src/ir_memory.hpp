@@ -61,6 +61,9 @@ struct Object {
     std::optional<z3::expr> intBase = std::nullopt;
     std::vector<std::pair<uint32_t, uint32_t>> castSubBounds = {};
     bool castWholeObject = false;
+    uint64_t writeVersion = 0;
+    bool volatileLocal = false;
+    bool setjmpClobbered = false;
 };
 
 // Pointers pack four 32-bit fields (MSB to LSB): subobject end, subobject start, monotonic region ID, and byte offset.
@@ -69,6 +72,7 @@ struct Object {
 class Memory {
     std::vector<Object> objects;
     bool hasIntBases = false;
+    bool hasClobbered = false;
     static z3::expr id(const z3::expr &p) { return p.extract(63, 32).simplify(); }
     static z3::expr offset(const z3::expr &p) { return p.extract(31, 0).simplify(); }
 
@@ -119,6 +123,22 @@ class Memory {
   public:
     const std::vector<Object> &regions() const { return objects; }
     bool hasIntBase() const { return hasIntBases; }
+    bool hasSetjmpClobbered() const { return hasClobbered; }
+    void markSetjmpClobbered(const z3::expr &base) {
+        object(base).setjmpClobbered = true;
+        hasClobbered = true;
+    }
+    z3::expr isSetjmpClobbered(const z3::expr &p) const {
+        auto &c = p.ctx();
+        if (!hasClobbered)
+            return c.bool_val(false);
+        auto bad = c.bool_val(false);
+        each(p, [&](unsigned i, const z3::expr &match) {
+            if (objects[i].setjmpClobbered)
+                bad = bad || match;
+        });
+        return bad.simplify();
+    }
     z3::expr ptrIntAxioms(z3::context &c) const {
         z3::expr ax = c.bool_val(true);
         std::vector<unsigned> idxs;
@@ -169,6 +189,10 @@ class Memory {
                 no.bytes = z3::ite(condition, other.bytes, no.bytes);
             if (!z3::eq(no.tags, other.tags))
                 no.tags = z3::ite(condition, other.tags, no.tags);
+            if (no.writeVersion != other.writeVersion || !z3::eq(no.bytes, other.bytes) || !z3::eq(no.tags, other.tags))
+                no.writeVersion = std::max(no.writeVersion, other.writeVersion) + 1;
+            no.volatileLocal = no.volatileLocal || other.volatileLocal;
+            no.setjmpClobbered = no.setjmpClobbered || other.setjmpClobbered;
             if (!no.intBase && other.intBase)
                 no.intBase = other.intBase;
             no.castWholeObject = no.castWholeObject || other.castWholeObject;
@@ -177,6 +201,7 @@ class Memory {
                     no.castSubBounds.push_back(sb);
         }
         hasIntBases = hasIntBases || yes.hasIntBases;
+        hasClobbered = hasClobbered || yes.hasClobbered;
     }
     z3::expr allocate(const z3::expr &size, Storage kind, unsigned alignment, bool zero = false) {
         auto &ctx = size.ctx();
@@ -531,6 +556,12 @@ class Memory {
             o.last.reset();
             o.bytes = update(o.bytes, value);
             o.tags = update(o.tags, mark);
+            ++o.writeVersion;
+            uint64_t offVal = 0, cntVal = 0, objSz = 0;
+            if (match.is_true() && offset(dest).is_numeral_u64(offVal) && offVal == 0 &&
+                count.simplify().is_numeral_u64(cntVal) && o.size.simplify().is_numeral_u64(objSz) &&
+                cntVal >= objSz)
+                o.setjmpClobbered = false;
         });
     }
     void havocObject(const z3::expr &p, unsigned serial) {
@@ -545,6 +576,9 @@ class Memory {
                 ctx.array_sort(addrSort, ctx.bv_sort(8)));
             o.bytes = match.is_true() ? freshBytes : z3::ite(match, freshBytes, o.bytes);
             o.tags = match.is_true() ? zeroTags : z3::ite(match, zeroTags, o.tags);
+            ++o.writeVersion;
+            if (match.is_true())
+                o.setjmpClobbered = false;
         });
     }
     void havocSlice(const z3::expr &p, const z3::expr &count, unsigned serial) {
@@ -563,6 +597,7 @@ class Memory {
             o.bytes = z3::lambda(index, z3::ite(match && inside, z3::select(freshBytes, index),
                                                 z3::select(o.bytes, index)));
             o.tags = z3::lambda(index, z3::ite(match && inside, zeroTag, z3::select(o.tags, index)));
+            ++o.writeVersion;
         });
     }
     void write(const z3::expr &p, const z3::expr &value, bool pointer = false) {
@@ -570,14 +605,15 @@ class Memory {
         auto n = pointer ? 8 : (width(value) + 7) / 8;
         auto bits = resize(value, n * 8);
         each(p, [&](unsigned i, const z3::expr &match) {
-            auto &last=objects[i].last;
+            auto &o = objects[i];
+            auto &last = o.last;
             if (match.is_true())
                 last=Object::Write{p,pointer ? value : bits,n,pointer};
             else
                 last.reset();
-            auto &data = objects[i].bytes;
+            auto &data = o.bytes;
             auto updated = data;
-            auto &tags = objects[i].tags;
+            auto &tags = o.tags;
             auto marked = tags;
             for (unsigned j = 0; j < n; ++j) {
                 auto index = (pos + p.ctx().bv_val(j, 32)).simplify();
@@ -590,6 +626,11 @@ class Memory {
             }
             data = match.is_true() ? updated : z3::ite(match, updated, data);
             tags = match.is_true() ? marked : z3::ite(match, marked, tags);
+            ++o.writeVersion;
+            uint64_t offVal = 0, objSz = 0;
+            if (match.is_true() && pos.is_numeral_u64(offVal) && offVal == 0 &&
+                o.size.simplify().is_numeral_u64(objSz) && n >= objSz)
+                o.setjmpClobbered = false;
         });
     }
 };

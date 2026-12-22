@@ -332,10 +332,12 @@ static int worker(int argc, char **argv) {
             }
             string reason = verdict::classifyCbmcFailReason(report);
             bool asUnknown = verdict::isUnwindingReason(reason) && policy.unwindAsUnknown;
-            if (asUnknown)
-                status = 124;
-            else if (!status)
+            if (asUnknown) {
+                if (!status)
+                    status = 124;
+            } else {
                 status = 10;
+            }
             if (policy.json) {
                 records.push_back({entry, asUnknown ? "UNKNOWN" : "FAIL", cbmcEngine, false,
                                    "none", "reachable", reason, policy.unwindBound, report});

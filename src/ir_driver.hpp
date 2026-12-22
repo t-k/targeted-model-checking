@@ -272,7 +272,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         if ((!combined || results[index].first==0) && proof.known(&cachedQual) &&
             !(policy.failOnVacuous && cachedQual.empty())) {
             bool vacFail = cachedQual == "vacuous" && policy.failOnVacuous;
-            if (vacFail && !status)
+            if (vacFail)
                 status = 10;
             if (records)
                 records->push_back(verdict::makePassRecord(entry, "llvm", true, cachedQual,
@@ -302,7 +302,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             proof.save(acceptedQual);
             bool wasHit = report.rfind("HIT " + entry, 0) == 0;
             bool vacFail = acceptedQual == "vacuous" && policy.failOnVacuous;
-            if (vacFail && !status)
+            if (vacFail)
                 status = 10;
             if (records)
                 records->push_back(verdict::makePassRecord(entry, "llvm", wasHit, acceptedQual,
@@ -317,10 +317,12 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         } else if (rc == 10 && report.rfind("FAIL " + entry + "\n", 0) == 0) {
             string reason = verdict::classifyIrFailReason(report);
             bool asUnknown = verdict::isUnwindingReason(reason) && policy.unwindAsUnknown;
-            if (asUnknown)
-                status = 124;
-            else if (!status)
+            if (asUnknown) {
+                if (!status)
+                    status = 124;
+            } else {
                 status = 10;
+            }
             if (records)
                 records->push_back({entry, asUnknown ? "UNKNOWN" : "FAIL", "llvm", false,
                                     "none", "reachable", reason, unwindBound, report});
@@ -337,7 +339,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             deferred->push_back(entry);
             continue;
         } else if (rc == 124) {
-            status = 124;
+            if (!status)
+                status = 124;
             string detail = verdict::extractIrUnknownDetail(report, entry);
             if (records)
                 records->push_back({entry, "UNKNOWN", "llvm", false, "none", "unknown",

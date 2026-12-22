@@ -22,11 +22,15 @@ namespace tmc {
 class RowBoundsRewriter {
     clang::ASTContext &ctx;
     clang::FunctionDecl *helper = nullptr;
+    clang::FunctionDecl *freezeHelper = nullptr;
+    clang::FunctionDecl *volatileHelper = nullptr;
     llvm::SmallPtrSet<const clang::Stmt *, 32> visited;
     llvm::SmallPtrSet<const clang::Type *, 32> visitedTypes;
 
     static bool isReservedAsmLabel(llvm::StringRef label) {
-        return label == "__tmc.row" || label == "\01__tmc.row";
+        return label == "__tmc.row" || label == "\01__tmc.row" ||
+               label == "__tmc.freeze" || label == "\01__tmc.freeze" ||
+               label == "__tmc.volatile" || label == "\01__tmc.volatile";
     }
 
     void checkDecl(const clang::Decl *d) {
@@ -64,6 +68,52 @@ class RowBoundsRewriter {
         fd->addAttr(clang::AsmLabelAttr::CreateImplicit(ctx, "__tmc.row"));
         helper = fd;
         return helper;
+    }
+
+    clang::FunctionDecl *markerHelper(clang::FunctionDecl *&slot, const char *cName, const char *asmName) {
+        if (slot)
+            return slot;
+        clang::QualType constVoidPtr = ctx.getPointerType(ctx.VoidTy.withConst());
+        clang::QualType params[1] = {constVoidPtr};
+        clang::FunctionProtoType::ExtProtoInfo epi;
+        auto fnTy = ctx.getFunctionType(ctx.VoidTy, params, epi);
+        auto *fd = clang::FunctionDecl::Create(
+            ctx, ctx.getTranslationUnitDecl(), clang::SourceLocation(), clang::SourceLocation(),
+            clang::DeclarationName(&ctx.Idents.get(cName)), fnTy, nullptr, clang::SC_Extern);
+        clang::ParmVarDecl *p0 = clang::ParmVarDecl::Create(
+            ctx, fd, clang::SourceLocation(), clang::SourceLocation(), nullptr, constVoidPtr,
+            nullptr, clang::SC_None, nullptr);
+        fd->setParams({p0});
+        fd->addAttr(clang::AsmLabelAttr::CreateImplicit(ctx, asmName));
+        slot = fd;
+        return slot;
+    }
+
+    clang::Stmt *makeMarkerCall(clang::VarDecl *vd, clang::FunctionDecl *fd) {
+        auto loc = vd->getLocation();
+        clang::QualType varTy = vd->getType();
+        auto *varRef = clang::DeclRefExpr::Create(
+            ctx, clang::NestedNameSpecifierLoc(), clang::SourceLocation(), vd, false, loc,
+            varTy.getNonReferenceType(), clang::VK_LValue);
+        auto *addr = clang::UnaryOperator::Create(
+            ctx, varRef, clang::UO_AddrOf, ctx.getPointerType(varTy), clang::VK_PRValue,
+            clang::OK_Ordinary, loc, false, clang::FPOptionsOverride());
+        clang::QualType constVoidPtr = ctx.getPointerType(ctx.VoidTy.withConst());
+        clang::Expr *argPtr = addr;
+        if (!ctx.hasSameType(addr->getType(), constVoidPtr)) {
+            argPtr = clang::ImplicitCastExpr::Create(
+                ctx, constVoidPtr, clang::CK_BitCast, addr, nullptr, clang::VK_PRValue,
+                clang::FPOptionsOverride());
+        }
+        auto *fnRef = clang::DeclRefExpr::Create(
+            ctx, clang::NestedNameSpecifierLoc(), clang::SourceLocation(), fd, false, loc,
+            fd->getType(), clang::VK_LValue);
+        auto *fnPtr = clang::ImplicitCastExpr::Create(
+            ctx, ctx.getPointerType(fd->getType()), clang::CK_FunctionToPointerDecay, fnRef,
+            nullptr, clang::VK_PRValue, clang::FPOptionsOverride());
+        clang::Expr *args[1] = {argPtr};
+        return clang::CallExpr::Create(
+            ctx, fnPtr, args, ctx.VoidTy, clang::VK_PRValue, loc, clang::FPOptionsOverride());
     }
 
     static bool isVlaRowDecay(const clang::ImplicitCastExpr *cast) {
@@ -263,6 +313,39 @@ class RowBoundsRewriter {
             }
             return s;
         }
+        if (auto *cs = llvm::dyn_cast<clang::CompoundStmt>(s)) {
+            std::vector<clang::Stmt *> out;
+            out.reserve(cs->size());
+            bool changed = false;
+            for (clang::Stmt *item : cs->body()) {
+                clang::Stmt *rewritten = rewrite(item);
+                if (rewritten != item)
+                    changed = true;
+                out.push_back(rewritten);
+                if (auto *ds = llvm::dyn_cast<clang::DeclStmt>(rewritten)) {
+                    for (clang::Decl *d : ds->decls()) {
+                        auto *vd = llvm::dyn_cast<clang::VarDecl>(d);
+                        if (!vd || !vd->hasLocalStorage() || vd->isStaticLocal())
+                            continue;
+                        clang::QualType ty = vd->getType();
+                        if (ty.isConstant(ctx)) {
+                            out.push_back(makeMarkerCall(
+                                vd, markerHelper(freezeHelper, "__tmc_freeze", "__tmc.freeze")));
+                            changed = true;
+                        }
+                        if (ty.isVolatileQualified() || ctx.getBaseElementType(ty).isVolatileQualified()) {
+                            out.push_back(makeMarkerCall(
+                                vd, markerHelper(volatileHelper, "__tmc_volatile", "__tmc.volatile")));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if (!changed)
+                return cs;
+            return clang::CompoundStmt::Create(ctx, out, cs->getStoredFPFeaturesOrDefault(),
+                                               cs->getLBracLoc(), cs->getRBracLoc());
+        }
         if (auto *declStmt = llvm::dyn_cast<clang::DeclStmt>(s)) {
             for (clang::Decl *d : declStmt->decls()) {
                 checkDecl(d);
@@ -310,7 +393,7 @@ class RowBoundsRewriter {
                 rewriteType(param->getType());
             if (fd->hasBody()) {
                 if (auto *body = fd->getBody())
-                    rewrite(body);
+                    fd->setBody(rewrite(body));
             }
         }
     }
