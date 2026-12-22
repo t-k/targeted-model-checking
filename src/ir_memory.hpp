@@ -291,10 +291,14 @@ class Memory {
             bool concreteSize = o.size.simplify().is_numeral_u64(objSz);
             if (!hasSub) {
                 if (z3::eq(p.extract(95, 64).simplify(), c.bv_val(0, 32)) &&
-                    z3::eq(p.extract(127, 96).simplify(), resize(o.size, 32).simplify()))
+                    z3::eq(p.extract(127, 96).simplify(), resize(o.size, 32).simplify())) {
                     o.castWholeObject = true;
-                else
-                    limitFn(!match, "symbolic subobject address cast");
+                } else {
+                    auto wholeObj = (p.extract(95, 64) == c.bv_val(0, 32)) &&
+                                    (p.extract(127, 96) == resize(o.size, 32));
+                    limitFn((!match || wholeObj).simplify(), "symbolic subobject address cast");
+                    o.castWholeObject = true;
+                }
             } else if (!concreteSize) {
                 limitFn(!match, "symbolic subobject address cast");
             } else if (loVal > 0 || hiVal < objSz) {
