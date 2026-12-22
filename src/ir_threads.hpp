@@ -4,6 +4,7 @@
 #include <llvm/IR/IntrinsicInst.h>
 #include <map>
 #include <optional>
+#include <set>
 #include <unordered_set>
 #include <vector>
 
@@ -147,6 +148,8 @@ template<class Frame> struct Threads {
         Clock releaseClock;
     };
     std::map<std::pair<uint64_t, uint64_t>, std::vector<AtomicEntry>> moHistory;
+    std::set<std::pair<uint64_t, uint64_t>> moTainted;
+    std::vector<std::pair<z3::expr, z3::expr>> moSymbolicAtomics;
     std::vector<Range> ranges;
     std::vector<Release> releases;
     std::optional<unsigned> atomicOwner;

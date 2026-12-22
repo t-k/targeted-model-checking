@@ -143,6 +143,7 @@ class Machine {
     unsigned bound, steps = 0, queries = 0, paths = 0, joins = 0;
     bool stats, induct, sampling = false;
     unsigned summaries = 0, exits = 0, completedPaths = 0, feasibleChecks = 0;
+    std::vector<expr> deferredAssertGuards;
     bool usedBoundedUnwind = false;
     std::optional<expr> ordinal;
     using Writes = std::vector<std::pair<expr,expr>>;
@@ -289,6 +290,8 @@ class Machine {
             return false;
         if (g.is_true() && !model)
             return true;
+        if (s.mem.hasIntBase())
+            g = (g && s.mem.ptrIntAxioms(ctx)).simplify();
         ++queries;
         auto goal = representative(g);
         // After 4 failed proofs within an entry point, fall back to the original solver check for remaining queries.
@@ -347,7 +350,7 @@ class Machine {
             return;
         auto goal = s.guard && !condition;
         std::optional<z3::model> candidate;
-        if ((exits + returns + joins >= 8 || inputs.size() <= 4) && why == "assertion")
+        if (!s.mem.hasIntBase() && (exits + returns + joins >= 8 || inputs.size() <= 4) && why == "assertion")
             candidate = endpointModel(goal,inputs);
         if (!candidate && !possible(goal, true))
             return;
@@ -505,7 +508,8 @@ class Machine {
                 return resize(s.mem.ptrToInt(eval(c->getOperand(0)),
                               [&](auto cond, auto why) { limit(cond, why); }), bits(c->getType()));
             if (c->getOpcode() == Instruction::IntToPtr)
-                return s.mem.intToPtr(eval(c->getOperand(0)));
+                return s.mem.intToPtr(eval(c->getOperand(0)),
+                                      [&](auto cond, auto why) { limit(cond, why); });
             throw std::domain_error("unsupported constant expression");
         }
         need(!s.frames.empty() && frame().values.count(v), "unsupported value: " + v->getName().str());
@@ -1376,6 +1380,7 @@ class Machine {
                             break;
                 }
                 ++completedPaths;
+                deferredAssertGuards.clear();
             } catch (const Infeasible &) {
             }
             if (pending.empty())
@@ -1384,7 +1389,87 @@ class Machine {
             pending.pop_back();
             s.parked = 0;
         }
+        if (completedPaths == 0 && feasibleChecks == 0) {
+            for (const auto &g : deferredAssertGuards) {
+                if (possible(g)) {
+                    feasibleChecks = 1;
+                    break;
+                }
+            }
+            deferredAssertGuards.clear();
+        }
         checkDeadline();
+    }
+    void invalidateMo(const expr &p, const expr &len, bool isAtomic) {
+        auto &t = s.threads;
+        if (t.workers.size() <= 1)
+            return;
+        auto start = resize(p, 64).simplify();
+        auto n = resize(len, 64).simplify();
+        uint64_t lo = 0, cnt = 0;
+        if (n.is_numeral_u64(cnt) && cnt == 0)
+            return;
+        bool fixed = start.is_numeral_u64(lo) && n.is_numeral_u64(cnt);
+        if (fixed) {
+            uint64_t hi = lo + cnt;
+            for (auto it = t.moHistory.begin(); it != t.moHistory.end();) {
+                uint64_t a = it->first.first, sz = it->first.second;
+                if (isAtomic && a == lo && sz == cnt) {
+                    ++it;
+                    continue;
+                }
+                if (a < hi && lo < a + sz) {
+                    if (isAtomic) {
+                        t.moTainted.insert({a, sz});
+                        t.moTainted.insert({lo, cnt});
+                    }
+                    it = t.moHistory.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            return;
+        }
+        auto end = (start + n).simplify();
+        for (const auto &[key, _] : t.moHistory) {
+            uint64_t a = key.first, sz = key.second;
+            auto overlap = (n != 0 && z3::ult(start, bv(a + sz, 64)) &&
+                            z3::ult(bv(a, 64), end)).simplify();
+            if (possible(s.guard && overlap))
+                t.moTainted.insert(key);
+        }
+        if (isAtomic)
+            t.moSymbolicAtomics.emplace_back(start, n);
+    }
+    void invalidateMoObject(const expr &p) {
+        auto &t = s.threads;
+        if (t.workers.size() <= 1 || t.moHistory.empty())
+            return;
+        s.mem.eachRegion(p, [&](unsigned i, const expr &match) {
+            uint64_t regionId = uint64_t(i + 1);
+            if (match.is_true()) {
+                for (auto it = t.moHistory.begin(); it != t.moHistory.end();) {
+                    if ((it->first.first >> 32) == regionId)
+                        it = t.moHistory.erase(it);
+                    else
+                        ++it;
+                }
+            } else if (!match.is_false() && possible(s.guard && match)) {
+                for (const auto &[key, _] : t.moHistory) {
+                    if ((key.first >> 32) == regionId)
+                        t.moTainted.insert(key);
+                }
+            }
+        });
+    }
+    void writeMem(const expr &p, const expr &v, bool pointer, bool isAtomic = false) {
+        unsigned n = pointer ? 8u : (width(v) + 7u) / 8u;
+        invalidateMo(p, bv(n, 64), isAtomic);
+        s.mem.write(p, v, pointer);
+    }
+    void transferMem(const expr &dst, const expr &src, const expr &len, bool fill) {
+        invalidateMo(dst, len, false);
+        s.mem.transfer(dst, src, len, fill);
     }
     string verdictQualifier() const {
         if (completedPaths == 0 && feasibleChecks == 0)
@@ -1442,8 +1527,14 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         ret(a[0]);
     } else if (name == "__CPROVER_assert") {
         need(a.size() == 2, "assert signature");
-        if (!sampling && possible(s.guard))
-            ++feasibleChecks;
+        if (!sampling && completedPaths == 0 && feasibleChecks == 0) {
+            if (s.guard.is_true()) {
+                feasibleChecks = 1;
+                deferredAssertGuards.clear();
+            } else if (deferredAssertGuards.empty() || !z3::eq(deferredAssertGuards.back(), s.guard)) {
+                deferredAssertGuards.push_back(s.guard);
+            }
+        }
         check(a[0] != 0, "assertion");
     } else if (f.getIntrinsicID() == Intrinsic::assume) {
         need(a.size() == 1, "assume signature");
@@ -1547,6 +1638,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         checkAssigns(base, sz);
         if (s.threads.workers.size() > 1)
             access(base, sz, false, true, false);
+        invalidateMoObject(a[0]);
         s.mem.havocObject(a[0], ++havocSerial);
     } else if (name == "__CPROVER_havoc_slice") {
         need(a.size() == 2 && call.getArgOperand(0)->getType()->isPointerTy() &&
@@ -1556,6 +1648,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         checkAssigns(a[0], n);
         if (s.threads.workers.size() > 1)
             access(a[0], n, false, true, false);
+        invalidateMo(a[0], n, false);
         s.mem.havocSlice(a[0], n, ++havocSerial);
     } else if (name == "__CPROVER_is_fresh") {
         need(a.size() == 2 && call.getArgOperand(0)->getType()->isPointerTy() &&
@@ -1671,13 +1764,13 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         check(s.mem.valid(a[0], 8, 8, true), "invalid va_list");
         if (s.threads.workers.size() > 1)
             access(a[0], 8, false, true, false);
-        s.mem.write(a[0], *frame().varargs, true);
+        writeMem(a[0], *frame().varargs, true);
     } else if (f.getIntrinsicID() == Intrinsic::vaend) {
         need(a.size() == 1 && width(a[0]) == 128, "va_end signature");
         check(s.mem.valid(a[0], 8, 8, true), "invalid va_list");
         if (s.threads.workers.size() > 1)
             access(a[0], 8, false, true, false);
-        s.mem.write(a[0], bv(0, 128), true);
+        writeMem(a[0], bv(0, 128), true);
     } else if (f.getIntrinsicID() == Intrinsic::vacopy) {
         need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) == 128, "va_copy signature");
         check(s.mem.valid(a[1], 8, 8, false) && s.mem.valid(a[0], 8, 8, true), "invalid va_list");
@@ -1686,7 +1779,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             access(a[0], 8, false, true, false);
         }
         auto cur = s.mem.load(a[1], 8, true, [&](auto cond, auto why) { limit(cond, why); });
-        s.mem.write(a[0], cur, true);
+        writeMem(a[0], cur, true);
     } else if (rawName == "\01__tmc.row" || rawName == "__tmc.row") {
         need(!f.isVarArg() && !call.hasOperandBundles() &&
              call.getCallingConv() == llvm::CallingConv::C &&
@@ -1739,12 +1832,14 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
             auto retired = z3::ite(success || release, s.mem.heapSize(a[0]), bv(0));
             access(a[0], retired, true, true, false);
         }
+        invalidateMoObject(a[0]);
         ret(s.mem.reallocate(a[0],size,success,release));
     } else if (name == "free") {
         need(a.size() == 1 && width(a.front()) == 128, "free signature");
         check(s.mem.freeable(a[0]), "invalid free");
         if (s.threads.workers.size() > 1)
             access(a[0], s.mem.heapSize(a[0]), false, true, false);
+        invalidateMoObject(a[0]);
         s.mem.release(a[0]);
     } else if (name == "strlen" || name == "strnlen" || name == "strchr" || name == "memchr" ||
                name == "memcmp" || name == "strcmp" || name == "strncmp") {
@@ -1756,7 +1851,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         checkAssigns(a[0], n);
         if (s.threads.workers.size() > 1)
             access(a[0], n, false, true, false);
-        s.mem.transfer(a[0], bv(0, 8), n, true);
+        transferMem(a[0], bv(0, 8), n, true);
     } else if (name == "__tmc_unsupported_quantifier") {
         throw std::domain_error("unsupported quantifier");
     } else if (name == "bcmp") {
@@ -1792,7 +1887,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
                 access(src,n,true,false,false);
             access(dest,n,false,true,false);
         }
-        s.mem.transfer(dest, src, n, fill);
+        transferMem(dest, src, n, fill);
         if (!call.getType()->isVoidTy())
             ret(dest);
     } else if (name.starts_with("llvm.") && name.contains(".with.overflow.")) {
@@ -1911,14 +2006,14 @@ bool Machine::execute(bool inArm) {
             else if (hasCAddr) recordPending(cAddr);
             auto updated = update(rmw->getOperation(),old,value);
             access(p,n,true,true,true,acqSucc,rel,rel ? &relClk : nullptr);
-            s.mem.write(p,updated,pointer);
+            writeMem(p,updated,pointer,true);
             recordMo(updated);
             output(old);
         } else {
             auto equal = pointer ? resize(old,64)==resize(value,64) : old==value;
             auto success = cas->isWeak() ? equal && fresh("cas",1)!=0 : equal;
             if (s.threads.workers.size()==1) {
-                s.mem.write(p,z3::ite(success,arg(2),old),pointer);
+                writeMem(p,z3::ite(success,arg(2),old),pointer,true);
                 output(z3::concat(bit(success),old));
             } else {
                 // A failed compare-exchange performs only a read; apply acquire/release per branch.
@@ -1943,7 +2038,7 @@ bool Machine::execute(bool inArm) {
                 if (acqSucc) acquireAt(p, n);
                 else if (hasCAddr) recordPending(cAddr);
                 access(p,n,true,true,true,acqSucc,rel,rel ? &relClk : nullptr);
-                s.mem.write(p,arg(2),pointer);
+                writeMem(p,arg(2),pointer,true);
                 recordMo(arg(2));
                 output(z3::concat(bv(1,1),old));
             }
@@ -1994,13 +2089,13 @@ bool Machine::execute(bool inArm) {
                         if (auto pit = srcPtrs->find(baseBit); pit != srcPtrs->end()) {
                             if (writes)
                                 writes->emplace_back(base, pit->second);
-                            s.mem.write(base, pit->second, true);
+                            writeMem(base, pit->second, true);
                             return;
                         }
                     }
                     if (writes)
                         writes->emplace_back(base, v);
-                    s.mem.write(base, v, ty->isPointerTy());
+                    writeMem(base, v, ty->isPointerTy());
                 }
             };
             storeAgg(storeAgg, p, value, valTy, 0);
@@ -2040,7 +2135,7 @@ bool Machine::execute(bool inArm) {
             }
             if (writes)
                 writes->emplace_back(p,value);
-            s.mem.write(p, value, pointer);
+            writeMem(p, value, pointer, inst->isAtomic());
         }
     } else if (auto *inst = dyn_cast<LoadInst>(current)) {
         if (inst->isAtomic()) {
@@ -2111,8 +2206,41 @@ bool Machine::execute(bool inArm) {
                     auto ord = inst->getOrdering();
                     bool acq = isAcquireOrder(ord);
                     uint64_t addr;
+                    auto p64 = resize(p, 64).simplify();
+                    if (ord != llvm::AtomicOrdering::SequentiallyConsistent) {
+                        if (p64.is_numeral_u64(addr)) {
+                            need(!s.threads.moTainted.count({addr, n}), "unsupported weak atomic aliasing");
+                            for (const auto &[sp, sn] : s.threads.moSymbolicAtomics) {
+                                auto overlap = (sn != 0 && z3::ult(sp, bv(addr + n, 64)) &&
+                                                z3::ult(bv(addr, 64), (sp + sn).simplify())).simplify();
+                                need(!possible(s.guard && overlap), "unsupported weak atomic aliasing");
+                            }
+                            for (const auto &[key, _] : s.threads.moHistory) {
+                                if (key != std::make_pair(addr, uint64_t(n)) &&
+                                    key.first < addr + n && addr < key.first + key.second)
+                                    need(false, "unsupported mixed-width weak atomic load");
+                            }
+                        } else {
+                            auto pEnd = (p64 + bv(n, 64)).simplify();
+                            for (const auto &[key, _] : s.threads.moHistory) {
+                                auto overlap = (z3::ult(p64, bv(key.first + key.second, 64)) &&
+                                                z3::ult(bv(key.first, 64), pEnd)).simplify();
+                                need(!possible(s.guard && overlap), "unsupported symbolic weak atomic load");
+                            }
+                            for (const auto &[a, sz] : s.threads.moTainted) {
+                                auto overlap = (z3::ult(p64, bv(a + sz, 64)) &&
+                                                z3::ult(bv(a, 64), pEnd)).simplify();
+                                need(!possible(s.guard && overlap), "unsupported symbolic weak atomic load");
+                            }
+                            for (const auto &[sp, sn] : s.threads.moSymbolicAtomics) {
+                                auto overlap = (sn != 0 && z3::ult(p64, (sp + sn).simplify()) &&
+                                                z3::ult(sp, pEnd)).simplify();
+                                need(!possible(s.guard && overlap), "unsupported symbolic weak atomic load");
+                            }
+                        }
+                    }
                     if (ord != llvm::AtomicOrdering::SequentiallyConsistent &&
-                        resize(p, 64).simplify().is_numeral_u64(addr) &&
+                        p64.is_numeral_u64(addr) &&
                         s.threads.moHistory.count({addr, n})) {
                         const auto &hist = s.threads.moHistory.at({addr, n});
                         const auto &curClk = s.threads.workers[s.threads.active].clock;
@@ -2204,7 +2332,7 @@ bool Machine::execute(bool inArm) {
         check(typeOk.simplify(), "va_arg type mismatch");
         auto val = resize(s.mem.load(cur, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w);
         auto next = s.mem.advance(cur, bv(8, 128), [&](auto cond, auto why) { check(cond, why); });
-        s.mem.write(ap, next, true);
+        writeMem(ap, next, true);
         output(val);
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
         output(address(*inst));
@@ -2308,7 +2436,7 @@ bool Machine::execute(bool inArm) {
             return true;
         }
         if (op == Instruction::IntToPtr) {
-            output(s.mem.intToPtr(arg(0)));
+            output(s.mem.intToPtr(arg(0), [&](auto cond, auto why) { limit(cond, why); }));
             return true;
         }
         if (op == Instruction::BitCast && !inst->getType()->isPointerTy() &&

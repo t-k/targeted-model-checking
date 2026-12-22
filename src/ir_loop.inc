@@ -196,7 +196,7 @@ bool Machine::summarize(const BranchInst &branch) {
             s = before;
             s.guard = guard;
             for (auto &[key,c] : cells)
-                s.mem.write(c.address,value(c,i,tri));
+                writeMem(c.address,value(c,i,tri),false);
             run(test);
         };
         // Check transition for an arbitrary triangular number; do not truncate k + 1 even if updated at a narrower width.

@@ -345,4 +345,41 @@ void check(void) {
     pthread_join(t1, 0); pthread_join(t2, 0); pthread_join(t3, 0);
 }""", 10, "data race")
 
+# Soundness (Must Fix B): distinct objects must NOT have fixed allocation-order addresses or forced high bits.
+check("""
+#include <stdint.h>
+void check(void) {
+    int a = 1, b = 2;
+    __CPROVER_assert((uintptr_t)&a < (uintptr_t)&b, "order_lt");
+}""", 10, "assertion")
+
+check("""
+#include <stdint.h>
+void check(void) {
+    int a = 1, b = 2;
+    __CPROVER_assert((uintptr_t)&a > (uintptr_t)&b, "order_gt");
+}""", 10, "assertion")
+
+check("""
+#include <stdint.h>
+void check(void) {
+    int a = 1;
+    __CPROVER_assert((uintptr_t)&a > (uintptr_t)0xFFFFFFFFFULL, "high_bits_gt");
+}""", 10, "assertion")
+
+check("""
+#include <stdint.h>
+void check(void) {
+    int a = 1;
+    __CPROVER_assert((uintptr_t)&a < (uintptr_t)0x1000000000ULL, "high_bits_lt");
+}""", 10, "assertion")
+
+# Distinct live non-zero-size objects still have disjoint addresses (PASS).
+check("""
+#include <stdint.h>
+void check(void) {
+    int a = 1, b = 2;
+    __CPROVER_assert((uintptr_t)&a != (uintptr_t)&b, "distinct");
+}""", 0)
+
 print("Weak atomics and uintptr_t pointer-int checks passed")

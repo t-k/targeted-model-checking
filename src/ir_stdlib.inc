@@ -52,7 +52,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         checkNoOverlap(a[0], total, a[1], total);
         if (s.threads.workers.size() > 1)
             access(a[0], total, false, true, false);
-        s.mem.transfer(a[0], a[1], total, false);
+        transferMem(a[0], a[1], total, false);
         if (returnsEnd) {
             auto end = z3::concat(a[0].extract(127, 32),
                                   (a[0].extract(31, 0) + resize(len, 32)).simplify()).simplify();
@@ -76,11 +76,11 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         checkNoOverlap(a[0], n, a[1], copyLen);
         if (s.threads.workers.size() > 1)
             access(a[0], n, false, true, false);
-        s.mem.transfer(a[0], a[1], copyLen, false);
+        transferMem(a[0], a[1], copyLen, false);
         auto rem = (n - copyLen).simplify();
         auto tailPtr = z3::concat(a[0].extract(127, 32),
                                   (a[0].extract(31, 0) + resize(copyLen, 32)).simplify()).simplify();
-        s.mem.transfer(tailPtr, bv(0, 8), rem, true);
+        transferMem(tailPtr, bv(0, 8), rem, true);
         ret(a[0]);
         return true;
     }
@@ -106,10 +106,10 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         checkNoOverlap(a[0], totalLen, a[1], srcRead);
         if (s.threads.workers.size() > 1)
             access(dstEnd, writeLen, false, true, false);
-        s.mem.transfer(dstEnd, a[1], slen, false);
+        transferMem(dstEnd, a[1], slen, false);
         auto nulPos = z3::concat(a[0].extract(127, 32),
                                  (a[0].extract(31, 0) + resize(dlen + slen, 32)).simplify()).simplify();
-        s.mem.write(nulPos, bv(0, 8), false);
+        writeMem(nulPos, bv(0, 8), false);
         ret(a[0]);
         return true;
     }
@@ -146,9 +146,9 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         auto p = s.mem.allocate(resize(allocSize, 128), Storage::Heap, 16, false);
         auto ok = fresh("allocation", 1) != 0;
         s.mem.object(p).live = ok;
-        s.mem.transfer(p, a[0], len, false);
+        transferMem(p, a[0], len, false);
         auto nulPos = z3::concat(p.extract(127, 32), resize(len, 32)).simplify();
-        s.mem.write(nulPos, bv(0, 8), false);
+        writeMem(nulPos, bv(0, 8), false);
         ret(z3::ite(ok, p, bv(0, 128)));
         return true;
     }
@@ -194,7 +194,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         if (s.threads.workers.size() > 1)
             access(a[0], 8, false, true, false);
         checkAssigns(a[0], bv(8, 64));
-        s.mem.write(a[0], p, true);
+        writeMem(a[0], p, true);
         ret(bv(0, 32));
         return true;
     }
@@ -317,11 +317,11 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             for (uint64_t k = 0; k < totalLen; ++k) {
                 auto dp = z3::concat(a[0].extract(127, 32),
                                      (a[0].extract(31, 0) + bv(k, 32)).simplify()).simplify();
-                s.mem.write(dp, outBytes[k], false);
+                writeMem(dp, outBytes[k], false);
             }
             auto nul = z3::concat(a[0].extract(127, 32),
                                   (a[0].extract(31, 0) + bv(totalLen, 32)).simplify()).simplify();
-            s.mem.write(nul, bv(0, 8), false);
+            writeMem(nul, bv(0, 8), false);
         } else if (bufSize > 0) {
             uint64_t toWrite = std::min<uint64_t>(totalLen, bufSize - 1);
             check(s.mem.valid(a[0], toWrite + 1, 1, true), "snprintf destination bounds");
@@ -331,11 +331,11 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             for (uint64_t k = 0; k < toWrite; ++k) {
                 auto dp = z3::concat(a[0].extract(127, 32),
                                      (a[0].extract(31, 0) + bv(k, 32)).simplify()).simplify();
-                s.mem.write(dp, outBytes[k], false);
+                writeMem(dp, outBytes[k], false);
             }
             auto nul = z3::concat(a[0].extract(127, 32),
                                   (a[0].extract(31, 0) + bv(toWrite, 32)).simplify()).simplify();
-            s.mem.write(nul, bv(0, 8), false);
+            writeMem(nul, bv(0, 8), false);
         }
         ret(bv(totalLen, 32));
         return true;

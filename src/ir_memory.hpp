@@ -68,6 +68,7 @@ struct Object {
 // Validate region liveness, width, write permission, and alignment before every memory access.
 class Memory {
     std::vector<Object> objects;
+    bool hasIntBases = false;
     static z3::expr id(const z3::expr &p) { return p.extract(63, 32).simplify(); }
     static z3::expr offset(const z3::expr &p) { return p.extract(31, 0).simplify(); }
 
@@ -117,6 +118,36 @@ class Memory {
 
   public:
     const std::vector<Object> &regions() const { return objects; }
+    bool hasIntBase() const { return hasIntBases; }
+    z3::expr ptrIntAxioms(z3::context &c) const {
+        z3::expr ax = c.bool_val(true);
+        std::vector<unsigned> idxs;
+        for (unsigned i = 0; i < objects.size(); ++i) {
+            const auto &o = objects[i];
+            if (!o.intBase)
+                continue;
+            idxs.push_back(i);
+            const auto &base = *o.intBase;
+            ax = ax && (base != 0);
+            if (o.alignment > 1)
+                ax = ax && ((base & c.bv_val(uint64_t(o.alignment - 1), 64)) == 0);
+            ax = ax && z3::uge((base + o.size).simplify(), base);
+        }
+        for (size_t a = 0; a < idxs.size(); ++a) {
+            const auto &oi = objects[idxs[a]];
+            const auto &bi = *oi.intBase;
+            auto ei = (bi + oi.size).simplify();
+            for (size_t b = a + 1; b < idxs.size(); ++b) {
+                const auto &oj = objects[idxs[b]];
+                const auto &bj = *oj.intBase;
+                auto ej = (bj + oj.size).simplify();
+                auto bothLive = oi.live && oj.live;
+                auto nonZero = (oi.size != 0) && (oj.size != 0);
+                ax = ax && (!(bothLive && nonZero) || z3::ule(ei, bj) || z3::ule(ej, bi));
+            }
+        }
+        return ax.simplify();
+    }
     void merge(const z3::expr &condition, const Memory &yes) {
         need(objects.size() == yes.objects.size(), "incompatible object counts");
         for (size_t i = 0; i < objects.size(); ++i) {
@@ -145,6 +176,7 @@ class Memory {
                 if (std::find(no.castSubBounds.begin(), no.castSubBounds.end(), sb) == no.castSubBounds.end())
                     no.castSubBounds.push_back(sb);
         }
+        hasIntBases = hasIntBases || yes.hasIntBases;
     }
     z3::expr allocate(const z3::expr &size, Storage kind, unsigned alignment, bool zero = false) {
         auto &ctx = size.ctx();
@@ -229,10 +261,8 @@ class Memory {
         each(p, [&](unsigned i, const z3::expr &match) {
             auto &o = objects[i];
             if (!o.intBase) {
-                auto raw = c.constant(("@addr." + std::to_string(i)).c_str(), c.bv_sort(31));
-                uint64_t mask = o.alignment > 1 ? uint64_t(o.alignment - 1) : 0ull;
-                auto aligned31 = (resize(raw, 64) & ~c.bv_val(mask, 64)).simplify();
-                o.intBase = (c.bv_val(uint64_t(i + 1) << 36, 64) | aligned31).simplify();
+                o.intBase = c.constant(("@addr." + std::to_string(i)).c_str(), c.bv_sort(64));
+                hasIntBases = true;
             }
             uint64_t objSz = 0;
             bool concreteSize = o.size.simplify().is_numeral_u64(objSz);
@@ -259,23 +289,25 @@ class Memory {
         limitFn(matched.simplify(), "unsupported non-data pointer cast");
         return res.simplify();
     }
-    z3::expr intToPtr(const z3::expr &v) {
+    template <class Limit> z3::expr intToPtr(const z3::expr &v, Limit limitFn) {
         auto &c = v.ctx();
         auto val = resize(v, 64);
         auto nullPtr = c.bv_val(0, 128);
         auto invalid = z3::concat(c.bv_val(0, 64),
                        z3::concat(c.bv_val(UINT32_MAX, 32), c.bv_val(0, 32)));
         auto res = z3::ite(val == 0, nullPtr, invalid);
-        auto hiId = val.extract(63, 36);
+        auto matchedAny = c.bool_val(false);
+        auto ambiguous = c.bool_val(false);
         for (unsigned i = 0; i < objects.size(); ++i) {
             auto &o = objects[i];
             if (!o.intBase)
                 continue;
             need(o.castSubBounds.size() <= 1 && !(o.castWholeObject && !o.castSubBounds.empty()),
                  "ambiguous subobject address cast");
-            auto match = hiId == c.bv_val(i + 1, 28);
             auto rel = (val - *o.intBase).simplify();
-            auto inRange = z3::ule(rel, c.bv_val(UINT32_MAX, 64));
+            auto match = z3::ule(rel, o.size);
+            ambiguous = ambiguous || (matchedAny && match);
+            matchedAny = matchedAny || match;
             auto lo32 = c.bv_val(0, 32);
             auto hi32 = o.castWholeObject ? resize(o.size, 32) : c.bv_val(0, 32);
             auto rel32 = resize(rel, 32);
@@ -286,8 +318,9 @@ class Memory {
             }
             auto ptr = z3::concat(hi32, z3::concat(lo32,
                        z3::concat(c.bv_val(i + 1, 32), rel32)));
-            res = z3::ite(match && inRange, ptr, res);
+            res = z3::ite(val != 0 && match, ptr, res);
         }
+        limitFn(val == 0 || !ambiguous, "ambiguous integer-to-pointer address");
         return res.simplify();
     }
     // CBMC's __CPROVER_r_ok/__CPROVER_w_ok check against the full allocated object rather than subobject bounds.

@@ -77,7 +77,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         startTls(workers.size()-1);
         workers.back().clock = workers[id].clock;
         access(a[0],8,false,true,false);
-        s.mem.write(a[0],handle,pointerHandles);
+        writeMem(a[0],handle,pointerHandles);
         ok();
         workers.back().paused.swap(s.frames);
         push(target,nullptr,{a[3]});
@@ -100,7 +100,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         if (concrete(a[1].extract(63,0))!=0) {
             check(s.mem.valid(a[1],8,8,true),"join output");
             access(a[1],8,false,true,false);
-            s.mem.write(a[1],*w.result,true);
+            writeMem(a[1],*w.result,true);
         }
         w.joined = true;
         ok();

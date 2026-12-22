@@ -1,0 +1,4 @@
+write_kind: atomic_init, memset, plain_store, sym_atomic_store, sym_atomic_rmw, narrow_atomic, wide_atomic
+load_order: relaxed, acquire, seq_cst
+thread_mode: same_after_join, other_after_join
+assertion: expect_new, expect_stale

@@ -135,6 +135,16 @@ class Seen {
                     clock(e.releaseClock);
             }
         }
+        put(t.moTainted.size());
+        for (auto &[a, sz] : t.moTainted) {
+            put(a);
+            put(sz);
+        }
+        put(t.moSymbolicAtomics.size());
+        for (auto &[sp, sn] : t.moSymbolicAtomics) {
+            term(sp);
+            term(sn);
+        }
         put(t.workers.size());
         for (unsigned i=0;i<t.workers.size();++i) {
             auto &w = t.workers[i];
