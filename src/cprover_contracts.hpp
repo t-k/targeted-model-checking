@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <string>
@@ -973,6 +974,68 @@ inline std::pair<std::string, bool> rewriteCproverContracts(const std::string &s
 
     (void)sourceDir;
     return {out, changed};
+}
+
+// Clang does not know CBMC contract clauses and reports them as a cascade of syntax errors.
+// When the first error points at one, summarize it as a single line; otherwise return an empty string.
+// Working from Clang's output keeps sources that define these names away as macros compiling unchanged.
+inline std::string describeContractError(const std::string &diagnostics) {
+    std::string text;
+    for (size_t i = 0; i < diagnostics.size(); ++i) {
+        if (diagnostics[i] == '\033' && i + 1 < diagnostics.size() && diagnostics[i + 1] == '[') {
+            while (i < diagnostics.size() && !std::isalpha(static_cast<unsigned char>(diagnostics[i])))
+                ++i;
+            continue;
+        }
+        text += diagnostics[i];
+    }
+    const std::string marker = "error: ";
+    size_t error = text.find(marker);
+    if (error == std::string::npos)
+        return "";
+    size_t lineStart = text.rfind('\n', error);
+    lineStart = lineStart == std::string::npos ? 0 : lineStart + 1;
+    size_t lineEnd = std::min(text.find('\n', error), text.size());
+    std::string first = text.substr(lineStart, std::min(text.find(marker, lineEnd), text.size()) - lineStart);
+    std::string message = text.substr(error + marker.size(), lineEnd - error - marker.size());
+    auto mentions = [&](const std::string &name) {
+        for (size_t at = first.find(name); at != std::string::npos; at = first.find(name, at + 1)) {
+            size_t end = at + name.size();
+            bool wordEnd = end >= first.size() ||
+                           (!std::isalnum(static_cast<unsigned char>(first[end])) && first[end] != '_');
+            if (wordEnd)
+                return true;
+        }
+        return false;
+    };
+    bool declarator = message.find("after function declarator") != std::string::npos ||
+                      message.find("after top level declarator") != std::string::npos;
+    std::string clause, advice;
+    for (const char *name : {"__CPROVER_requires", "__CPROVER_ensures", "__CPROVER_requires_contract",
+                             "__CPROVER_ensures_contract", "__CPROVER_frees", "__CPROVER_assigns"}) {
+        if (clause.empty() && mentions(name) && (declarator || std::string(name) != "__CPROVER_assigns")) {
+            clause = std::string("function contract ") + name;
+            advice = "express it with __CPROVER_assume/__CPROVER_assert in a harness, or define the clause away "
+                     "when verifying with tmc";
+        }
+    }
+    for (const char *name : {"__CPROVER_loop_invariant", "__CPROVER_assigns", "__CPROVER_decreases"}) {
+        if (clause.empty() && mentions(name)) {
+            clause = std::string("loop contract form at ") + name;
+            advice = "write it without macros as while (cond) __CPROVER_assigns(...) __CPROVER_loop_invariant(...) { ... }";
+        }
+    }
+    if (clause.empty())
+        return "";
+    return "tmc: " + text.substr(lineStart, error - lineStart) + "unsupported CBMC " + clause + " (" + message + "); " +
+           advice + "\n";
+}
+
+inline std::string presentDiagnostics(std::string diagnostics, bool failed) {
+    if (failed)
+        if (auto summary = describeContractError(diagnostics); !summary.empty())
+            return summary;
+    return diagnostics;
 }
 
 } // namespace ir

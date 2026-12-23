@@ -211,11 +211,14 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         check(ctx.bool_val(false), "abort");
         return true;
     }
-    if (name == "snprintf" || name == "__snprintf_chk" || name == "sprintf" || name == "__sprintf_chk") {
-        bool bounded = name == "snprintf" || name == "__snprintf_chk";
+    if (name == "snprintf" || name == "__snprintf_chk" || name == "sprintf" || name == "__sprintf_chk" ||
+        name == "vsnprintf" || name == "__vsnprintf_chk" || name == "vsprintf" || name == "__vsprintf_chk") {
+        bool bounded = name.contains("snprintf");
         bool fortified = name.ends_with("_chk");
+        bool fromList = name.contains("vs");
         unsigned fmtIdx = 1u + unsigned(bounded) + (fortified ? 2u : 0u);
-        need(a.size() > fmtIdx && width(a[0]) == 128 && width(a[fmtIdx]) == 128, "snprintf signature");
+        need((fromList ? a.size() == fmtIdx + 2 : a.size() > fmtIdx) && width(a[0]) == 128 && width(a[fmtIdx]) == 128,
+             "snprintf signature");
         uint64_t bufSize = bounded ? concrete(resize(a[1], 64)) : UINT64_MAX;
         if (fortified) {
             unsigned objIdx = bounded ? 3u : 2u;
@@ -246,6 +249,47 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         std::vector<expr> outBytes;
         std::vector<std::pair<expr, uint64_t>> strArgs;
         unsigned argPos = fmtIdx + 1;
+        // Take format arguments either from the call itself or from the argument area behind a va_list.
+        struct FormatArg {
+            expr value;
+            unsigned kind, width; // Kinds match State::varargTypes: 0 integer, 1 floating point, 2 pointer.
+        };
+        std::optional<expr> cursor;
+        if (fromList) {
+            const auto &list = a[argPos];
+            need(width(list) == 128, "va_list signature");
+            if (vaList.aggregate) {
+                // SysV passes the caller's own list, which the callee consumes; AAPCS64 passes a copy.
+                checkVaList(list, true, true);
+                cursor = vaCursor(list);
+            } else {
+                cursor = list;
+            }
+            check(s.mem.valid(*cursor, 0, 1, false), "invalid va_list");
+            need(cursor->extract(63, 0).simplify().is_numeral(), "symbolic va_list");
+            need(inVarargArea(*cursor).is_true(), "unknown va_list origin");
+        }
+        auto nextArg = [&]() -> FormatArg {
+            if (!cursor) {
+                check(ctx.bool_val(argPos < a.size()), "format argument mismatch");
+                unsigned idx = argPos++;
+                auto *ty = call.getArgOperand(idx)->getType();
+                unsigned kind = ty->isPointerTy() ? 2u : ty->isFloatingPointTy() ? 1u : ty->isIntegerTy() ? 0u : 3u;
+                return {a[idx], kind, bits(ty)};
+            }
+            uint64_t at = concrete(cursor->extract(63, 0));
+            const auto &types = s.varargTypes.at(at >> 32);
+            uint64_t slot = (at & UINT32_MAX) / 8;
+            check(ctx.bool_val(slot < types.size()), "format argument mismatch");
+            auto [kind, w] = types[slot];
+            check(s.mem.valid(*cursor, 8, 8, false), "va_arg out of bounds");
+            if (s.threads.workers.size() > 1)
+                access(*cursor, 8, true, false, false);
+            // Scalar slots are zero-extended to eight bytes at the call site.
+            auto value = s.mem.load(*cursor, 8, kind == 2u, [&](auto cond, auto why) { limit(cond, why); });
+            cursor = offsetPointer(*cursor, 8);
+            return {kind < 2u ? resize(value, w) : value, kind, w};
+        };
         auto pushStr = [&](const std::string &str) {
             for (unsigned char c : str)
                 outBytes.push_back(bv(c, 8));
@@ -270,21 +314,18 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
                 isLong = true; ++j;
             }
             need(j < fmt.size(), "incomplete format specifier");
-            check(ctx.bool_val(argPos < a.size()), "format argument mismatch");
             char spec = fmt[j];
-            unsigned argIdx = argPos++;
-            auto *argTy = call.getArgOperand(argIdx)->getType();
-            auto val = a[argIdx];
+            auto [val, argKind, argWidth] = nextArg();
             i = j;
             if (spec == 'c') {
                 if (isLong || isLongLong)
                     throw std::domain_error("unsupported format specifier");
-                check(ctx.bool_val(argTy->isIntegerTy() && bits(argTy) <= 32), "format %c type mismatch");
+                check(ctx.bool_val(argKind == 0u && argWidth <= 32), "format %c type mismatch");
                 outBytes.push_back(resize(val, 8));
             } else if (spec == 's') {
                 if (isLong || isLongLong)
                     throw std::domain_error("unsupported format specifier");
-                check(ctx.bool_val(argTy->isPointerTy()), "format %s type mismatch");
+                check(ctx.bool_val(argKind == 2u), "format %s type mismatch");
                 checkReadable(val);
                 auto slen = stringLen(val, bv(UINT64_MAX, 64));
                 uint64_t n = concrete(slen);
@@ -297,7 +338,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             } else if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X') {
                 uint64_t v = 0;
                 unsigned w = (isLong || isLongLong) ? 64u : 32u;
-                check(ctx.bool_val(argTy->isIntegerTy() && bits(argTy) == w), "format integer type mismatch");
+                check(ctx.bool_val(argKind == 0u && argWidth == w), "format integer type mismatch");
                 auto rv = resize(val, w).simplify();
                 need(rv.is_numeral_u64(v), "symbolic integer in snprintf");
                 char tmp[32];
@@ -358,6 +399,10 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
                                   (a[0].extract(31, 0) + bv(toWrite, 32)).simplify()).simplify();
             writeMem(nul, bv(0, 8), false);
         }
+        // The passed list is indeterminate once a v*printf function has consumed it (C11 7.21.6).
+        // Under AAPCS64 this is a by-value copy, so reuse of the caller's original goes undetected.
+        if (fromList && vaList.aggregate)
+            endVaList(a[fmtIdx + 1]);
         ret(bv(totalLen, 32));
         return true;
     }

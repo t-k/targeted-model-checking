@@ -109,7 +109,7 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
     need((name.starts_with("pthread_mutex_") || name.starts_with("pthread_cond_") ||
           name.starts_with("pthread_rwlock_") || name == "pthread_once") &&
              !a.empty() && width(a[0])==128,
-         "unsupported pthread operation");
+         "unsupported pthread operation: " + name.str());
     auto key = concrete(a[0].extract(63,0));
     // Clang compiles for the host, so match initializers from the same host headers.
     auto initialized = [&](const auto &initial,bool allowZero) {

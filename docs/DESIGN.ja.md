@@ -45,7 +45,7 @@ countでは任意の32ビット反復回数と加算量について合計を検�
 
 | 指定 | 動作 |
 |---|---|
-| --engine auto | 既定。native、llvmの順に試し、llvmがUNKNOWNを返した入口をCBMCで検査 |
+| --engine auto | 既定。native、llvmの順に試し、llvmがUNKNOWNを返した入口をCBMCで検査。cbmcかcadicalがPATHになければ、標準エラーに1行案内してUNKNOWNのまま確定 |
 | --engine independent | native、llvmの順に試す。PALの等価性検査を含めてCBMCを呼ばない |
 | --engine llvm | ClangのLLVMビットコードをTMCで検査。未対応ならUNKNOWN |
 | --engine native | 符号なし整数の直接検証だけを使う。未対応ならUNKNOWN |
@@ -68,7 +68,7 @@ countでは任意の32ビット反復回数と加算量について合計を検�
 
 PASSは今回の成功、HITは以前の成功、FAILは反例または上限不足です。通常の終了値は全入口成功で0、違反で10、入力やツールのエラーで2、未対応や時間切れで124です。矛盾した仮定で経路がなくなった場合や検査対象がない場合も成功し得ます。
 
-時間を指定すると専用のプロセスグループで実行します。親がグループを設定し、子はパイプのEOFを受けて隔離を確認してから検査を始めます。期限超過時はUNKNOWNを返し、終了要求と50msの猶予の後に残った子孫を停止します。時間切れを成功として保存しません。完了済みの入口や個別の証明は再利用できます。別セッションへ自ら離脱したプロセスや監視側の強制終了には対応しません。実時間の制限はメモリ上限を保証しません。
+時間を指定すると専用のプロセスグループで実行します。親がグループを設定し、子はパイプのEOFを受けて隔離を確認してから検査を始めます。期限超過時はUNKNOWNを返し、終了要求と50msの猶予の後に残った子孫を停止します。時間切れを成功として保存しません。期限までに完了した入口の判定とキャッシュは残し、未完了の入口だけを`UNKNOWN 入口名 (global timeout exceeded)`として報告します。検査側は完了のたびに結果をジャーナルへ追記し、監視側は子孫を停止した後にジャーナルと応答ファイルを検証して集計します。途中で切れた記録や不正な記録は採用しません。終了値は通常と同じ優先順位（2、10、124、0）で決めます。`TMC_CLANG=external`では入口を順に検査するため、遅い入口より後ろの入口も未完了になります。別セッションへ自ら離脱したプロセスや監視側の強制終了には対応しません。実時間の制限はメモリ上限を保証しません。
 
 ## 組み合わせ爆発への対処
 
@@ -145,7 +145,7 @@ void check(unsigned n) {
 - Clangの`vla-bound`検査でゼロや負の要素数を検出します。確保サイズが32ビットのバイト数に収まることを確認できない場合は`UNKNOWN`です。
 - 保存位置は直接の復元と、外部に渡らない専用のローカル変数を経由する復元に使えます。整数への変換など、保存位置の値そのものを観測する操作は`UNKNOWN`です。
 - 構造体の値渡し（`byval`）・値返し（`sret`および16バイト以下のLLVM Aggregate値）、ビット操作・飽和算術・浮動小数点丸め組込み関数、`__CPROVER_r_ok`/`__CPROVER_w_ok`/`__CPROVER_OBJECT_SIZE`/`__CPROVER_POINTER_OFFSET`/`__CPROVER_same_object`/`__CPROVER_live_object`、`__CPROVER_nondet_*`、`bzero`/`bcmp`、`strcpy`/`stpcpy`/`strncpy`/`strcat`/`strncat`（macOSの`__*_chk`含む）・`strrchr`・`strdup`/`strndup`・`aligned_alloc`・`posix_memalign`（サイズ0はDarwinの`malloc(0)`同様に非NULLを返す前提）・`abs`/`labs`/`llabs`/`imaxabs`・`abort`・`exit`/`_Exit`、`llvm.assume`の`align`オペランドバンドルに対応します。モデル内メモリに対する非アトミックな`volatile`読み書きも受理します（`volatile atomic`およびMMIOなどのハードウェア固有効果は対象外です）。エントリ関数の引数には整数・浮動小数点数に加え、ポインタを含まない固定サイズの構造体値引数（ARM64の小型構造体および`byval`引数）を受理します。
-- 可変長引数関数（`va_start`/`va_arg`/`va_end`/`va_copy`および別関数への`va_list`受け渡し）に対応します。ARM64のポインタ型`va_list`（`char *`）を前提とし、個数超過、`va_end`後の誤用、LLVM型の分類（整数・浮動小数点・ポインタ）とビット幅の型不整合（同一LLVM型に落ちる`long`と`long long`などの区別は対象外）、関数復帰後のダングリング`va_list`を検出します。
+- 可変長引数関数（`va_start`/`va_arg`/`va_end`/`va_copy`および別関数への`va_list`受け渡し）に対応します。`va_list`はDarwin ARM64のポインタ型（`char *`）に加え、Linux ARM64（AAPCS64）とx86-64（SysV）の構造体型を扱います。構造体型では`va_start`の時点でレジスタ保存領域を使い切った状態にし、Clangが展開した読み取りを必ずスタック側の連続領域へ導くため、検査は両者で共通です。64ビットを超えるスカラー引数は構造体型では`UNKNOWN`です。`vsnprintf`/`vsprintf`（`__*_chk`含む）は`snprintf`のモデルを共有し、現在の`va_list`位置から引数を読みます。個数超過、`va_end`後の誤用、LLVM型の分類（整数・浮動小数点・ポインタ）とビット幅の型不整合（同一LLVM型に落ちる`long`と`long long`などの区別は対象外）、関数復帰後のダングリング`va_list`を検出します。
 - 並行実行では`pthread_mutex_*`に加えて`pthread_rwlock_init`/`destroy`/`rdlock`/`tryrdlock`/`wrlock`/`trywrlock`/`unlock`および`pthread_once`に対応します。読取り共有・書込み排他・自己デッドロック・未所有アンロック・保持中破棄の遷移判定は`proof/TmcCore.fst`でF*証明してKaRaMeL抽出し、`proof/RwLock.tla`でTLA+モデル検査しています。`pthread_once_t`は静的記憶域およびスレッド局所記憶域（`Storage::Global`）を受理し、初期化関数内の`pthread_exit`時は未実行状態へ戻して後続スレッドの再実行を許します。
 - 多次元可変長配列では、既定の内蔵Clang経路（`tmc-clang`）が配列からポインタへの暗黙変換を検出して行のバイト範囲を限定します。例えば`unsigned a[n][n]; unsigned *p = a[0];`で`p[n]`を読むと行外アクセスとして検出します。一方、`unsigned (*q)[n] = &a[0];`のような行アドレスの取得では配列全体の範囲を保つため行間移動できます。`TMC_CLANG=external`で外部Clangを直接使う場合は平坦化後のIRを受け取るため行境界は限定されません。ループや再帰には引き続き探索上限が適用されます。
 

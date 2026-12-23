@@ -851,13 +851,35 @@ inline std::map<string, Tokens> split(const Tokens &ts) {
 inline int check(const string &source, const std::vector<string> &entries, unsigned bound,
                  bool induction, bool stats, const fs::path &self,
                  const verdict::Policy &policy = {},
-                 std::vector<verdict::Record> *records = nullptr) {
+                 std::vector<verdict::Record> *records = nullptr, verdict::Journal *journal = nullptr) {
     auto funcs = split(lex(source));
     for (auto &name : entries)
         require(funcs.count(name));
     auto base = digest(read_file(self)) + digest(Z3_get_full_version()) +
                 (induction ? "induct" : "bounded") + std::to_string(bound);
     std::map<string, Report> results;
+    verdict::Reporter reporter{policy, records, journal};
+    std::map<string, verdict::Outcome> outcomes;
+    // Turn a finished report into a verdict, publishing its cache record when it passed.
+    auto settle = [&](const string &name, Report &r) {
+        verdict::Outcome out;
+        if (!r.trace.empty()) {
+            bool asUnknown = r.unwinding && policy.unwindAsUnknown;
+            out.status = asUnknown ? 124 : 10;
+            out.record = {name, asUnknown ? "UNKNOWN" : "FAIL", "native", false, "none", "reachable",
+                          r.unwinding ? "unwinding_assertion" : "assertion_violation", bound, r.trace};
+            out.text = asUnknown ? "UNKNOWN " + name + " (unwinding assertion)\n" : "FAIL " + name + '\n' + r.trace;
+            return out;
+        }
+        if (!r.hit) {
+            r.qualifier = r.vacuous ? "vacuous"
+                        : (induction && r.inducted > 0) ? "inductive"
+                        : "bounded, unwind=" + std::to_string(bound);
+            publish(fs::path(".tmc") / (r.key + ".native"),
+                    digest("safe:" + r.key + ":" + r.qualifier) + "\n" + r.qualifier + "\n");
+        }
+        return verdict::passOutcome(name, "native", r.hit, r.qualifier, policy);
+    };
     z3::context ctx;
     for (auto &[name, body] : funcs) {
         bool selected = std::find(entries.begin(), entries.end(), name) != entries.end();
@@ -887,49 +909,20 @@ inline int check(const string &source, const std::vector<string> &entries, unsig
         }
         if (!r.hit)
             Executor(body, ctx, r, selected, induction, bound).execute();
+        // Later functions may outlast the global deadline, so record this one before starting them.
+        if (selected && journal && journal->active()) {
+            auto &out = outcomes.emplace(name, settle(name, r)).first->second;
+            for (auto times = std::count(entries.begin(), entries.end(), name); times > 0; --times)
+                reporter.note(out);
+        }
     }
     int status = 0;
     for (auto &name : entries) {
         auto &r = results.at(name);
-        if (!r.trace.empty()) {
-            string reason = r.unwinding ? "unwinding_assertion" : "assertion_violation";
-            bool asUnknown = r.unwinding && policy.unwindAsUnknown;
-            if (asUnknown) {
-                if (!status)
-                    status = 124;
-            } else {
-                status = 10;
-            }
-            if (records)
-                records->push_back({name, asUnknown ? "UNKNOWN" : "FAIL", "native", false,
-                                    "none", "reachable", reason, bound, r.trace});
-            if (!policy.json) {
-                if (asUnknown)
-                    std::cout << "UNKNOWN " << name << " (unwinding assertion)\n";
-                else
-                    std::cout << "FAIL " << name << '\n' << r.trace;
-            }
-        } else {
-            if (!r.hit) {
-                r.qualifier = r.vacuous ? "vacuous"
-                            : (induction && r.inducted > 0) ? "inductive"
-                            : "bounded, unwind=" + std::to_string(bound);
-                publish(fs::path(".tmc") / (r.key + ".native"),
-                        digest("safe:" + r.key + ":" + r.qualifier) + "\n" + r.qualifier + "\n");
-            }
-            bool vacFail = r.qualifier == "vacuous" && policy.failOnVacuous;
-            if (vacFail)
-                status = 10;
-            if (records)
-                records->push_back(verdict::makePassRecord(name, "native", r.hit, r.qualifier,
-                                                           bound, policy.failOnVacuous));
-            if (!policy.json) {
-                if (vacFail)
-                    std::cout << "FAIL " << name << " (vacuous)\n";
-                else
-                    std::cout << (r.hit ? "HIT " : "PASS ") << name << " (" << r.qualifier << ")\n";
-            }
-        }
+        auto early = outcomes.find(name);
+        auto out = early == outcomes.end() ? settle(name, r) : early->second;
+        status = verdict::mergeStatus(status, out.status);
+        reporter.show(out, std::cout);
         if (stats)
             std::cerr << "native " << name << " queries=" << r.queries << " interval=" << r.intervals
                       << " simplified=" << r.simplified << " joins=" << r.joins

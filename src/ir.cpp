@@ -13,6 +13,7 @@
 #include "ir_bits.hpp"
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
+#include "ir_diag.hpp"
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/DebugInfo.h>
@@ -58,6 +59,7 @@ struct Frame {
     const Function *function;
     const Instruction *pc;
     const CallInst *caller;
+    const BasicBlock *origin = nullptr; // Predecessor of the current block, used only for diagnostics.
     std::map<const Value *, expr> values;
     std::map<const Value *, std::map<unsigned, expr>> aggPtrs;
     std::set<const Value *> undefValues;
@@ -153,6 +155,96 @@ class Machine {
     bool summarize(const BranchInst &branch);
     uint64_t calls = 0, returns = 0, ranges = 0;
     bool pointerHandles = false, combineReturns = true;
+    // Clang itself lowers va_arg where va_list is a struct (AAPCS64, SysV x86-64). va_start then publishes a list whose
+    // register areas are already exhausted, so every argument is read from the same contiguous area as the pointer ABI.
+    struct VaListAbi {
+        bool aggregate = false, supported = true;
+        unsigned size = 8, cursor = 0;
+        std::vector<std::pair<unsigned, uint32_t>> exhausted; // Register offsets that select the stack area.
+        std::vector<unsigned> saveAreas;                      // Unused register save area pointers.
+    } vaList;
+    static VaListAbi vaListAbi(const Triple &target) {
+        VaListAbi abi;
+        if (target.getArch() == Triple::UnknownArch || (target.isAArch64() && target.isOSDarwin()))
+            return abi;
+        abi.aggregate = true;
+        if (target.isAArch64() && !target.isOSWindows()) {
+            abi.size = 32;
+            abi.exhausted = {{24, 0}, {28, 0}};
+            abi.saveAreas = {8, 16};
+        } else if (target.getArch() == Triple::x86_64 && !target.isOSWindows()) {
+            abi.size = 24;
+            abi.cursor = 8;
+            abi.exhausted = {{0, 48}, {4, 176}};
+            abi.saveAreas = {16};
+        } else {
+            abi.supported = false;
+        }
+        return abi;
+    }
+    expr offsetPointer(const expr &p, uint64_t offset) {
+        return z3::concat(p.extract(127, 32), (p.extract(31, 0) + bv(offset, 32)).simplify()).simplify();
+    }
+    void checkVaList(const expr &list, bool read, bool write) {
+        need(vaList.supported, "unsupported va_list ABI for this target");
+        check(s.mem.valid(list, vaList.size, 8, write), "invalid va_list");
+        if (s.threads.workers.size() > 1)
+            access(list, vaList.size, read, write, false);
+    }
+    expr vaCursor(const expr &list) {
+        auto cursor = s.mem.load(offsetPointer(list, vaList.cursor), 8, true, [&](auto cond, auto why) { limit(cond, why); });
+        checkReadable(list);
+        return cursor;
+    }
+    // An ended list keeps its argument area but points past every possible size, so any later read is out of bounds.
+    void endVaList(const expr &list) {
+        writeMem(offsetPointer(list, vaList.cursor),
+                 z3::concat(vaCursor(list).extract(127, 32), bv(0xfffffff0u, 32)).simplify(), true);
+    }
+    expr inVarargArea(const expr &p) {
+        auto inside = ctx.bool_val(false);
+        s.mem.eachRegion(p, [&](unsigned i, const expr &match) {
+            if (s.varargTypes.count(uint64_t(i + 1)))
+                inside = inside || match;
+        });
+        return inside.simplify();
+    }
+    // Match the requested scalar against the slot recorded at the call site.
+    expr varargTypeMatches(const expr &p, Type *ty) {
+        unsigned kind = ty->isPointerTy() ? 2u : (ty->isFloatingPointTy() ? 1u : 0u), w = bits(ty);
+        auto off = p.extract(31, 0).simplify();
+        auto matches = ctx.bool_val(false);
+        s.mem.eachRegion(p, [&](unsigned i, const expr &match) {
+            auto it = s.varargTypes.find(uint64_t(i + 1));
+            if (it == s.varargTypes.end())
+                return;
+            for (size_t idx = 0; idx < it->second.size(); ++idx)
+                if (it->second[idx].first == kind && (kind == 2u || it->second[idx].second == w))
+                    matches = matches || (match && off == bv(idx * 8, 32));
+        });
+        return matches.simplify();
+    }
+    // Clang's lowering advances the stack cursor by the slot size before reading the argument.
+    void checkVaAdvance(const GEPOperator &gep) {
+        if (!vaList.aggregate || s.varargTypes.empty() || !gep.getSourceElementType()->isIntegerTy(8) ||
+            gep.getNumIndices() != 1)
+            return;
+        auto *step = dyn_cast<ConstantInt>(gep.getOperand(1));
+        if (!step || step->getValue().getSignificantBits() > 32 || !step->getValue().isStrictlyPositive())
+            return;
+        auto p = eval(gep.getPointerOperand());
+        auto inside = inVarargArea(p);
+        if (!inside.is_false())
+            check(!inside || s.mem.valid(p, unsigned(step->getZExtValue()), 1, false), "va_arg out of bounds");
+    }
+    // A scalar va_arg reads through the PHI joining Clang's register and stack paths; aggregates are copied instead.
+    void checkVaRead(const LoadInst &load, const expr &p) {
+        if (!vaList.aggregate || s.varargTypes.empty() || !isa<PHINode>(load.getPointerOperand()))
+            return;
+        auto inside = inVarargArea(p);
+        if (!inside.is_false())
+            check(!inside || varargTypeMatches(p, load.getType()), "va_arg type mismatch");
+    }
     Seen seen;
     unsigned alternatives = 0, revisits = 0, acquireSplits = 0;
     uint64_t scanBytes = 0, scanSummaries = 0;
@@ -362,8 +454,8 @@ class Machine {
         if (ordinal)
             out << "  iteration = " << model.eval(*ordinal,true) << "\n";
         if (current) {
-            if (auto loc = current->getDebugLoc())
-                out << loc->getFilename().str() << ":" << loc.getLine() << ":" << loc.getCol() << "\n";
+            if (auto *loc = sourceLocation(*current, s.frames.empty() ? nullptr : frame().origin))
+                out << loc->getFilename().str() << ":" << loc->getLine() << ":" << loc->getColumn() << "\n";
         }
         if (!s.threads.trace.empty()) {
             out << "  schedule: 0";
@@ -500,7 +592,9 @@ class Machine {
                 need(tlsSlots.count(g) && !s.frames.empty(), "unresolved thread-local");
                 return s.threads.workers.at(s.threads.active).tls.at(tlsSlots.at(g));
             }
-            need(globals.count(g), "unresolved global");
+            if (!globals.count(g))
+                throw std::domain_error("unresolved global: " + g->getName().str() +
+                                        " (declared but not defined; add its source with --unit FILE.c)");
             return globals.at(g);
         }
         if (auto *c = dyn_cast<ConstantExpr>(v)) {
@@ -769,7 +863,8 @@ class Machine {
                         types.emplace_back(3u, w);
                     }
                 } else {
-                    need(argTy->isIntegerTy() || argTy->isFloatingPointTy() || argTy->isPointerTy(),
+                    need((argTy->isIntegerTy() || argTy->isFloatingPointTy() || argTy->isPointerTy()) &&
+                             (!vaList.aggregate || argTy->isPointerTy() || bits(argTy) <= 64),
                          "unsupported vararg type");
                     unsigned kind = argTy->isPointerTy() ? 2u : (argTy->isFloatingPointTy() ? 1u : 0u);
                     types.emplace_back(kind, bits(argTy));
@@ -810,6 +905,7 @@ class Machine {
                 f.aggPtrs.erase(v);
         }
         f.pc = &*dest->getFirstNonPHIIt();
+        f.origin = from;
     }
     // When both straight-line arms reach a common join block, check safety separately before merging.
     // Exclude calls, lifetime changes, and loop entries/exits from this fast path.
@@ -1333,6 +1429,7 @@ class Machine {
                 combineReturns = false;
         }
         pointerHandles = m.getTargetTriple().isOSDarwin();
+        vaList = vaListAbi(m.getTargetTriple());
         loadGlobals(m);
         std::vector<expr> arguments;
         auto hasPointer = [](auto &self, Type *t) -> bool {
@@ -1762,8 +1859,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
                name == "__VERIFIER_error" || f.getIntrinsicID() == Intrinsic::trap) {
         check(ctx.bool_val(false), "assertion");
     } else if (f.getIntrinsicID() == Intrinsic::ubsantrap) {
-        check(ctx.bool_val(false),
-              "undefined behavior (UBSan " + std::to_string(concrete(a.at(0))) + ")");
+        check(ctx.bool_val(false), ubsanReason(concrete(a.at(0)), frame().origin));
     } else if (f.getIntrinsicID() == Intrinsic::stacksave) {
         need(a.empty() && privateStackSave(call),"observable stack save");
         ret(bv(stackToken(frame().dynamicLocals),128));
@@ -1854,26 +1950,28 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
     } else if (f.getIntrinsicID() == Intrinsic::vastart) {
         need(a.size() == 1 && width(a[0]) == 128 && frame().varargs.has_value(),
              "va_start outside variadic function");
-        check(s.mem.valid(a[0], 8, 8, true), "invalid va_list");
-        if (s.threads.workers.size() > 1)
-            access(a[0], 8, false, true, false);
-        writeMem(a[0], *frame().varargs, true);
+        checkVaList(a[0], false, true);
+        for (auto &[off, used] : vaList.exhausted)
+            writeMem(offsetPointer(a[0], off), bv(used, 32), false);
+        for (auto off : vaList.saveAreas)
+            writeMem(offsetPointer(a[0], off), bv(0, 128), true);
+        writeMem(offsetPointer(a[0], vaList.cursor), *frame().varargs, true);
     } else if (f.getIntrinsicID() == Intrinsic::vaend) {
         need(a.size() == 1 && width(a[0]) == 128, "va_end signature");
-        check(s.mem.valid(a[0], 8, 8, true), "invalid va_list");
-        if (s.threads.workers.size() > 1)
-            access(a[0], 8, false, true, false);
-        writeMem(a[0], bv(0, 128), true);
+        checkVaList(a[0], false, true);
+        if (vaList.aggregate)
+            endVaList(a[0]);
+        else
+            writeMem(a[0], bv(0, 128), true);
     } else if (f.getIntrinsicID() == Intrinsic::vacopy) {
         need(a.size() == 2 && width(a[0]) == 128 && width(a[1]) == 128, "va_copy signature");
-        check(s.mem.valid(a[1], 8, 8, false) && s.mem.valid(a[0], 8, 8, true), "invalid va_list");
-        if (s.threads.workers.size() > 1) {
-            access(a[1], 8, true, false, false);
-            access(a[0], 8, false, true, false);
-        }
-        auto cur = s.mem.load(a[1], 8, true, [&](auto cond, auto why) { limit(cond, why); });
-        checkReadable(a[1]);
-        writeMem(a[0], cur, true);
+        checkVaList(a[1], true, false);
+        checkVaList(a[0], false, true);
+        auto cur = vaCursor(a[1]);
+        if (vaList.aggregate)
+            transferMem(a[0], a[1], bv(vaList.size, 64), false);
+        else
+            writeMem(a[0], cur, true);
     } else if (rawName == "\01__tmc.freeze" || rawName == "__tmc.freeze") {
         need(a.size() == 1 && width(a[0]) == 128, "freeze signature");
         s.mem.object(a[0]).readonly = true;
@@ -2001,8 +2099,11 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
                 name.starts_with("nondet_")) && a.empty() &&
                (call.getType()->isIntegerTy() || call.getType()->isFloatingPointTy())) {
         ret(fresh(name.str(), bits(call.getType())));
-    } else
-        throw std::domain_error("external: " + name.str());
+    } else if (f.isIntrinsic())
+        throw std::domain_error("external: " + name.str() + " (unsupported intrinsic)");
+    else
+        throw std::domain_error("external: " + name.str() +
+                                " (not defined or modeled; add its source with --unit FILE.c)");
 }
 
 bool Machine::execute(bool inArm) {
@@ -2304,6 +2405,7 @@ bool Machine::execute(bool inArm) {
         } else {
             bool pointer = valTy->isPointerTy();
             auto w = bits(valTy), n = pointer ? 8 : (w + 7) / 8;
+            checkVaRead(*inst, p);
             check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
             if (s.mem.hasSetjmpClobbered())
                 check(!s.mem.isSetjmpClobbered(p), "read of non-volatile local modified before longjmp");
@@ -2408,6 +2510,7 @@ bool Machine::execute(bool inArm) {
             output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w));
         }
     } else if (auto *inst = dyn_cast<VAArgInst>(current)) {
+        need(!vaList.aggregate, "unsupported va_arg lowering for this target");
         auto ap = arg(0);
         check(s.mem.valid(ap, 8, 8, true), "invalid va_list");
         if (s.threads.workers.size() > 1)
@@ -2419,32 +2522,19 @@ bool Machine::execute(bool inArm) {
         bool pointer = ty->isPointerTy();
         unsigned w = bits(ty), n = pointer ? 8 : (w + 7) / 8;
         need(pointer || n <= 8, "wide va_arg type");
-        unsigned reqKind = pointer ? 2u : (ty->isFloatingPointTy() ? 1u : 0u);
-        auto off = cur.extract(31, 0).simplify();
-        auto typeOk = ctx.bool_val(false);
         bool unknownOrigin = false;
         s.mem.eachRegion(cur, [&](unsigned i, const expr &match) {
-            auto it = s.varargTypes.find(uint64_t(i + 1));
-            if (it == s.varargTypes.end()) {
-                if (possible(s.guard && match))
-                    unknownOrigin = true;
-                return;
-            }
-            auto slotOk = ctx.bool_val(false);
-            for (size_t idx = 0; idx < it->second.size(); ++idx) {
-                if (it->second[idx].first == reqKind &&
-                    (reqKind == 2u || it->second[idx].second == w))
-                    slotOk = slotOk || off == bv(idx * 8, 32);
-            }
-            typeOk = typeOk || (match && slotOk);
+            if (!s.varargTypes.count(uint64_t(i + 1)) && possible(s.guard && match))
+                unknownOrigin = true;
         });
         need(!unknownOrigin, "unknown va_list origin");
-        check(typeOk.simplify(), "va_arg type mismatch");
+        check(varargTypeMatches(cur, ty), "va_arg type mismatch");
         auto val = resize(s.mem.load(cur, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w);
         auto next = s.mem.advance(cur, bv(8, 128), [&](auto cond, auto why) { check(cond, why); });
         writeMem(ap, next, true);
         output(val);
     } else if (auto *inst = dyn_cast<GEPOperator>(current)) {
+        checkVaAdvance(*inst);
         output(address(*inst));
     } else if (auto *inst = dyn_cast<FCmpInst>(current)) {
         output(fpCompare(inst->getPredicate(), fp(arg(0)), fp(arg(1))));
@@ -2746,7 +2836,7 @@ bool Machine::execute(bool inArm) {
                 auto *failure = trap(inst->getSuccessor(positive ? 1 : 0));
                 need(next && failure,"invalid arm guard");
                 auto code = cast<ConstantInt>(failure->getArgOperand(0))->getZExtValue();
-                check(positive ? cond : !cond,"undefined behavior (UBSan " + std::to_string(code) + ")");
+                check(positive ? cond : !cond,ubsanReason(code,inst->getParent()));
                 enter(next,inst->getParent());
                 return true;
             }
@@ -2881,6 +2971,8 @@ int Program::driver(const string &name, std::ostream &out) {
              !module->getGlobalVariable("llvm.global_dtors"), "global constructors or destructors");
     // Trace post-link references, retaining targets referenced from function tables and global initializers.
     auto count = module->size();
+    // Static or inline entries are discardable; keep them alive so GlobalDCE cannot free the function verified below.
+    entry->setLinkage(GlobalValue::ExternalLinkage);
     internalizeModule(*module, [&](const GlobalValue &g) { return &g == entry; });
     ModuleAnalysisManager analyses;
     GlobalDCEPass().run(*module, analyses);

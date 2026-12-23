@@ -136,7 +136,8 @@ inline void writeStderrSafe(const std::string &msg) {
 }
 } // namespace tmc_budget
 
-inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(int, char **), bool isolate = false) {
+inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(int, char **), bool isolate = false,
+                      bool *timedOut = nullptr) {
     if (!timeout_ms && !isolate)
         return worker(argc, argv);
     using namespace std::chrono;
@@ -235,6 +236,8 @@ inline int supervised(unsigned timeout_ms, int argc, char **argv, int (*worker)(
             tmc_budget::stop(pid);
             if (sig)
                 return 128 + sig;
+            if (timedOut)
+                *timedOut = true;
             tmc_budget::writeStderrSafe("UNKNOWN timeout (" + std::to_string(timeout_ms) + " ms)\n");
             return 124;
         }

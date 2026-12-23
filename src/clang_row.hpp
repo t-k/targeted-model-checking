@@ -4,15 +4,19 @@
 #include <clang/AST/Attr.h>
 #include <clang/AST/Decl.h>
 #include <clang/AST/Expr.h>
+#include <clang/AST/GlobalDecl.h>
 #include <clang/AST/Stmt.h>
 #include <clang/AST/Type.h>
 #include <clang/Basic/Builtins.h>
 #include <clang/Basic/Diagnostic.h>
 #include <clang/CodeGen/CodeGenAction.h>
+#include <clang/CodeGen/ModuleBuilder.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/MultiplexConsumer.h>
 #include <llvm/ADT/SmallPtrSet.h>
+#include <algorithm>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace tmc {
@@ -467,8 +471,24 @@ class RowBoundsRewriter {
 
 class RowBoundsConsumer : public clang::ASTConsumer {
     std::unique_ptr<RowBoundsRewriter> rewriter;
+    const std::vector<std::string> &entries;
+    clang::CodeGenerator *codegen;
 
   public:
+    RowBoundsConsumer(const std::vector<std::string> &names, clang::CodeGenerator *generator)
+        : entries(names), codegen(generator) {}
+    // Clang drops static functions nobody references; request the ones selected as verification entries.
+    void HandleTranslationUnit(clang::ASTContext &ctx) override {
+        if (!codegen || ctx.getDiagnostics().hasErrorOccurred())
+            return;
+        for (clang::Decl *d : ctx.getTranslationUnitDecl()->decls()) {
+            auto *fd = llvm::dyn_cast<clang::FunctionDecl>(d);
+            if (fd && fd->isThisDeclarationADefinition() && fd->getIdentifier() &&
+                fd->getFormalLinkage() == clang::Linkage::Internal &&
+                std::find(entries.begin(), entries.end(), fd->getName()) != entries.end())
+                codegen->GetAddrOfGlobal(clang::GlobalDecl(fd), false);
+        }
+    }
     void Initialize(clang::ASTContext &ctx) override {
         rewriter = std::make_unique<RowBoundsRewriter>(ctx);
     }
@@ -486,6 +506,11 @@ class RowBoundsConsumer : public clang::ASTConsumer {
 };
 
 class RowEmitBCAction : public clang::EmitBCAction {
+    std::vector<std::string> entries;
+
+  public:
+    explicit RowEmitBCAction(std::vector<std::string> names) : entries(std::move(names)) {}
+
   protected:
     std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(clang::CompilerInstance &ci,
                                                           llvm::StringRef inFile) override {
@@ -493,7 +518,7 @@ class RowEmitBCAction : public clang::EmitBCAction {
         if (!codegen)
             return nullptr;
         std::vector<std::unique_ptr<clang::ASTConsumer>> consumers;
-        consumers.push_back(std::make_unique<RowBoundsConsumer>());
+        consumers.push_back(std::make_unique<RowBoundsConsumer>(entries, getCodeGenerator()));
         consumers.push_back(std::move(codegen));
         return std::make_unique<clang::MultiplexConsumer>(std::move(consumers));
     }

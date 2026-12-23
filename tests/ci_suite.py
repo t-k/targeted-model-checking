@@ -16,6 +16,11 @@ TESTS = [
     "tests/cprover_contracts.py",
     "tests/advanced_c.py",
     "tests/diff_fuzz.py",
+    "tests/varargs.py",
+    "tests/vprintf.py",
+    "tests/static_entry.py",
+    "tests/partial_results.py",
+    "tests/diagnostics.py",
 ]
 
 

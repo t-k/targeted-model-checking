@@ -1,11 +1,14 @@
 #include "clang_row.hpp"
+#include "cprover_contracts.hpp"
 #include "ir_entry.hpp"
 #include "ir_identity.hpp"
 #include "watchdog.hpp"
 #include <clang/Driver/Compilation.h>
 #include <clang/Driver/Driver.h>
 #include <clang/Frontend/CompilerInstance.h>
+#include <clang/Frontend/TextDiagnosticPrinter.h>
 #include "ir_batch.hpp"
+#include "verdict_json.hpp"
 #include <clang/CodeGen/CodeGenAction.h>
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/VirtualFileSystem.h>
@@ -18,11 +21,13 @@
 #include <sstream>
 
 // Let Clang resolve the target, SDK, header search order, and diagnostic options.
-static bool compile(std::vector<const char *> args, bool summary) {
+// Diagnostics go to a per-unit stream so that parallel translations never interleave their output.
+static bool compile(std::vector<const char *> args, bool summary, const std::vector<string> &entries,
+                    llvm::raw_ostream &log) {
     auto path = std::filesystem::canonical(args.front()).string();
     clang::DiagnosticOptions opts;
     auto fs = llvm::vfs::getRealFileSystem();
-    auto diag = clang::CompilerInstance::createDiagnostics(*fs, opts);
+    auto diag = clang::CompilerInstance::createDiagnostics(*fs, opts, new clang::TextDiagnosticPrinter(log, opts));
     clang::driver::Driver driver(path, llvm::sys::getDefaultTargetTriple(), *diag);
     std::unique_ptr<clang::driver::Compilation> jobs(driver.BuildCompilation(args));
     if (!jobs || diag->hasErrorOccurred() || jobs->getJobs().size() != 1)
@@ -53,11 +58,12 @@ static bool compile(std::vector<const char *> args, bool summary) {
     }
     clang::CompilerInstance instance(inv);
     instance.createVirtualFileSystem(fs);
-    instance.createDiagnostics();
+    instance.createDiagnostics(new clang::TextDiagnosticPrinter(log, instance.getDiagnosticOpts()));
+    instance.setVerboseOutputStream(log);
     // Use a separate LLVMContext per input without reparsing global command-line options.
     if (inv->getFrontendOpts().ProgramAction!=clang::frontend::EmitBC)
         return false;
-    tmc::RowEmitBCAction emit;
+    tmc::RowEmitBCAction emit(summary ? std::vector<string>{} : entries);
     return instance.ExecuteAction(emit) && !instance.getDiagnostics().hasErrorOccurred();
 }
 
@@ -107,24 +113,42 @@ int main(int argc, char **argv) try {
     auto workers = ir::workers(units,mode && string_view(mode)=="serial");
     if (string_view(argv[2])=="1")
         std::cerr << "clang workers=" << workers << '\n';
+    std::vector<string> names;
+    for (int i=end; i<argc; i+=2)
+        names.emplace_back(argv[i]);
+    std::vector<string> diagnostics(units);
     auto translate = [&](int i) {
         auto args = base;
         bool summary = common && i==end-2;
         if (summary)
             args.resize(common);
         args.insert(args.end(), {"-o", argv[i+1], "-x", "c", argv[i]});
-        return compile(args,summary);
+        string text;
+        llvm::raw_string_ostream log(text);
+        log.enable_colors(true); // Emitted only when the driver decided that stderr shows colors.
+        bool success = compile(args,summary,names,log);
+        diagnostics[(i-start)/2] = ir::presentDiagnostics(text,!success);
+        return success;
+    };
+    // Report in input order regardless of completion order.
+    auto report = [&] {
+        for (auto &text : diagnostics)
+            std::cerr << text;
     };
     if (workers==1) {
         for (int i=start; i<end; i+=2)
-            if (!translate(i))
+            if (!translate(i)) {
+                report();
                 return 2;
+            }
+        report();
     } else {
         llvm::StdThreadPool pool(llvm::hardware_concurrency(workers));
         std::vector<std::shared_future<bool>> tasks;
         for (int i=start; i<end; i+=2)
             tasks.push_back(pool.async([&,i] { return translate(i); }));
         pool.wait();
+        report();
         for (auto &task : tasks)
             if (!task.get())
                 return 2;
@@ -138,6 +162,17 @@ int main(int argc, char **argv) try {
     size_t entryCount = static_cast<size_t>((argc - end) / 2);
     std::vector<int> statuses(entryCount, -1);
     std::vector<string> outputs(entryCount);
+    // Under a global deadline the supervisor may stop this process at any time, so hand over each reply as soon as it
+    // is complete. Otherwise replies appear only after every entry finished cleanly.
+    const char *progress = getenv(verdict::Journal::variable);
+    bool streaming = progress && *progress;
+    auto reply = [&](size_t idx) {
+        return statuses[idx] == -1 ? outputs[idx] : std::to_string(statuses[idx]) + "\n" + outputs[idx];
+    };
+    auto stream = [&](size_t idx) {
+        if (streaming)
+            publish(argv[end + 2 * idx + 1], reply(idx));
+    };
     std::vector<size_t> pending;
     for (size_t idx = 0; idx < entryCount; ++idx) {
         const char *entry = argv[end + 2 * idx];
@@ -145,6 +180,7 @@ int main(int argc, char **argv) try {
             if (verbose)
                 std::cerr << "clang cached " << entry << '\n';
             outputs[idx] = string("CACHED ") + entry + "\n";
+            stream(idx);
         } else {
             pending.push_back(idx);
         }
@@ -166,9 +202,10 @@ int main(int argc, char **argv) try {
             for (size_t idx : pending) {
                 std::ostringstream text;
                 statuses[idx] = program.runEntry(argv[end + 2 * idx], text);
+                outputs[idx] = text.str();
+                stream(idx);
                 if (statuses[idx] == 2)
                     return 2;
-                outputs[idx] = text.str();
             }
         }
     } else {
@@ -195,6 +232,7 @@ int main(int argc, char **argv) try {
                     int st = program.runEntry(argv[end + 2 * idx], text);
                     statuses[idx] = st;
                     outputs[idx] = text.str();
+                    stream(idx);
                     if (st == 2) {
                         fatal.store(true, std::memory_order_relaxed);
                         break;
@@ -208,14 +246,11 @@ int main(int argc, char **argv) try {
         if (fatal.load(std::memory_order_relaxed))
             return 2;
     }
-    for (size_t idx = 0; idx < entryCount; ++idx) {
-        std::ofstream report(argv[end + 2 * idx + 1], std::ios::binary);
-        report.exceptions(std::ios::failbit | std::ios::badbit);
-        if (statuses[idx] == -1)
-            report << outputs[idx];
-        else
-            report << statuses[idx] << '\n' << outputs[idx];
-        report.close();
+    for (size_t idx = 0; !streaming && idx < entryCount; ++idx) {
+        std::ofstream file(argv[end + 2 * idx + 1], std::ios::binary);
+        file.exceptions(std::ios::failbit | std::ios::badbit);
+        file << reply(idx);
+        file.close();
     }
     return 0;
 } catch (const std::exception &e) {

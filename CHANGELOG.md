@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `vsnprintf`/`vsprintf` (and `__vsnprintf_chk`/`__vsprintf_chk`) share the `snprintf` model, so `va_list` formatting wrappers with concrete formats and arguments can be verified.
+- Linux `va_list` support: `va_start`/`va_arg`/`va_end`/`va_copy` now model the AAPCS64 and x86-64 SysV struct layouts in addition to the Darwin pointer layout.
+- `--help` prints a complete reference (all options and exit codes) on stdout.
+- Regression suites `tests/static_entry.py`, `tests/partial_results.py`, `tests/vprintf.py`, and `tests/diagnostics.py`, wired into `tests/ci_suite.py` together with `tests/varargs.py`.
+
+### Changed
+
+- **`--timeout-ms` keeps finished results**: verdicts and cache records of completed entries survive the global timeout in text and JSON output. Unfinished entries are listed as `UNKNOWN` with reason `timeout`, and exit codes follow the normal precedence, so a found `FAIL` now exits `10` instead of `124`. The JSON report still carries the top-level `error` for global timeouts, now alongside populated `entries`.
+- **`--engine auto` without CBMC**: a missing `cbmc` or `cadical` no longer aborts the run with exit `2`; the independent `UNKNOWN` results stand and one note is printed on stderr. Explicit `--engine cbmc`/`smt` and `--cbmc` still exit `2`.
+- UBSan traps are reported by name with a real source line (for example `undefined behavior: signed integer overflow in addition (UBSan 0)`); `--unsigned-overflow-check` findings read `unsigned integer overflow in ...` and are no longer labelled undefined behavior.
+- `unresolved global`, `external`, and `unsupported pthread operation` results name the symbol, suggest `--unit` where it helps, and use the JSON reason `unsupported`.
+- Command-line errors name the offending argument, options placed after the input file are explained, and unreadable files are reported by path.
+
+### Fixed
+
+- Verifying a `static` function directly no longer crashes with a use-after-free when global DCE drops the entry, and unreferenced `static` functions can be verified with the built-in Clang.
+- Clang diagnostics from units compiled in parallel are printed per unit instead of interleaved.
+- Unsupported function contracts (`__CPROVER_requires`/`__CPROVER_ensures`/`__CPROVER_assigns`) produce one clear diagnostic instead of a cascade of syntax errors.
+
 ## [0.10.0] - 2026-12-22
 
 ### Added

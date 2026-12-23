@@ -1,7 +1,15 @@
 #pragma once
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <optional>
 #include <ostream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,6 +34,107 @@ struct Record {
     std::string reason;       // canonical machine-readable reason
     unsigned unwindBound = 8;
     std::string detail;       // optional trace or diagnostic message
+};
+
+// Across entries: error (2) > FAIL (10) > UNKNOWN (124) > PASS (0).
+inline int mergeStatus(int a, int b) {
+    auto rank = [](int status) { return status == 2 ? 3 : status == 10 ? 2 : status == 124 ? 1 : 0; };
+    return rank(b) > rank(a) ? b : a;
+}
+
+// A finished entry: its contribution to the exit code, its JSON record, and its text report.
+struct Outcome {
+    int status = 0;
+    Record record;
+    std::string text;
+
+    std::vector<std::string> encode() const {
+        return {std::to_string(status), record.entry, record.verdict, record.engine, record.cached ? "1" : "0",
+                record.proofMethod, record.reachability, record.reason, std::to_string(record.unwindBound),
+                record.detail, text};
+    }
+    static std::optional<Outcome> decode(const std::vector<std::string> &f) {
+        if (f.size() != 11)
+            return std::nullopt;
+        Outcome out;
+        out.status = std::atoi(f[0].c_str());
+        out.record = {f[1], f[2], f[3], f[4] == "1", f[5], f[6], f[7],
+                      static_cast<unsigned>(std::strtoul(f[8].c_str(), nullptr, 10)), f[9]};
+        out.text = f[10];
+        return out;
+    }
+};
+
+// Append-only event log written by the worker and read by its supervisor after a global timeout.
+// Length-prefixed framing lets the reader ignore an event cut short when the worker is killed.
+class Journal {
+    int fd = -1;
+
+    static std::string field(const std::string &value) { return std::to_string(value.size()) + ":" + value; }
+    static std::optional<std::string> take(const std::string &data, size_t &pos) {
+        auto colon = data.find(':', pos);
+        if (colon == std::string::npos || colon == pos || colon - pos > 12 ||
+            data.find_first_not_of("0123456789", pos) != colon)
+            return std::nullopt;
+        auto size = std::stoull(data.substr(pos, colon - pos));
+        if (size > data.size() - colon - 1)
+            return std::nullopt;
+        pos = colon + 1 + size;
+        return data.substr(colon + 1, size);
+    }
+
+  public:
+    static constexpr const char *variable = "TMC_PROGRESS_FILE";
+
+    Journal() = default;
+    Journal(const Journal &) = delete;
+    Journal &operator=(const Journal &) = delete;
+    ~Journal() {
+        if (fd >= 0)
+            ::close(fd);
+    }
+    // Journaling is active only when the supervisor enforces a global deadline.
+    void openFromEnvironment() {
+        const char *path = std::getenv(variable);
+        if (!path || !*path)
+            return;
+        fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (fd < 0)
+            throw std::runtime_error("cannot open progress file");
+    }
+    bool active() const { return fd >= 0; }
+    void append(const std::string &tag, const std::vector<std::string> &values) const {
+        if (!active())
+            return;
+        auto body = field(tag);
+        for (const auto &value : values)
+            body += field(value);
+        auto frame = field(body);
+        for (size_t at = 0; at < frame.size();) {
+            auto n = ::write(fd, frame.data() + at, frame.size() - at);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                throw std::runtime_error("cannot write progress file");
+            at += static_cast<size_t>(n);
+        }
+    }
+    static std::vector<std::vector<std::string>> read(const std::string &path) {
+        std::ifstream in(path, std::ios::binary);
+        std::string data((std::istreambuf_iterator<char>(in)), {});
+        std::vector<std::vector<std::string>> events;
+        size_t pos = 0;
+        while (auto body = take(data, pos)) {
+            std::vector<std::string> values;
+            size_t at = 0;
+            while (auto value = take(*body, at))
+                values.push_back(std::move(*value));
+            if (at != body->size() || values.empty())
+                break;
+            events.push_back(std::move(values));
+        }
+        return events;
+    }
 };
 
 inline std::string jsonEscape(std::string_view s) {
@@ -167,6 +276,10 @@ inline std::string extractIrUnknownDetail(std::string_view report, std::string_v
 }
 
 inline std::string classifyIrUnknownReason(std::string_view detail) {
+    // Symbol names in these messages may themselves contain words such as "limit" or "timeout".
+    for (std::string_view prefix : {"external:", "unresolved global:", "unsupported"})
+        if (detail.substr(0, prefix.size()) == prefix)
+            return "unsupported";
     if (detail.find("timeout") != std::string_view::npos)
         return "timeout";
     if (detail.find("limit") != std::string_view::npos || detail.find("budget") != std::string_view::npos)
@@ -275,6 +388,45 @@ inline std::string formatJson(const Policy &policy, int exitCode,
     }
     buf += "]}\n";
     return buf;
+}
+
+// Publish finished entries to the selected output, the JSON record list, and the timeout journal.
+struct Reporter {
+    const Policy &policy;
+    std::vector<Record> *records = nullptr;
+    Journal *journal = nullptr;
+
+    void note(const Outcome &outcome) const {
+        if (journal)
+            journal->append("done", outcome.encode());
+    }
+    void show(const Outcome &outcome, std::ostream &out) const {
+        if (records)
+            records->push_back(outcome.record);
+        if (!policy.json)
+            out << outcome.text;
+        if (journal && journal->active()) {
+            out.flush();
+            journal->append("printed", {outcome.record.entry});
+        }
+    }
+    void finish(const Outcome &outcome, std::ostream &out) const {
+        note(outcome);
+        show(outcome, out);
+    }
+};
+
+inline Outcome passOutcome(const std::string &entry, const std::string &engine, bool cached,
+                           const std::string &qualifier, const Policy &policy) {
+    Outcome out;
+    out.record = makePassRecord(entry, engine, cached, qualifier, policy.unwindBound, policy.failOnVacuous);
+    if (qualifier == "vacuous" && policy.failOnVacuous && engine != "cbmc" && engine != "smt") {
+        out.status = 10;
+        out.text = "FAIL " + entry + " (vacuous)\n";
+    } else {
+        out.text = (cached ? "HIT " : "PASS ") + entry + (qualifier.empty() ? "" : " (" + qualifier + ")") + "\n";
+    }
+    return out;
 }
 
 inline void emitJson(std::ostream &out, const Policy &policy, int exitCode,

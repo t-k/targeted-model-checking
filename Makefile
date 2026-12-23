@@ -25,7 +25,7 @@ build:
 build/tmc-prove: proof/contract.sh | build
 	cp $< $@
 
-build/tmc: src/tmc.cpp src/ir_driver.hpp src/verdict_json.hpp src/cprover_contracts.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/watchdog.hpp src/backend.hpp | build build/tmc-prove
+build/tmc: src/tmc.cpp src/ir_driver.hpp src/progress.hpp src/verdict_json.hpp src/cprover_contracts.hpp src/ir_batch.hpp src/ir_identity.hpp src/ir_cache.hpp src/common.hpp src/contract.hpp src/pal_parser.hpp src/pulse_cache.hpp src/native.hpp src/ir_witness.hpp src/native_switch.inc src/native_array.inc src/native_grid.inc src/array.hpp src/grid.hpp src/trip.hpp src/budget.hpp src/watchdog.hpp src/backend.hpp | build build/tmc-prove
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DLLVM_ROOT='"$(LLVM_ROOT)"' $< $(LDLIBS) -lz3 -o $@
 
 build/reuse.o: src/reuse.c | build
@@ -229,7 +229,7 @@ build/tmc build/ir.o: src/quotient.hpp
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop build/array build/grid: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_diag.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp src/watchdog.hpp build/ir.o
@@ -243,7 +243,7 @@ endif
 endif
 CLANG_LINK ?= shared
 
-build/clang.o: src/clang.cpp src/clang_row.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp src/watchdog.hpp | build
+build/clang.o: src/clang.cpp src/clang_row.hpp src/cprover_contracts.hpp src/verdict_json.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp src/watchdog.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 # Do not reuse an existing output solely by timestamp if the link mode changed within the same second.
@@ -368,6 +368,10 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/advanced_c.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/stdlib.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/varargs.py
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/vprintf.py
+	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/static_entry.py
+	python3 tests/partial_results.py
+	python3 tests/diagnostics.py
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/rwlock.py
 	python3 tests/flex.py
 	python3 tests/resize.py
@@ -487,6 +491,9 @@ sanitize-ir: build/tmc
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/advanced_c.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/stdlib.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/varargs.py
+	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/vprintf.py
+	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/static_entry.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/diagnostics.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/rwlock.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py

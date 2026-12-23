@@ -213,7 +213,8 @@ with tempfile.TemporaryDirectory() as temp:
     blocked.write_text('#include "pending.h"\n')
     args=[bin_dir/"tmc","--engine","llvm","--timeout-ms","500","--stats","--unit",blocked,src,"check"]
     p=run(args,cwd=work,capture_output=True,timeout=10,env=dict(os.environ,TMC_CLANG="batch"))
-    assert p.returncode==124 and b"UNKNOWN timeout" in p.stderr and not p.stdout,p
+    assert p.returncode==124 and b"UNKNOWN timeout" in p.stderr,p
+    assert p.stdout==b"UNKNOWN check (global timeout exceeded)\n",p
     assert b"clang workers=2" in p.stderr and not list((work/".tmc").iterdir()),p
 print("Interrupted parallel translation left no cache entries")
 

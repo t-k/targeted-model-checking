@@ -1,12 +1,20 @@
-"""Cross-check variadic functions (va_start/va_arg/va_end/va_copy, va_list passing, and bounds violations) against CBMC."""
+"""Cross-check variadic functions (va_start/va_arg/va_end/va_copy, va_list passing, and bounds violations) against CBMC.
+
+Every case also runs on code compiled for Linux arm64 (AAPCS64) and x86-64 (SysV), where va_list is a struct.
+"""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+
+import cross_target
 
 root = Path(__file__).resolve().parents[1]
 tmc = Path(os.environ.get("TMC_IR_TEST", root / "build/tmc")).resolve()
 decl = '#include <stdarg.h>\n#define A(x) __CPROVER_assert((x), "varargs")\n'
+
+HAS_CBMC = shutil.which("cbmc") is not None
 
 def check(source, code=0, reason="", reference=True):
     with tempfile.TemporaryDirectory() as tmp:
@@ -18,14 +26,21 @@ def check(source, code=0, reason="", reference=True):
         output = p.stdout + p.stderr
         assert p.returncode == code and reason in output, (source, p.returncode, output)
         assert {0: "PASS check", 10: "Trace for check", 124: "UNKNOWN"}[code] in output, output
-        if reference:
+        for target in cross_target.LINUX_TARGETS:
+            rc, out = cross_target.verify(decl + source, target, tmp)
+            assert rc == code and reason in out, (target, source, rc, out)
+        if reference and HAS_CBMC:
             r = subprocess.run(["cbmc", path, "--function", "check", "--unwind", "8",
                                 "--unwinding-assertions", "--slice-formula"],
                                cwd=tmp, text=True, capture_output=True, timeout=30)
             assert r.returncode == code, (source, r.returncode, r.stdout[-800:], r.stderr)
         return output
 
-rows = (root / "build/varargs.tsv").read_text().splitlines()[1:]
+model, seed = root / "tests/varargs.pict", root / "tests/varargs.seed.tsv"
+if shutil.which("pict"):
+    rows = subprocess.check_output(["pict", model, f"/e:{seed}"], text=True).splitlines()[1:]
+else:
+    rows = seed.read_text().splitlines()[1:]
 for row in rows:
     kind, op, outcome = row.split()
     fail = outcome == "fail"
@@ -234,8 +249,11 @@ void check(int b) { double v = sym_ok(b, 1.5, 2.5); A(v == ((b & 1) ? 2.5 : 1.5)
 # Symbolically select between two va_list objects from separate variadic calls and detect a type mismatch on one side.
 check("""
 double pick_two(int b, va_list a, va_list c) {
-    va_list *p = (b & 1) ? &a : &c;
-    return va_arg(*p, double);
+    va_list l[2];
+    va_copy(l[0], c); va_copy(l[1], a);
+    double v = va_arg(l[b & 1], double);
+    va_end(l[1]); va_end(l[0]);
+    return v;
 }
 double outer2(int b, va_list a, ...) {
     va_list c; va_start(c, a);
@@ -250,3 +268,71 @@ double outer1(int b, ...) {
 void check(int b) { (void)outer1(b, 7); }
 """, 10, "va_arg type mismatch", reference=False)
 print("Varargs lifetime and empty bounds checks passed")
+
+# More arguments than either ABI passes in registers, mixing both register classes.
+MANY = """
+double mix(int n, ...) {
+    va_list ap; va_start(ap, n);
+    double s = 0;
+    for (int i = 0; i < n; ++i) { s += va_arg(ap, int); s += va_arg(ap, double); }
+    va_end(ap); return s;
+}
+void check(void) {
+    A(mix(12, 1, .5, 2, .5, 3, .5, 4, .5, 5, .5, 6, .5, 7, .5, 8, .5, 9, .5, 10, .5, 11, .5, 12, .5) == %s);
+}
+"""
+def check_unwound(source, code):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "va.c"
+        path.write_text(decl + source)
+        p = subprocess.run([tmc, "--engine", "independent", "--unwind", "16", path, "check"], cwd=tmp, text=True,
+                           capture_output=True, timeout=60)
+        assert p.returncode == code, p
+check_unwound(MANY % "84.0", 0)
+check_unwound(MANY % "85.0", 10)
+WIDE = """
+double wide(int n, ...) {
+    va_list ap; va_start(ap, n);
+    double s = 0;
+    for (int i = 0; i < 6; ++i) { s += va_arg(ap, long); s += va_arg(ap, double); }
+    s += va_arg(ap, long); s += va_arg(ap, long); s += va_arg(ap, long); s += va_arg(ap, long);
+    va_end(ap); return s;
+}
+void check(void) { A(wide(0, 1l, .5, 2l, .5, 3l, .5, 4l, .5, 5l, .5, 6l, .5, 7l, 8l, 9l, 10l) == %s); }
+"""
+check(WIDE % "58.0", 0, reference=False)
+check(WIDE % "59.0", 10, "assertion", reference=False)
+
+# Aggregates small enough for registers, homogeneous floating-point, and passed in memory.
+STRUCTS = """
+struct small { int v; }; struct pair { long a; int *p; }; struct hfa { double x, y; }; struct big { long v[5]; };
+long take(int n, ...) {
+    va_list ap; va_start(ap, n);
+    struct small s = va_arg(ap, struct small);
+    struct pair p = va_arg(ap, struct pair);
+    struct hfa h = va_arg(ap, struct hfa);
+    struct big b = va_arg(ap, struct big);
+    int last = va_arg(ap, int);
+    va_end(ap);
+    return s.v + p.a + *p.p + (long)(h.x + h.y) + b.v[4] + last;
+}
+void check(int x) {
+    __CPROVER_assume(x >= 0 && x < 100);
+    struct small s = {1}; struct pair p = {2, &x}; struct hfa h = {1.5, 2.5}; struct big b = {{0, 0, 0, 0, 5}};
+    A(take(0, s, p, h, b, 6) == x + %d);
+}
+"""
+check(STRUCTS % 18, 0, reference=False)
+check(STRUCTS % 19, 10, "assertion", reference=False)
+
+# A list must not outlive the variadic call it belongs to.
+check("""
+va_list *leak(va_list *out, int n, ...) { va_start(*out, n); return out; }
+void check(void) { va_list ap; leak(&ap, 1, 42); (void)va_arg(ap, int); }
+""", 10, "va_arg out of bounds", reference=False)
+# int and long differ even though both occupy one slot.
+check("""
+long widen(int n, ...) { va_list ap; va_start(ap, n); long v = va_arg(ap, long); va_end(ap); return v; }
+void check(void) { (void)widen(1, 7); }
+""", 10, "va_arg type mismatch", reference=False)
+print("Register exhaustion, aggregate, and escaped va_list checks passed on all ABIs")

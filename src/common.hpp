@@ -28,8 +28,20 @@ inline string digest(string_view data) {
     return result;
 }
 
+// Stay an ios_base::failure for callers that treat unreadable files as absent, but name the file.
+class OpenError : public std::ios_base::failure {
+    string message;
+
+  public:
+    explicit OpenError(const fs::path &path)
+        : failure("cannot open file"), message("cannot open file: " + path.string()) {}
+    const char *what() const noexcept override { return message.c_str(); }
+};
+
 inline string read_file(const fs::path &path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in)
+        throw OpenError(path);
     in.exceptions(std::ios::failbit | std::ios::badbit);
     string data(static_cast<size_t>(in.tellg()), 0);
     in.seekg(0);
@@ -88,6 +100,7 @@ inline fs::path program(const string &name) {
 
 struct Streams {
     int in = -1, out = -1;
+    fs::path err = {}; // Redirect stderr to this file when set.
 };
 
 inline pid_t launch(const std::vector<string> &args, const fs::path &output, const fs::path &input = {}, Streams streams = {}) {
@@ -106,6 +119,8 @@ inline pid_t launch(const std::vector<string> &args, const fs::path &output, con
         if (streams.out >= 0) {
             if (dup2(streams.out, STDOUT_FILENO)<0) _exit(126);
         } else if (!freopen(output.c_str(), "wb", stdout))
+            _exit(126);
+        if (!streams.err.empty() && !freopen(streams.err.c_str(), "wb", stderr))
             _exit(126);
         execv(argv[0], argv.data());
         _exit(127);
