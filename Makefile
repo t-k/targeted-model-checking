@@ -147,6 +147,17 @@ proof: all core-check pal-cache | build
 	tla2tools -metadir build/threadscan-states proof/ThreadScan.tla
 	tla2tools -metadir build/publication-states proof/Publication.tla
 	tla2tools -metadir build/forward-states proof/Forward.tla
+	sh proof/negative.sh Forward ForwardOverlapBug "Invariant Safe is violated"
+	sh proof/negative.sh Forward ForwardUnknownBug "Invariant Safe is violated"
+	sh proof/negative.sh Forward ForwardJoinBug "Invariant Safe is violated"
+	tla2tools -metadir build/spuriouswake-states proof/SpuriousWake.tla
+	tla2tools -metadir build/spuriouswake-zero-states -config proof/SpuriousWakeZero.cfg proof/SpuriousWake.tla
+	sh proof/negative.sh SpuriousWake SpuriousWakeIfBug "Invariant Safe is violated"
+	sh proof/negative.sh SpuriousWake SpuriousWakePruneBug "Deadlock reached"
+	tla2tools -metadir build/statetable-states proof/StateTable.tla
+	sh proof/negative.sh StateTable StateTableBug "Invariant Safe is violated"
+	tla2tools -metadir build/entrypool-states proof/EntryPool.tla
+	sh proof/negative.sh EntryPool EntryPoolBug "Invariant Safe is violated"
 	tla2tools -metadir build/condition-states proof/Condition.tla
 	tla2tools -metadir build/rwlock-states proof/RwLock.tla
 	tla2tools -metadir build/timedwait-states proof/TimedWait.tla
@@ -229,7 +240,7 @@ build/tmc build/ir.o: src/quotient.hpp
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop build/array build/grid: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_diag.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_diag.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_witness.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_region.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp src/watchdog.hpp build/ir.o
@@ -243,7 +254,7 @@ endif
 endif
 CLANG_LINK ?= shared
 
-build/clang.o: src/clang.cpp src/clang_row.hpp src/cprover_contracts.hpp src/verdict_json.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp src/watchdog.hpp | build
+build/clang.o: src/clang.cpp src/entry_pool.hpp src/clang_row.hpp src/cprover_contracts.hpp src/verdict_json.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp src/watchdog.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 # Do not reuse an existing output solely by timestamp if the link mode changed within the same second.
@@ -309,6 +320,9 @@ build/ir_loop: tests/ir_loop.cpp src/ir_loop.hpp | build
 build/witness: tests/witness.cpp src/ir_witness.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
+build/entry_pool: tests/entry_pool.cpp src/entry_pool.hpp src/watchdog.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
 build/valid: tests/valid.cpp src/ir_memory.hpp src/ir_forward.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
@@ -321,7 +335,7 @@ build/linear: tests/linear.cpp src/linear.hpp src/generated/TmcCore.h | build
 build/quotient: tests/quotient.cpp src/quotient.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
-test-ir: all build/stack build/linear build/quotient build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float
+test-ir: all build/stack build/linear build/quotient build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float build/entry_pool
 	build/stack
 	build/linear
 	build/quotient
@@ -372,6 +386,12 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/static_entry.py
 	python3 tests/partial_results.py
 	python3 tests/diagnostics.py
+	python3 tests/state_dedup.py
+	python3 tests/heap_sync.py
+	python3 tests/const_table.py
+	python3 tests/short_circuit.py
+	python3 tests/parallel_entries.py
+	build/entry_pool
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/rwlock.py
 	python3 tests/flex.py
 	python3 tests/resize.py
@@ -494,6 +514,13 @@ sanitize-ir: build/tmc
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/vprintf.py
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/static_entry.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/diagnostics.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/state_dedup.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/heap_sync.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/const_table.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/short_circuit.py
+	TMC_IR_TEST=build/san-ir/tmc python3 tests/parallel_entries.py
+	$(CXX) $(CXXFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc tests/entry_pool.cpp -o build/san-ir/entry_pool
+	build/san-ir/entry_pool
 	LLVM_ROOT="$(LLVM_ROOT)" TMC_IR_TEST=build/san-ir/tmc python3 tests/rwlock.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/flex.py
 	TMC_IR_TEST=build/san-ir/tmc python3 tests/resize.py

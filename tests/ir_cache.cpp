@@ -30,7 +30,23 @@ int main() {
     test("HIT other\n" + hash + "\n", false, "8", "other");
     test("HIT check\n" + string(64, 'b') + "\n", false);
     auto key = ir::sliceKey(ir::engineStamp(engine.path,"8"), "check", hash);
-    assert(key==digest("slice-v1"+digest("test")+digest(Z3_get_full_version())+digest("8:steps=250000:paths=2048:objects=65536:strict_subobject=0")+digest("check")+hash));
+    assert(key==digest("slice-v1"+digest("test")+digest(Z3_get_full_version())+digest("8:steps=250000:paths=2048:objects=65536:query=400000000:induct=4000000:spurious=unlimited:strict_subobject=0")+digest("check")+hash));
+    // A result found under one limit must not be reused under another; malformed values mean the default.
+    auto plain = ir::engineStamp(engine.path,"8");
+    for (string name : {"TMC_MAX_SPURIOUS_WAKEUPS", "TMC_QUERY_RLIMIT", "TMC_INDUCT_RLIMIT"}) {
+        string previous = plain;
+        for (auto value : {"0", "1", "2"}) {
+            setenv(name.c_str(), value, 1);
+            auto limited = ir::engineStamp(engine.path,"8");
+            assert(limited != plain && limited != previous);
+            previous = limited;
+        }
+        for (auto value : {"", "-1", "01", "x", "1000000000"}) {
+            setenv(name.c_str(), value, 1);
+            assert(ir::engineStamp(engine.path,"8") == plain);
+        }
+        unsetenv(name.c_str());
+    }
     engine.write("changed");
     test(hit, false);
     engine.write("test");

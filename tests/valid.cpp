@@ -4,6 +4,91 @@
 #include <iostream>
 #include <map>
 
+// The decision tree over a constant object must equal an ordinary array read at every offset, inside or past the end.
+static void checkConstantImages(z3::context &c) {
+    for (unsigned size : {1,2,3,5,8,13}) {
+        auto position=c.bv_const("position",32);
+        auto pointer=z3::concat(z3::concat(c.bv_val(size,32),c.bv_val(0,32)),z3::concat(c.bv_val(1,32),position));
+        ir::Memory plain;
+        auto base=plain.allocate(c.bv_val(size,64),ir::Storage::Global,8).simplify();
+        for (unsigned pass : {0,1}) // The second pass overwrites every third byte: the latest store counts.
+            for (unsigned i=0;i<size;i+=pass?3:1)
+                plain.write(z3::concat(base.extract(127,32),c.bv_val(i,32)).simplify(),c.bv_val((i*37+pass)%7,8));
+        auto sealed=plain;
+        sealed.sealConstant(base);
+        assert(sealed.regions()[0].image && !plain.regions()[0].image);
+        for (unsigned count : {1,2,4,8}) {
+            z3::solver differs(c);
+            differs.add(z3::ule(position,c.bv_val(UINT32_MAX-count,32))); // No valid access wraps around.
+            differs.add(sealed.read(pointer,count)!=plain.read(pointer,count));
+            assert(differs.check()==z3::unsat);
+        }
+        // A later write makes the image stale; reads must follow the new contents.
+        auto changed=sealed;
+        changed.write(base,c.bv_val(200,8));
+        z3::solver stale(c);
+        stale.add(position==0 && changed.read(pointer,1)!=200);
+        assert(stale.check()==z3::unsat);
+        z3::solver original(c);
+        original.add(position==0 && sealed.read(pointer,1)==200);
+        assert(original.check()==z3::unsat);
+    }
+    ir::Memory open;
+    auto large=open.allocate(c.bv_val(ir::ConstantImage::maxSize+1,64),ir::Storage::Global,8).simplify();
+    open.sealConstant(large);
+    assert(!open.regions()[0].image);
+    auto unknown=open.allocate(c.bv_val(4,64),ir::Storage::Global,8).simplify();
+    open.write(unknown,c.bv_const("unknown",8));
+    open.sealConstant(unknown);
+    assert(!open.regions()[1].image);
+}
+
+static void checkRecentWrites(z3::context &c) {
+    auto at=[&](unsigned x) { return c.bv_val(x,32); };
+    auto write=[&](unsigned offset,unsigned count,unsigned value) {
+        return ir::RecentWrites::Write{at(offset),c.bv_val(value,8*count),count,false};
+    };
+    // Replay every pair of writes against bytes kept here: whatever is still found must be the current contents.
+    for (unsigned a=0;a<8;++a)
+        for (unsigned n : {1,2,4})
+            for (unsigned b=0;b<8;++b)
+                for (unsigned m : {1,2,4}) {
+                    ir::RecentWrites cache;
+                    cache.add(write(a,n,1));
+                    cache.add(write(b,m,2));
+                    bool apart=a+n<=b || b+m<=a;
+                    assert(cache.size()==(apart?2:1));
+                    assert(cache.find(at(b),m,false)->value.get_numeral_uint64()==2);
+                    assert(bool(cache.find(at(a),n,false))==(apart || (a==b && n==m)));
+                    assert(!cache.find(at(b),m,true));
+                }
+    ir::RecentWrites cache;
+    for (unsigned i=0;i<2*ir::RecentWrites::capacity;++i)
+        cache.add(write(i,1,i));
+    assert(cache.size()==ir::RecentWrites::capacity && !cache.find(at(0),1,false));
+    assert(cache.find(at(2*ir::RecentWrites::capacity-1),1,false));
+    auto kept=cache;
+    kept.invalidate(at(12),2);
+    assert(kept.size()==ir::RecentWrites::capacity-2 && kept.find(at(11),1,false) && !kept.find(at(13),1,false));
+    for (uint64_t length : {uint64_t(UINT32_MAX),uint64_t(UINT32_MAX)+1,UINT64_MAX}) {
+        auto all=cache;
+        all.invalidate(at(1),length);
+        assert(all.empty());
+    }
+    cache.invalidate(c.bv_const("anywhere",32),1);
+    assert(cache.empty());
+    // After a join, a location written on one side only is unknown, and differing values depend on the condition.
+    ir::RecentWrites no, yes;
+    no.add(write(0,4,1)); no.add(write(4,4,2)); no.add(write(8,4,3)); no.add(write(12,4,9));
+    yes.add(write(0,4,1)); yes.add(write(4,4,5)); yes.add(write(12,2,9));
+    auto condition=c.bool_const("side");
+    no.merge(condition,yes);
+    assert(no.size()==2 && no.find(at(0),4,false)->value.get_numeral_uint64()==1);
+    z3::solver joined(c);
+    joined.add(no.find(at(4),4,false)->value!=z3::ite(condition,c.bv_val(5,32),c.bv_val(2,32)));
+    assert(joined.check()==z3::unsat);
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);
     std::ifstream input(argv[1]);
@@ -17,6 +102,8 @@ int main(int argc,char **argv) {
     auto address=[&](unsigned id,unsigned lo,unsigned hi,unsigned off) {
         return z3::concat(z3::concat(word(hi),word(lo)),z3::concat(word(id),word(off))).simplify();
     };
+    checkConstantImages(c);
+    checkRecentWrites(c);
     unsigned rows=0;
     while (input>>pos>>bytes>>align>>action>>state) {
         for (auto kind : {ir::Storage::Stack, ir::Storage::Heap}) {
@@ -86,7 +173,7 @@ int main(int argc,char **argv) {
     aliases.write(b,word(4));
     aliases.write(other,word(5));
     aliases.write(z3::ite(choice,a,b),word(6));
-    assert(aliases.regions()[2].last);
+    assert(!aliases.regions()[2].recent.empty());
     aliases.write(z3::ite(choice,b,c.bv_val(0,128)),word(7));
     auto second = address(1,0,8,4);
     aliases.write(z3::ite(choice,second,a),word(8));
@@ -100,9 +187,11 @@ int main(int argc,char **argv) {
         auto src = heap.allocate(c.bv_val(8,64),ir::Storage::Heap,8);
         heap.write(src,word(77));
         auto dest = heap.reallocate(src,c.bv_val(extent,64),c.bool_val(true),c.bool_val(false)).simplify();
-        assert(bool(heap.regions().back().last) == (extent >= 4));
+        assert(heap.regions().back().recent.empty() == (extent < 4));
         if (extent >= 4) {
-            assert(z3::eq(heap.regions().back().last->address,dest));
+            unsigned hits = 0;
+            auto same = [](const z3::expr &, auto) { assert(false); };
+            assert(heap.load(dest,4,false,same,&hits).get_numeral_uint64()==77 && hits==1);
             assert(heap.read(dest,4).get_numeral_uint64()==77);
         }
     }
@@ -110,7 +199,8 @@ int main(int argc,char **argv) {
     auto src = fields.allocate(c.bv_val(8,64),ir::Storage::Heap,8);
     fields.write(address(1,0,8,4),word(7));
     fields.reallocate(src,c.bv_val(8,64),c.bool_val(true),c.bool_val(false));
-    assert(!fields.regions().back().last);
+    assert(fields.regions().back().recent.size()==1);
+    assert(fields.load(address(2,0,8,4),4,false,[](const z3::expr &,auto) { assert(false); }).get_numeral_uint64()==7);
     // At any index, the prefix of the selected old region matches the new region's bytes and provenance tags.
     ir::Memory symbolic;
     auto oldSize=c.bv_const("old_size",32), newSize=c.bv_const("new_size",32);

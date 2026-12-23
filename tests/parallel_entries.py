@@ -1,0 +1,113 @@
+"""Batches of entries give the same results for every worker count, and worker processes never outlive their parent."""
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+
+from tmc_run import PRELUDE, TMC, parallel
+
+SOURCE = PRELUDE + """
+int missing(int);
+#define SUM unsigned char a[4]; unsigned s = 0; for (int i = 0; i < 4; i++) { a[i] = __VERIFIER_nondet_uchar(); s += a[i]; }
+void pass_a(void) { SUM CHECK(s <= 1020); }
+void fail_a(void) { SUM CHECK(s < 1020); }
+void unknown_a(void) { CHECK(missing(1)); }
+void pass_b(void) { SUM CHECK(s >= a[0]); }
+void fail_b(void) { SUM CHECK(s > a[0]); }
+void pass_c(void) { SUM CHECK((s & 1) == ((a[0] ^ a[1] ^ a[2] ^ a[3]) & 1)); }
+void vacuous(void) { __CPROVER_assume(0); CHECK(0); }
+void pass_d(void) { SUM CHECK(s != 1021); }
+void hard(void) {
+    unsigned long a = __VERIFIER_nondet_uint(), b = __VERIFIER_nondet_uint();
+    __CPROVER_assume(a > 1 && b > 1 && a <= b); CHECK(a * b != 4611686018427387847ul); // The largest prime below 2^62.
+}
+void hard_too(void) { hard(); }
+"""
+ENTRIES = ["pass_a", "fail_a", "unknown_a", "pass_b", "fail_b", "pass_c", "vacuous", "pass_d"]
+
+
+def tmc(work, *options, entries=ENTRIES, **env):
+    return subprocess.run([TMC, "--engine", "llvm", *options, "t.c", *entries], cwd=work, text=True, capture_output=True,
+                          timeout=120, env=dict(os.environ, **env))
+
+
+def fresh(check):
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "t.c").write_text(SOURCE)
+        return check(tmp)
+
+
+def results(workers, *options, entries=ENTRIES):
+    def check(work):
+        first, second = (tmc(work, *options, entries=entries, TMC_ENTRY_WORKERS=workers) for _ in range(2))
+        assert first.returncode == second.returncode == 10, (workers, first, second)
+        # Passing entries come from the cache the second time; the rest are verified again.
+        assert second.stdout.replace("HIT ", "PASS ") == first.stdout and second.stdout.count("HIT ") == 5, (workers, second)
+        return first.stdout
+    return fresh(check)
+
+
+def processes():
+    """Map every running process to its parent and command; zombies have already ended."""
+    lines = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,comm="], text=True, capture_output=True, check=True).stdout
+    rows = (line.split(None, 3) for line in lines.splitlines())
+    return {int(row[0]): (int(row[1]), row[3]) for row in rows if len(row) == 4 and not row[2].startswith("Z")}
+
+
+def wait_for(condition, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if found := condition():
+            return found
+        time.sleep(0.05)
+    raise AssertionError("timed out")
+
+
+def kill_during_run(target):
+    """Kill one worker or their parent while two hard entries run; report the exit code once all processes are gone."""
+    def check(work):
+        tool = subprocess.Popen([TMC, "--engine", "llvm", "t.c", "hard", "hard_too"], cwd=work, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True,
+                                env=dict(os.environ, TMC_ENTRY_WORKERS="2", TMC_QUERY_RLIMIT="0"))
+
+        def family():
+            table = processes()
+            known = {tool.pid}
+            for _ in range(5):
+                known |= {pid for pid, (parent, _) in table.items() if parent in known}
+            clang = {pid for pid in known if "tmc-clang" in table.get(pid, (0, ""))[1]}
+            workers = {pid for pid in clang if table[pid][0] in clang}
+            return (workers, clang - workers) if len(workers) == 2 else None
+        try:
+            workers, parents = wait_for(family)
+            os.kill(min(workers if target == "worker" else parents), signal.SIGKILL)
+            out, err = tool.communicate(timeout=30)
+            wait_for(lambda: not (workers | parents) & processes().keys())
+        finally:
+            tool.kill()
+            tool.wait()
+        assert tool.returncode == 2 and "PASS" not in out, (target, tool.returncode, out, err)
+        return err
+    return fresh(check)
+
+
+serial, *others = parallel([lambda w=w: results(w) for w in ("1", "2", "3", "8", "0", "junk")])
+order = [line.split()[1] for line in serial.splitlines() if line.startswith(("PASS ", "FAIL ", "UNKNOWN "))]
+assert sorted(order) == sorted(ENTRIES), serial
+assert all(other == serial for other in others), (serial, others)
+
+
+def partial(workers):
+    """A global timeout keeps the entries that workers finished next to one that never ends."""
+    p = fresh(lambda work: tmc(work, "--timeout-ms", "6000", entries=["hard", *ENTRIES], TMC_ENTRY_WORKERS=workers,
+                               TMC_QUERY_RLIMIT="0"))
+    assert p.returncode == 10 and "UNKNOWN hard (global timeout exceeded)" in p.stdout, p
+    for name in ENTRIES:
+        assert name in p.stdout and f"UNKNOWN {name} (global" not in p.stdout, (name, p)
+
+
+parallel([lambda: partial("2"), lambda: partial("4"), lambda: kill_during_run("parent"),
+          lambda: "terminated abnormally" in kill_during_run("worker") or 1 / 0])
+print(f"Parallel entry checks passed {len(ENTRIES)}")

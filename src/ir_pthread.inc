@@ -27,7 +27,39 @@ bool Machine::schedule() {
     return true;
 }
 
-void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vector<expr> &a) {
+// An unsignaled timed wait that returns 0 woke up spuriously. Separate that outcome from the timeout so that only it
+// counts toward the limit, and drop it once the limit is reached.
+void Machine::limitTimedWakeup(const CallInst &call) {
+    auto &w = s.threads.workers[s.threads.active];
+    auto spurious = (s.guard && *w.timedResult==0).simplify();
+    if (!possible(spurious))
+        return;
+    auto expired = (s.guard && *w.timedResult!=0).simplify();
+    if (w.spuriousWakeups>=*spuriousLimit) {
+        spuriousPruned = true;
+        if (!possible(expired))
+            throw Infeasible{};
+        s.guard = expired;
+        return;
+    }
+    if (possible(expired)) {
+        need(pending.size()<maxPaths,"path budget");
+        pending.push_back(s);
+        auto &other = pending.back();
+        other.guard = expired;
+        other.reschedule = other.threads.workers.size()>1;
+        auto &waiter = other.threads.workers[other.threads.active];
+        other.frames.back().values.insert_or_assign(&call,bv(ETIMEDOUT,32));
+        waiter.waiting.reset();
+        waiter.timedResult.reset();
+        waiter.unsignaled = false;
+    }
+    s.guard = spurious;
+    ++w.spuriousWakeups;
+}
+
+void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vector<expr> &arguments) {
+    auto a = arguments;
     auto &threads = s.threads;
     auto &workers = threads.workers;
     auto id = threads.active;
@@ -97,7 +129,9 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             return;
         }
         workers[id].clock.acquire(w.clock);
-        if (concrete(a[1].extract(63,0))!=0) {
+        auto output = settled(a[1].extract(63,0));
+        need(output.has_value(),"unsupported symbolic join output address");
+        if (concrete(*output)!=0) {
             check(s.mem.valid(a[1],8,8,true),"join output");
             access(a[1],8,false,true,false);
             writeMem(a[1],*w.result,true);
@@ -110,7 +144,28 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
           name.starts_with("pthread_rwlock_") || name == "pthread_once") &&
              !a.empty() && width(a[0])==128,
          "unsupported pthread operation: " + name.str());
-    auto key = concrete(a[0].extract(63,0));
+    // Objects are identified by address. An allocation result is still a choice between success and NULL here, so
+    // reject every invalid address first and then require the path condition to leave a single one.
+    auto locate = [&](expr &p, unsigned size, unsigned align, const char *why) {
+        if (p.extract(63,0).simplify().is_numeral())
+            return;
+        check(s.mem.valid(p,size,align,true),why);
+        auto address = settled(p);
+        need(address.has_value(),"unsupported symbolic synchronization object address");
+        p = *address;
+    };
+    bool resumed = name.ends_with("wait") && workers[id].relock; // The condition may be gone by now.
+    if (name.starts_with("pthread_mutex_"))
+        locate(a[0],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),"invalid mutex");
+    else if (name.starts_with("pthread_rwlock_"))
+        locate(a[0],sizeof(pthread_rwlock_t),alignof(pthread_rwlock_t),"invalid rwlock");
+    else if (name == "pthread_once")
+        locate(a[0],sizeof(pthread_once_t),alignof(pthread_once_t),"invalid once_t");
+    else if (!resumed)
+        locate(a[0],sizeof(pthread_cond_t),alignof(pthread_cond_t),"invalid condition");
+    if (name.starts_with("pthread_cond_") && name.ends_with("wait") && a.size()>1 && width(a[1])==128)
+        locate(a[1],sizeof(pthread_mutex_t),alignof(pthread_mutex_t),"invalid mutex");
+    auto key = resumed ? 0 : concrete(a[0].extract(63,0));
     // Clang compiles for the host, so match initializers from the same host headers.
     auto initialized = [&](const auto &initial,bool allowZero) {
         auto bytes = reinterpret_cast<const unsigned char *>(&initial);
@@ -246,11 +301,16 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             if (timed) {
                 // Spurious wakeups or races between signal and timeout can occur right before reacquisition; keep both.
                 need(w.timedResult.has_value(),"missing timed wait result");
+                if (spuriousLimit && w.unsignaled)
+                    limitTimedWakeup(call);
                 bind(&call,*w.timedResult);
                 w.waiting.reset();
                 w.timedResult.reset();
-            } else
+                w.unsignaled=false;
+            } else {
+                w.unsignaled=false;
                 ok();
+            }
             return;
         }
         check(s.mem.valid(a[0],sizeof(pthread_cond_t),alignof(pthread_cond_t),true),"invalid condition");
@@ -334,13 +394,22 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
             lock.owner.reset();
             w.relock=mutex;
             frame().pc=&call;
+            if (spuriousLimit)
+                w.unsignaled=true;
             // Even on timeout, mutex reacquisition goes through the scheduler.
             if (timed && workers.size()==1)
                 return;
             // Split between leaving the wait set before signal and waiting to consume a signal.
-            need(pending.size()<maxPaths,"path budget");
-            pending.push_back(s);
-            pending.back().reschedule=true;
+            // Without a signal, an untimed wait can only leave spuriously; a timed one is settled when it resumes.
+            if (!timed && spuriousLimit && w.spuriousWakeups>=*spuriousLimit) {
+                spuriousPruned=true;
+            } else {
+                need(pending.size()<maxPaths,"path budget");
+                pending.push_back(s);
+                pending.back().reschedule=true;
+                if (!timed && spuriousLimit)
+                    ++pending.back().threads.workers[id].spuriousWakeups;
+            }
             // Even an expired wait can still consume a concurrent signal.
             w.waiting=key;
             return;
@@ -356,8 +425,10 @@ void Machine::pthreadCall(const CallInst &call, StringRef name, const std::vecto
         auto choices=wakeChoices(mask,name=="pthread_cond_broadcast");
         auto wake=[](State &state,uint32_t selected) {
             for (unsigned i=0;i<state.threads.workers.size();++i)
-                if (selected & (1u<<i))
+                if (selected & (1u<<i)) {
                     state.threads.workers[i].waiting.reset();
+                    state.threads.workers[i].unsignaled=false;
+                }
         };
         for (size_t i=1;i<choices.size();++i) {
             need(pending.size()<maxPaths,"path budget");

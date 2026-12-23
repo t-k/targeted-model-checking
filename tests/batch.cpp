@@ -16,6 +16,8 @@ int main() {
     assert(batchCode("0\nHIT x\n","x")==0);
     assert(batchCode("0\nPASS x (inductive)\n","x")==0);
     assert(batchCode("0\nPASS x (bounded, unwind=8)\n","x")==0);
+    assert(batchCode("0\nPASS x (bounded, unwind=8, spurious-wakeups<=0)\n","x")==0);
+    assert(batchCode("0\nHIT x (bounded, unwind=8, spurious-wakeups<=12)\n","x")==0);
     assert(batchCode("0\nPASS x (vacuous)\n","x")==0);
     assert(batchCode("0\nHIT x (vacuous)\n","x")==0);
     assert(batchCode("10\nFAIL x\nTrace for x\nreason\n","x")==10);
@@ -25,6 +27,12 @@ int main() {
     for (auto data : {"", "0", "00\nPASS x\n", "0\nPASS y\n", "0\nPASS x ()\n", "0\nPASS x (a\n",
                       "0\nPASS x (a)b\n", "0\nPASS x (a(b))\n", "0\nHIT x ()\n",
                       "0\nPASS x (garbage)\n", "0\nPASS x (bounded, unwind=0)\n", "0\nPASS x (bounded, unwind=abc)\n",
+                      "0\nPASS x (bounded, unwind=8, spurious-wakeups<=)\n",
+                      "0\nPASS x (bounded, unwind=8, spurious-wakeups<=01)\n",
+                      "0\nPASS x (bounded, unwind=8, spurious-wakeups<=1, spurious-wakeups<=1)\n",
+                      "0\nPASS x (bounded, unwind=, spurious-wakeups<=1)\n",
+                      "0\nPASS x (bounded, unwind=8 spurious-wakeups<=1)\n",
+                      "0\nPASS x (inductive, spurious-wakeups<=1)\n",
                       "10\nFAIL x\n", "10\nFAIL xy\nTrace for xy\n",
                       "1\nPASS x\n", "124\nUNKNOWN xy (reason)\n", "124\nUNKNOWN x", "124\nUNKNOWN x ()\n",
                       "124\nUNKNOWN x (y\n", "124\nUNKNOWN x (y)x", "124\nUNKNOWN x (y)",

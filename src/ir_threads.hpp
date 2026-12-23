@@ -103,6 +103,9 @@ template<class Frame> struct Threads {
         std::optional<uint64_t> waiting, relock;
         std::optional<z3::expr> timedResult;
         unsigned timedCalls = 0;
+        // Tracked only while --max-spurious-wakeups is in effect.
+        unsigned spuriousWakeups = 0;
+        bool unsignaled = false; // The current wait has not consumed a signal.
         bool joined = false;
         Clock clock;
         std::optional<Clock> releaseFence, pendingAcquire;

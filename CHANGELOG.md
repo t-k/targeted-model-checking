@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `vsnprintf`/`vsprintf` (and `__vsnprintf_chk`/`__vsprintf_chk`) share the `snprintf` model, so `va_list` formatting wrappers with concrete formats and arguments can be verified.
 - Linux `va_list` support: `va_start`/`va_arg`/`va_end`/`va_copy` now model the AAPCS64 and x86-64 SysV struct layouts in addition to the Darwin pointer layout.
+- `--max-spurious-wakeups N` (env `TMC_MAX_SPURIOUS_WAKEUPS`) limits the spurious condition-variable wakeups explored per thread, so `while (!pred) pthread_cond_wait(...)` can be verified. The default stays unlimited. Proofs that depend on the limit carry the qualifier `spurious-wakeups<=N`, and JSON reports contain `max_spurious_wakeups`.
+- `TMC_QUERY_RLIMIT`, `TMC_INDUCT_RLIMIT`, and `TMC_MAX_STATE_WORDS` bound single solver queries, inductive summaries, and the table of visited states. `--stats` reports `maxQueryMs`, `maxQueryAt`, `states`, `statesFull`, `inductionFallbacks`, and `inductionUnits`.
+- Regression suites `tests/state_dedup.py`, `tests/heap_sync.py`, `tests/const_table.py`, `tests/short_circuit.py`, and `tests/parallel_entries.py` in `tests/ci_suite.py`, plus TLA+ models `proof/SpuriousWake.tla`, `proof/StateTable.tla`, and `proof/EntryPool.tla` with deliberately broken configurations.
 - `--help` prints a complete reference (all options and exit codes) on stdout.
 - Regression suites `tests/static_entry.py`, `tests/partial_results.py`, `tests/vprintf.py`, and `tests/diagnostics.py`, wired into `tests/ci_suite.py` together with `tests/varargs.py`.
 
@@ -18,12 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`--timeout-ms` keeps finished results**: verdicts and cache records of completed entries survive the global timeout in text and JSON output. Unfinished entries are listed as `UNKNOWN` with reason `timeout`, and exit codes follow the normal precedence, so a found `FAIL` now exits `10` instead of `124`. The JSON report still carries the top-level `error` for global timeouts, now alongside populated `entries`.
 - **`--engine auto` without CBMC**: a missing `cbmc` or `cadical` no longer aborts the run with exit `2`; the independent `UNKNOWN` results stand and one note is printed on stderr. Explicit `--engine cbmc`/`smt` and `--cbmc` still exit `2`.
+- A solver query that exceeds its budget now ends the entry with `UNKNOWN (query budget; raise TMC_QUERY_RLIMIT)` instead of running without limit.
+- Entries of one batch are verified in separate processes instead of threads, which contended for locks inside Z3 and the allocator.
+- `--induct` stops summarizing after a fixed budget and unrolls the remaining loops, so entries with many assertions no longer become much slower than without `--induct`.
+- Short-circuit `||`/`&&` conditions inside loops are merged into one path per branch target, so scanning loops grow linearly instead of exponentially with the input length.
+- Constant tables of up to 4096 bytes are read through a decision tree instead of a chain of array stores, and up to eight recent non-overlapping writes per object are forwarded to later reads instead of one.
 - UBSan traps are reported by name with a real source line (for example `undefined behavior: signed integer overflow in addition (UBSan 0)`); `--unsigned-overflow-check` findings read `unsigned integer overflow in ...` and are no longer labelled undefined behavior.
 - `unresolved global`, `external`, and `unsupported pthread operation` results name the symbol, suggest `--unit` where it helps, and use the JSON reason `unsupported`.
 - Command-line errors name the offending argument, options placed after the input file are explained, and unreadable files are reported by path.
 
 ### Fixed
 
+- State deduplication no longer switches off when its table is full, which made slightly larger lock/unlock harnesses fall off a performance cliff; the table is also much larger.
+- `pthread_mutex_t`, `pthread_cond_t`, and `pthread_rwlock_t` objects from `malloc`, `calloc`, or `aligned_alloc` no longer return `UNKNOWN (symbolic size)`; a missing NULL check is reported as `FAIL`.
 - Verifying a `static` function directly no longer crashes with a use-after-free when global DCE drops the entry, and unreferenced `static` functions can be verified with the built-in Clang.
 - Clang diagnostics from units compiled in parallel are printed per unit instead of interleaved.
 - Unsupported function contracts (`__CPROVER_requires`/`__CPROVER_ensures`/`__CPROVER_assigns`) produce one clear diagnostic instead of a cascade of syntax errors.

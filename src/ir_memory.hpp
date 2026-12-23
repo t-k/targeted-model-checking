@@ -45,19 +45,159 @@ inline uint64_t concrete(const z3::expr &x) {
     return n;
 }
 
+// Unconditional writes whose bytes are still current, oldest first. Entries never share a byte, so a later write to
+// another field keeps them, and a load that matches one exactly needs no array select.
+class RecentWrites {
+  public:
+    struct Write {
+        z3::expr offset, value;
+        unsigned count;
+        bool pointer;
+    };
+    static constexpr size_t capacity = 8;
+
+  private:
+    std::vector<Write> writes;
+
+  public:
+    bool empty() const { return writes.empty(); }
+    size_t size() const { return writes.size(); }
+    void clear() { writes.clear(); }
+    // Forget every write that may share a byte with [offset, offset + count).
+    void invalidate(const z3::expr &offset, uint64_t count) {
+        uint64_t at;
+        if (!offset.is_numeral_u64(at) || count > UINT32_MAX || at + count > UINT32_MAX) {
+            clear();
+            return;
+        }
+        writes.erase(std::remove_if(writes.begin(), writes.end(), [&](const Write &w) {
+            uint64_t other;
+            return !w.offset.is_numeral_u64(other) || !TmcCore_separate(at, count, other, w.count);
+        }), writes.end());
+    }
+    void add(Write write) {
+        invalidate(write.offset, write.count);
+        if (writes.size() == capacity)
+            writes.erase(writes.begin());
+        writes.push_back(std::move(write));
+    }
+    const Write *find(const z3::expr &offset, unsigned count, bool pointer) const {
+        for (auto it = writes.rbegin(); it != writes.rend(); ++it)
+            if (canForward(z3::eq(it->offset, offset), it->count, count, it->pointer, pointer))
+                return &*it;
+        return nullptr;
+    }
+    // Keep only locations that both paths wrote with the same shape.
+    void merge(const z3::expr &condition, const RecentWrites &yes) {
+        std::vector<Write> kept;
+        for (auto &w : writes) {
+            auto *other = yes.find(w.offset, w.count, w.pointer);
+            if (!other)
+                continue;
+            if (!z3::eq(w.value, other->value))
+                w.value = z3::ite(condition, other->value, w.value);
+            kept.push_back(std::move(w));
+        }
+        writes = std::move(kept);
+    }
+    // Carry over the writes that a reallocation preserves in full.
+    RecentWrites prefix(uint64_t from, uint64_t to) const {
+        RecentWrites out;
+        for (auto &w : writes) {
+            uint64_t at;
+            if (w.offset.is_numeral_u64(at) && TmcCore_prefix(from, at + w.count) && TmcCore_prefix(to, at + w.count))
+                out.writes.push_back(w);
+        }
+        return out;
+    }
+};
+
+// Contents of an initialized constant object. A symbolic index selects through a tree over the offset bits instead of a
+// chain of array stores, whose length would otherwise dominate every query that reads the table.
+class ConstantImage {
+    z3::expr stored, base; // The array this image describes, and the array underneath all of its stores.
+    std::vector<std::optional<z3::expr>> data;
+
+    ConstantImage(const z3::expr &bytes, uint64_t size) : stored(bytes), base(bytes), data(size) {}
+    z3::expr select(const z3::expr &pos, unsigned count) const {
+        auto value = z3::select(base, pos);
+        for (unsigned j = 1; j < count; ++j)
+            value = z3::concat(z3::select(base, pos + pos.ctx().bv_val(j, 32)), value);
+        return value;
+    }
+    z3::expr leaf(uint64_t at, unsigned count, z3::context &ctx) const {
+        auto byte = [&](uint64_t i) {
+            return i < data.size() && data[i] ? *data[i] : z3::select(base, ctx.bv_val(i, 32));
+        };
+        auto value = byte(at);
+        for (unsigned j = 1; j < count; ++j)
+            value = z3::concat(byte(at + j), value);
+        return value.simplify();
+    }
+
+  public:
+    static constexpr uint64_t maxSize = 4096;
+
+    static std::shared_ptr<const ConstantImage> make(const z3::expr &bytes, const z3::expr &size) {
+        uint64_t n;
+        if (!size.is_numeral_u64(n) || !n || n > maxSize)
+            return nullptr;
+        std::shared_ptr<ConstantImage> image(new ConstantImage(bytes, n));
+        auto &base = image->base;
+        while (base.is_app() && base.decl().decl_kind() == Z3_OP_STORE) {
+            uint64_t at;
+            auto value = base.arg(2).simplify();
+            if (!base.arg(1).is_numeral_u64(at) || at >= n || !value.is_numeral())
+                return nullptr;
+            if (!image->data[at])
+                image->data[at] = value; // The outermost store is the latest one.
+            base = base.arg(0);
+        }
+        return image;
+    }
+    bool describes(const z3::expr &bytes) const { return z3::eq(stored, bytes); }
+    // Exact unless the access wraps around the offset range, which the validity check before each access excludes.
+    z3::expr read(const z3::expr &pos, unsigned count) const {
+        auto &ctx = pos.ctx();
+        uint64_t at;
+        if (pos.is_numeral_u64(at))
+            return at < data.size() ? leaf(at, count, ctx) : select(pos, count);
+        unsigned bits = 0;
+        while ((uint64_t{1} << bits) < data.size())
+            ++bits;
+        std::vector<z3::expr> index;
+        for (unsigned i = 0; i < bits; ++i)
+            index.push_back(pos.extract(i, i).simplify());
+        auto tree = [&](auto &self, unsigned level, uint64_t prefix) -> z3::expr {
+            if (prefix >= data.size())
+                return select(pos, count);
+            if (!level)
+                return leaf(prefix, count, ctx);
+            auto &bit = index[level - 1];
+            uint64_t known, upper = prefix | uint64_t{1} << (level - 1);
+            if (bit.is_numeral_u64(known))
+                return self(self, level - 1, known ? upper : prefix);
+            auto high = self(self, level - 1, upper), low = self(self, level - 1, prefix);
+            return z3::eq(high, low) ? low : z3::ite(bit == 1, high, low);
+        };
+        auto inside = tree(tree, bits, 0);
+        auto rest = pos.extract(31, bits).simplify();
+        uint64_t above;
+        if (rest.is_numeral_u64(above))
+            return above ? select(pos, count) : inside;
+        return z3::ite(rest == 0, inside, select(pos, count));
+    }
+};
+
 enum class Storage { Global, Stack, Heap };
 struct Object {
     z3::expr size, live, bytes, tags;
     Storage storage;
     unsigned alignment;
     bool readonly;
-    // Always update the canonical byte and tag arrays, and record only unconditional last writes.
-    struct Write {
-        z3::expr address, value;
-        unsigned count;
-        bool pointer;
-    };
-    std::optional<Write> last = std::nullopt;
+    // The canonical contents are always the byte and tag arrays; these two only answer loads faster.
+    RecentWrites recent = {};
+    std::shared_ptr<const ConstantImage> image = nullptr;
     std::optional<z3::expr> intBase = std::nullopt;
     std::vector<std::pair<uint32_t, uint32_t>> castSubBounds = {};
     bool castWholeObject = false;
@@ -172,17 +312,8 @@ class Memory {
             auto &no = objects[i];
             const auto &other = yes.objects[i];
             need(z3::eq(no.live, other.live) && z3::eq(no.size, other.size), "incompatible lifetimes");
-            // When both paths wrote the same location and type, apply the same select condition to the forwarded value.
-            if (!z3::eq(no.bytes, other.bytes) || !z3::eq(no.tags, other.tags)) {
-                if (no.last && other.last &&
-                    canForward(z3::eq(no.last->address,other.last->address),
-                               no.last->count,other.last->count,no.last->pointer,other.last->pointer)) {
-                    if (!z3::eq(no.last->value,other.last->value))
-                        no.last->value = z3::ite(condition,other.last->value,no.last->value);
-                } else {
-                    no.last.reset();
-                }
-            }
+            if (!z3::eq(no.bytes, other.bytes) || !z3::eq(no.tags, other.tags))
+                no.recent.merge(condition, other.recent);
             if (!z3::eq(no.bytes, other.bytes))
                 no.bytes = z3::ite(condition, other.bytes, no.bytes);
             if (!z3::eq(no.tags, other.tags))
@@ -222,6 +353,12 @@ class Memory {
         auto n = concrete(base.extract(63, 0));
         need(!(n & UINT32_MAX) && n >> 32 && (n >> 32) <= objects.size(), "expected allocation base");
         return objects.at((n >> 32) - 1);
+    }
+    // Call once the initializer is stored; the object never changes afterwards.
+    void sealConstant(const z3::expr &base) {
+        auto &o = object(base);
+        o.readonly = true;
+        o.image = ConstantImage::make(o.bytes, o.size);
     }
     z3::expr valid(const z3::expr &p, unsigned bytes, unsigned align, bool write) const {
         if (canDecode(p)) {
@@ -432,10 +569,8 @@ class Memory {
             uint64_t from, to;
             bool known = previous.is_numeral_u64(from) && size.is_numeral_u64(to);
             bool share = known && TmcCore_prefix(from,to);
-            // Rebind the forwarded write to the new address only when the entire prefix write is preserved.
-            if (known && selected.is_true() && old.last && z3::eq(old.last->address,p) &&
-                TmcCore_prefix(from,old.last->count) && TmcCore_prefix(to,old.last->count))
-                dest.last = Object::Write{next,old.last->value,old.last->count,old.last->pointer};
+            if (known && selected.is_true())
+                dest.recent = old.recent.prefix(from, to);
             auto preserve = [&](const z3::expr &prior, const z3::expr &fresh) {
                 if (share)
                     return selected.is_true() ? prior : z3::ite(selected,prior,fresh);
@@ -485,9 +620,14 @@ class Memory {
         auto result = ctx.bv_val(0, count * 8);
         each(p, [&](unsigned i, const z3::expr &match) {
             const auto &data = objects[i].bytes;
-            auto value = z3::select(data, pos);
-            for (unsigned j = 1; j < count; ++j)
-                value = z3::concat(z3::select(data, pos + ctx.bv_val(j, 32)), value);
+            const auto &image = objects[i].image;
+            auto select = [&] {
+                auto value = z3::select(data, pos);
+                for (unsigned j = 1; j < count; ++j)
+                    value = z3::concat(z3::select(data, pos + ctx.bv_val(j, 32)), value);
+                return value;
+            };
+            auto value = image && image->describes(data) ? image->read(pos, count) : select();
             result = z3::ite(match, value, result);
         });
         return result.simplify();
@@ -500,11 +640,10 @@ class Memory {
         else if (!id(p).is_numeral_u64(number))
             number = 0;
         if (number && number<=objects.size()) {
-            auto &last=objects[number-1].last;
-            if (last && canForward(z3::eq(last->address,p),last->count,n,last->pointer,pointer)) {
+            if (auto *write = objects[number-1].recent.find(offset(p), n, pointer)) {
                 if (hits)
                     ++*hits;
-                return last->value;
+                return write->value;
             }
         }
         auto raw = read(p, n);
@@ -563,7 +702,11 @@ class Memory {
             auto update = [&](const z3::expr &prior, const z3::expr &next) {
                 return z3::lambda(index, z3::ite(match && inside, next, z3::select(prior, index)));
             };
-            o.last.reset();
+            uint64_t length;
+            if (match.is_true() && count.simplify().is_numeral_u64(length))
+                o.recent.invalidate(offset(dest), length);
+            else
+                o.recent.clear();
             o.bytes = update(o.bytes, value);
             o.tags = update(o.tags, mark);
             ++o.writeVersion;
@@ -580,7 +723,7 @@ class Memory {
         auto zeroTags = z3::const_array(addrSort, ctx.bv_val(0, 132));
         each(p, [&](unsigned i, const z3::expr &match) {
             auto &o = objects[i];
-            o.last.reset();
+            o.recent.clear();
             auto freshBytes = ctx.constant(
                 ("@havoc." + std::to_string(serial) + "." + std::to_string(i)).c_str(),
                 ctx.array_sort(addrSort, ctx.bv_sort(8)));
@@ -600,7 +743,7 @@ class Memory {
         auto zeroTag = ctx.bv_val(0, 132);
         each(p, [&](unsigned i, const z3::expr &match) {
             auto &o = objects[i];
-            o.last.reset();
+            o.recent.clear();
             auto freshBytes = ctx.constant(
                 ("@havoc." + std::to_string(serial) + "." + std::to_string(i)).c_str(),
                 ctx.array_sort(addrSort, ctx.bv_sort(8)));
@@ -616,11 +759,10 @@ class Memory {
         auto bits = resize(value, n * 8);
         each(p, [&](unsigned i, const z3::expr &match) {
             auto &o = objects[i];
-            auto &last = o.last;
             if (match.is_true())
-                last=Object::Write{p,pointer ? value : bits,n,pointer};
+                o.recent.add({pos, pointer ? value : bits, n, pointer});
             else
-                last.reset();
+                o.recent.clear();
             auto &data = o.bytes;
             auto updated = data;
             auto &tags = o.tags;

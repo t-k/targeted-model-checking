@@ -21,6 +21,11 @@ TESTS = [
     "tests/static_entry.py",
     "tests/partial_results.py",
     "tests/diagnostics.py",
+    "tests/state_dedup.py",
+    "tests/heap_sync.py",
+    "tests/const_table.py",
+    "tests/short_circuit.py",
+    "tests/parallel_entries.py",
 ]
 
 

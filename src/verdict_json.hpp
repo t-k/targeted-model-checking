@@ -22,6 +22,7 @@ struct Policy {
     bool unwindAsUnknown = false;
     unsigned unwindBound = 8;
     bool induct = false;
+    std::optional<unsigned> maxSpuriousWakeups; // unlimited when empty
 };
 
 struct Record {
@@ -233,6 +234,10 @@ inline Record makePassRecord(const std::string &entry, const std::string &engine
         rec.proofMethod = "bounded";
         rec.reachability = (engine == "cbmc" || engine == "smt" || qualifier.empty()) ? "unchecked" : "reachable";
         rec.reason = "bounded_safe";
+        constexpr std::string_view limited = "spurious-wakeups<=";
+        if (auto at = qualifier.find(limited); at != std::string_view::npos)
+            rec.detail = "spurious condition-variable wakeups explored up to " +
+                         std::string(qualifier.substr(at + limited.size())) + " per thread";
     }
     return rec;
 }
@@ -360,6 +365,8 @@ inline std::string formatJson(const Policy &policy, int exitCode,
     buf += (policy.failOnVacuous ? "true" : "false");
     buf += ",\"unwind_as_unknown\":";
     buf += (policy.unwindAsUnknown ? "true" : "false");
+    buf += ",\"max_spurious_wakeups\":";
+    buf += policy.maxSpuriousWakeups ? std::to_string(*policy.maxSpuriousWakeups) : "null";
     if (!errorMsg.empty()) {
         buf += ",\"error\":\"";
         buf += jsonEscape(errorMsg);

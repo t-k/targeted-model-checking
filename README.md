@@ -123,12 +123,13 @@ Options must precede the first input file. If no entry function is given, `main`
 | `--max-steps N` | Maximum IR instruction steps per entry (default `250000`, env `TMC_MAX_STEPS`). |
 | `--max-paths N` | Maximum pending symbolic paths per entry (default `2048`, env `TMC_MAX_PATHS`). |
 | `--max-objects N` | Maximum memory objects per entry (default `65536`, env `TMC_MAX_OBJECTS`). |
-| `--induct` | Enables inductive summarization for loops, arrays, and grids (native and LLVM). |
+| `--max-spurious-wakeups N` | Explores at most `N` spurious `pthread_cond_wait`/`pthread_cond_timedwait` wakeups per thread (default unlimited, env `TMC_MAX_SPURIOUS_WAKEUPS`, LLVM engine only; rejected for `cbmc`/`smt`/`native`). Use it to verify `while (!pred) pthread_cond_wait(...)`, which otherwise exceeds any unwind bound. Proofs that relied on the limit say so (`spurious-wakeups<=N`). `1` still finds a missing retry loop (`if (!pred) pthread_cond_wait(...)`); `0` assumes that spurious wakeups never happen and therefore hides that bug. Timeouts and signals are never limited. The CBMC fallback of `--engine auto` ignores this option. |
+| `--induct` | Enables inductive summarization for loops, arrays, and grids (native and LLVM). The LLVM engine unrolls the remaining loops of an entry once summaries have used up their budget (`TMC_INDUCT_RLIMIT`, a quarter of `--max-steps`, or a quarter of `--indep-timeout-ms`). |
 | `--unit FILE.c` | Adds an extra C translation unit to link (repeatable). |
 | `-Ipath`, `-Dname=value` | Preprocessor include/define flags forwarded to all translation units (no space after `-I`/`-D`). |
 | `--pal MODULE.c` | Adds a PAL-verified C module for function substitution (repeatable). |
-| `--stats` | Prints verification path, query counts, merges, cache hits, and induction summaries. |
-| `--json` | Prints a machine-readable JSON verdict report (`version: 1`) on stdout with per-entry `verdict`, `engine`, `cached`, `proof_method` (`inductive`/`bounded`/`none`), `reachability` (`reachable`/`vacuous`/`unchecked`/`unknown`), `reason`, `unwind_bound`, and optional `detail`. |
+| `--stats` | Prints verification path, query counts, merges, cache hits, induction summaries and fallbacks, the size of the state table (`states`, `statesFull`), and the slowest solver query (`maxQueryMs`, `maxQueryAt`). |
+| `--json` | Prints a machine-readable JSON verdict report (`version: 1`) on stdout with per-entry `verdict`, `engine`, `cached`, `proof_method` (`inductive`/`bounded`/`none`), `reachability` (`reachable`/`vacuous`/`unchecked`/`unknown`), `reason`, `unwind_bound`, and optional `detail`. The top level repeats the bounds in effect, including `max_spurious_wakeups` (`null` = unlimited). |
 | `--fail-on-vacuous` | Fails (`FAIL`, exit code `10`) when any entry is proved vacuously (contradictory assumptions), including cached `vacuous` hits. |
 | `--unwind-as-unknown` | Reports unwinding/recursion bound exhaustion (`unwinding_assertion` / `recursion_bound`) as `UNKNOWN` (exit code `124`) instead of `FAIL` (`10`) without falling back to CBMC under `--engine auto`. Within a single entry, real counterexamples take precedence in `native` and `cbmc` (the LLVM engine stops at the first violation encountered in exploration order). |
 | `--timeout-ms N` | Wall-clock time budget in milliseconds across all entries (process-group isolated). Entries that finished before the deadline keep their verdicts and cache records; the rest are reported as `UNKNOWN <entry> (global timeout exceeded)`, and the usual exit code precedence applies. Verification runs always isolate workers in a dedicated process group with a lifetime-pipe guardian and helper watchdogs (`tmc-clang` / `tmc-ir`) so descendants terminate on parent exit, `SIGTERM`/`SIGINT`/`SIGHUP`, or `SIGKILL`. Helper wall-clock timeout defaults to `600000` ms (10 minutes; `N + 5000` ms when `--timeout-ms N` is set), configurable via `TMC_HELPER_TIMEOUT_MS` (`0` = unlimited). |
@@ -143,6 +144,17 @@ Options must precede the first input file. If no entry function is given, `main`
 | `--version` | Prints the `tmc` version and exits. |
 | `--help` | Prints all options and exit codes on stdout and exits. |
 
+### Resource Budgets
+
+These environment variables tune the LLVM engine. Reaching a budget yields `UNKNOWN` (or more unrolling), never `PASS`. Resource units are Z3's deterministic work counter, about 13 million per second on an Apple M-series core. Malformed values fall back to the default.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TMC_QUERY_RLIMIT` | `400000000` | Z3 resource units for one solver query (`0` = unlimited). |
+| `TMC_INDUCT_RLIMIT` | `4000000` | Z3 resource units for all inductive summary attempts of one entry (`0` = unlimited). |
+| `TMC_MAX_STATE_WORDS` | `64000000` | Size of the table of visited concurrent states in 8-byte words (about 512 MB). Once it is full, states already in the table are still recognized, new ones are explored without being recorded, and `--stats` and budget-related `UNKNOWN` results say so. |
+| `TMC_ENTRY_WORKERS` | up to `4` | Processes that verify the entries of one batch in parallel (`1` = serial). |
+
 ### Exit Codes & Verdict Output
 
 | Code | Meaning |
@@ -154,7 +166,7 @@ Options must precede the first input file. If no entry function is given, `main`
 
 Passing and cached-hit lines always include one of three qualifiers:
 - `(inductive)` — proved by inductive summarization (`--induct`) without bounded-unwind fallback.
-- `(bounded, unwind=N)` — no counterexample found within unwind bound `N`.
+- `(bounded, unwind=N)` — no counterexample found within unwind bound `N`; followed by `, spurious-wakeups<=K` inside the parentheses when `--max-spurious-wakeups K` left out executions.
 - `(vacuous)` — contradictory assumptions left zero feasible execution paths and zero feasibly reached assertions.
 
 For CI automation, pass `--json` to inspect `proof_method`, `reachability`, and `reason` independently (entries are emitted in command-line order, global timeouts or argument errors also emit valid JSON with an `error` field; on a global timeout `entries` still lists every entry, the unfinished ones with `reason: "timeout"`). Across multiple entry functions, exit code precedence is `2` (error) > `10` (any `FAIL`) > `124` (any `UNKNOWN`) > `0` (all `PASS`/`HIT`). In particular, the CBMC/SMT backend does not separately check assumption satisfiability on passing runs and therefore reports `reachability: "unchecked"` (whereas the native and LLVM engines report `"reachable"` or `"vacuous"`). Combine with `--fail-on-vacuous` and `--unwind-as-unknown` to fail on vacuous harnesses and distinguish unwinding exhaustion (`124`) from counterexamples (`10`).

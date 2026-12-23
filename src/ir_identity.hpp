@@ -3,6 +3,7 @@
 #include "ir_batch.hpp"
 #include <cerrno>
 #include <cstdlib>
+#include <optional>
 #include <z3.h>
 
 namespace ir {
@@ -22,12 +23,36 @@ inline bool strictSubobjectBoundsEnabled() {
     return ev && string_view(ev) == "1";
 }
 
+// Parse an unsigned setting for which zero is meaningful; unset or malformed values yield the fallback.
+inline std::optional<unsigned> parseEnvCount(const char *name, std::optional<unsigned> fallback) {
+    const char *v = std::getenv(name);
+    if (!v || !*v)
+        return fallback;
+    string s(v);
+    if (s.size() > 9 || (s.size() > 1 && s[0] == '0') || s.find_first_not_of("0123456789") != string::npos)
+        return fallback;
+    return static_cast<unsigned>(std::stoul(s));
+}
+
+// Most spurious condition-variable wakeups explored per thread; unlimited when unset.
+inline std::optional<unsigned> maxSpuriousWakeups() {
+    return parseEnvCount("TMC_MAX_SPURIOUS_WAKEUPS", std::nullopt);
+}
+
+// Z3 resource units granted to one query and to all inductive summaries of one entry (0 = unlimited).
+// Unlike a wall-clock limit, these give the same verdict on every machine.
+inline unsigned queryRlimit() { return *parseEnvCount("TMC_QUERY_RLIMIT", 400000000u); }
+inline unsigned inductRlimit() { return *parseEnvCount("TMC_INDUCT_RLIMIT", 4000000u); }
+
 inline string engineStamp(const fs::path &engine, const string &bound) {
     // Serialize parsed numeric limits and flags canonically so raw env delimiters cannot collide cache keys.
     string full = bound
         + ":steps=" + std::to_string(parseEnvLimit("TMC_MAX_STEPS", 250000))
         + ":paths=" + std::to_string(parseEnvLimit("TMC_MAX_PATHS", 2048))
         + ":objects=" + std::to_string(parseEnvLimit("TMC_MAX_OBJECTS", 65536))
+        + ":query=" + std::to_string(queryRlimit())
+        + ":induct=" + std::to_string(inductRlimit())
+        + ":spurious=" + (maxSpuriousWakeups() ? std::to_string(*maxSpuriousWakeups()) : "unlimited")
         + ":strict_subobject=" + (strictSubobjectBoundsEnabled() ? "1" : "0");
     return digest(read_file(engine)) + digest(Z3_get_full_version()) + digest(full);
 }

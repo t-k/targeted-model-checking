@@ -77,6 +77,16 @@ bool Machine::summarize(const BranchInst &branch) {
     }
     if (body.empty() || body.size()+test.size()>4096)
         return false;
+    // Summaries only replace unwinding, so their cost is bounded per entry: a loop reached on many paths is summarized
+    // again on each of them. Once the budget is spent, the remaining loops are unwound as without --induct.
+    auto denied = [&] {
+        ++summaryFallbacks;
+        unsummarized.insert(header);
+        return false;
+    };
+    if (summaryExhausted())
+        return denied();
+    SummaryScope scope(*this);
     auto before = s;
     auto savedSteps = steps, savedSummaries = summaries;
     try {
@@ -219,6 +229,7 @@ bool Machine::summarize(const BranchInst &branch) {
         at(count,triangle(count),before.guard);
         current = &branch;
         enter(branch.getSuccessor(1),header);
+        summarySteps += steps - savedSteps;
         return true;
     } catch (const Timeout &) {
         writes = nullptr;
@@ -226,17 +237,19 @@ bool Machine::summarize(const BranchInst &branch) {
         ordinal.reset();
         s = std::move(before);
         current = &branch;
+        summarySteps += steps - savedSteps;
         steps = savedSteps;
         summaries = savedSummaries;
         throw;
-    } catch (const std::domain_error &) {
+    } catch (const std::domain_error &e) {
         writes = nullptr;
         sampling = false;
         ordinal.reset();
         s = std::move(before);
         current = &branch;
+        summarySteps += steps - savedSteps;
         steps = savedSteps;
         summaries = savedSummaries;
-        return false;
+        return StringRef(e.what())=="induction budget" ? denied() : false;
     }
 }

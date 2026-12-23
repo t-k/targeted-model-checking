@@ -1,5 +1,6 @@
 #include "clang_row.hpp"
 #include "cprover_contracts.hpp"
+#include "entry_pool.hpp"
 #include "ir_entry.hpp"
 #include "ir_identity.hpp"
 #include "watchdog.hpp"
@@ -14,7 +15,6 @@
 #include <llvm/Support/VirtualFileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Host.h>
-#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -196,55 +196,34 @@ int main(int argc, char **argv) try {
                 entryWorkers = std::min<size_t>(pending.size(), static_cast<size_t>(parsed));
         }
     }
-    if (entryWorkers <= 1) {
-        if (!pending.empty()) {
-            ir::Program program(std::move(files), stamp, argv[1], verbose, pending.size() > 1);
-            for (size_t idx : pending) {
-                std::ostringstream text;
-                statuses[idx] = program.runEntry(argv[end + 2 * idx], text);
-                outputs[idx] = text.str();
-                stream(idx);
-                if (statuses[idx] == 2)
+    if (!pending.empty()) {
+        // Link once; forked workers share the linked module.
+        ir::Program program(std::move(files), stamp, argv[1], verbose, pending.size() > 1);
+        if (!program.link())
+            return 2;
+        auto run = [&](size_t item) {
+            std::ostringstream text;
+            int status = program.runEntry(argv[end + 2 * pending[item]], text);
+            return entry_pool::Result{item, status, text.str()};
+        };
+        auto done = [&](const entry_pool::Result &result) {
+            size_t idx = pending.at(result.item);
+            statuses[idx] = result.status;
+            outputs[idx] = result.text;
+            stream(idx);
+        };
+        entry_pool::Pool pool;
+        if (entryWorkers > 1 && pool.start(entryWorkers, pending.size(), run)) {
+            if (!pool.collect(done))
+                return 2;
+        } else {
+            for (size_t item = 0; item < pending.size(); ++item) {
+                auto result = run(item);
+                done(result);
+                if (result.status == 2)
                     return 2;
             }
         }
-    } else {
-        std::string linkedBitcode;
-        {
-            ir::Program linker(std::move(files), stamp, argv[1], verbose, true);
-            if (!linker.linkToBitcode(linkedBitcode))
-                return 2;
-        }
-        std::atomic<size_t> next{0};
-        std::atomic<bool> fatal{false};
-        llvm::StdThreadPool pool(llvm::hardware_concurrency(entryWorkers));
-        std::vector<std::shared_future<void>> tasks;
-        tasks.reserve(entryWorkers);
-        for (size_t w = 0; w < entryWorkers; ++w) {
-            tasks.push_back(pool.async([&] {
-                ir::Program program(ir::Program::FromBitcode{}, linkedBitcode, stamp, argv[1], verbose, true);
-                while (!fatal.load(std::memory_order_relaxed)) {
-                    size_t pos = next.fetch_add(1, std::memory_order_relaxed);
-                    if (pos >= pending.size())
-                        break;
-                    size_t idx = pending[pos];
-                    std::ostringstream text;
-                    int st = program.runEntry(argv[end + 2 * idx], text);
-                    statuses[idx] = st;
-                    outputs[idx] = text.str();
-                    stream(idx);
-                    if (st == 2) {
-                        fatal.store(true, std::memory_order_relaxed);
-                        break;
-                    }
-                }
-            }));
-        }
-        pool.wait();
-        for (auto &task : tasks)
-            task.get();
-        if (fatal.load(std::memory_order_relaxed))
-            return 2;
     }
     for (size_t idx = 0; !streaming && idx < entryCount; ++idx) {
         std::ofstream file(argv[end + 2 * idx + 1], std::ios::binary);

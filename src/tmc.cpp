@@ -47,6 +47,8 @@ static void help() {
         "  --max-steps N              Instruction limit per entry (default 250000)\n"
         "  --max-paths N              Pending path limit per entry (default 2048)\n"
         "  --max-objects N            Memory object limit per entry (default 65536)\n"
+        "  --max-spurious-wakeups N   Limit spurious condition-variable wakeups per thread (default unlimited;\n"
+        "                             LLVM engine only); proofs then assume no thread sees more than N\n"
         "  --object-bits N            Object bits forwarded to CBMC (1..63)\n"
         "\n"
         "Checks:\n"
@@ -75,6 +77,7 @@ static void help() {
 
 static verdict::Policy scanPolicy(int argc, char **argv) {
     verdict::Policy p;
+    p.maxSpuriousWakeups = ir::maxSpuriousWakeups();
     for (int i = 1; i < argc && argv[i][0] == '-'; ++i) {
         string opt = argv[i];
         if (opt == "--cbmc")
@@ -92,6 +95,9 @@ static verdict::Policy scanPolicy(int argc, char **argv) {
             if (!v.empty() && v.size() <= 9 && v[0] != '0' &&
                 v.find_first_not_of("0123456789") == string::npos)
                 p.unwindBound = static_cast<unsigned>(std::stoul(v));
+        } else if (opt == "--max-spurious-wakeups" && i + 1 < argc && argv[i + 1][0] != '-') {
+            if (auto limit = parseTimeoutMs(argv[++i]))
+                p.maxSpuriousWakeups = *limit;
         } else if ((opt == "--engine" || opt == "--pal" || opt == "--unit" || opt == "--function" ||
                     opt == "--object-bits" || opt == "--indep-timeout-ms" || opt == "--timeout-ms" ||
                     opt == "--max-steps" || opt == "--max-paths" || opt == "--max-objects") &&
@@ -122,7 +128,8 @@ static int failArg(const verdict::Policy &policy, string_view msg) {
 }
 
 // Explain why a parsed command line cannot run; empty when it is acceptable.
-static string invalidCombination(const string &engine, const Backend &backend, bool strictSubobject) {
+static string invalidCombination(const string &engine, const Backend &backend, bool strictSubobject,
+                                 bool limitSpurious) {
     bool cbmcOnly = backend.full || backend.needs_goto();
     if (engine != "auto" && engine != "native" && engine != "llvm" && engine != "independent" && engine != "cbmc" &&
         engine != "smt")
@@ -133,6 +140,8 @@ static string invalidCombination(const string &engine, const Backend &backend, b
         return "--full cannot be combined with --engine native, --engine smt, --interval, or --loop-contracts";
     if (strictSubobject && (cbmcOnly || engine == "cbmc" || engine == "native" || backend.smt))
         return "strict subobject bounds (--strict-subobject-bounds or TMC_STRICT_SUBOBJECT_BOUNDS) need the LLVM engine";
+    if (limitSpurious && (cbmcOnly || engine == "cbmc" || engine == "native" || backend.smt))
+        return "--max-spurious-wakeups needs the LLVM engine";
     return {};
 }
 
@@ -177,7 +186,7 @@ static int worker(int argc, char **argv) {
     try {
     journal.openFromEnvironment();
     string engine = "auto";
-    bool stats = false, induct = false, strictSubobject = false;
+    bool stats = false, induct = false, strictSubobject = false, limitSpurious = false;
     Backend backend;
     bool &full = backend.full;
     std::vector<string> entries;
@@ -214,6 +223,15 @@ static int worker(int argc, char **argv) {
             if (!parsed)
                 return failArg(policy, "invalid --indep-timeout-ms: " + val + " (expected 0..999999999)");
             indepTimeoutMs = *parsed;
+        } else if (option == "--max-spurious-wakeups" && i < argc) {
+            string val = argv[i++];
+            auto parsed = parseTimeoutMs(val);
+            if (!parsed)
+                return failArg(policy, "invalid --max-spurious-wakeups: " + val + " (expected 0..999999999)");
+            limitSpurious = true;
+            policy.maxSpuriousWakeups = *parsed;
+            if (setenv("TMC_MAX_SPURIOUS_WAKEUPS", std::to_string(*parsed).c_str(), 1))
+                throw runtime_error("setenv");
         } else if (option == "--unit" && i < argc)
             backend.units.emplace_back(argv[i++]);
         else if (option == "--function" && i < argc)
@@ -273,7 +291,7 @@ static int worker(int argc, char **argv) {
     backend.smt = engine == "smt";
     bool irEnabled = engine == "llvm" || engine == "independent";
     bool effectiveStrict = strictSubobject || ir::strictSubobjectBoundsEnabled();
-    if (auto why = invalidCombination(engine, backend, effectiveStrict); !why.empty())
+    if (auto why = invalidCombination(engine, backend, effectiveStrict, limitSpurious); !why.empty())
         return failArg(policy, why);
     if (bound.empty() || bound.size() > 9 || bound[0] == '0' || bound.find_first_not_of("0123456789") != string::npos)
         return failArg(policy, "invalid --unwind: " + bound + " (expected 1..999999999)");
@@ -492,7 +510,8 @@ int main(int argc, char **argv) {
         }
         if (opt == "--engine" || opt == "--pal" || opt == "--unit" || opt == "--function" ||
             opt == "--unwind" || opt == "--object-bits" || opt == "--indep-timeout-ms" ||
-            opt == "--max-steps" || opt == "--max-paths" || opt == "--max-objects") {
+            opt == "--max-steps" || opt == "--max-paths" || opt == "--max-objects" ||
+            opt == "--max-spurious-wakeups") {
             if (i + 1 >= argc || argv[i + 1][0] == '-')
                 return failArg(prePolicy, "missing " + opt + " value");
             ++i;

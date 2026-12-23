@@ -14,7 +14,6 @@
 #include "ir_float.hpp"
 #include "ir_cache.hpp"
 #include "ir_diag.hpp"
-#include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/DebugInfo.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
@@ -131,6 +130,87 @@ class Machine {
     z3::solver solver{ctx};
     z3::solver fastSolver{ctx};
     std::optional<z3::model> lastModel;
+    // Resource accounting for one query and for all inductive summaries of this entry.
+    const unsigned queryCap = queryRlimit(), inductCap = inductRlimit();
+    bool summarizing = false;
+    uint64_t summaryUnits = 0;
+    uint32_t summaryStart = 0;
+    size_t summarySteps = 0;
+    unsigned summaryFallbacks = 0;
+    std::set<const BasicBlock *> unsummarized; // Headers of loops denied a summary by the budget.
+    std::chrono::steady_clock::time_point summaryDeadline{};
+    std::chrono::steady_clock::duration slowestQuery{}, summaryTime{};
+    string slowestAt = "-";
+    struct QueryTimer {
+        Machine &machine;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~QueryTimer() {
+            auto spent = std::chrono::steady_clock::now() - start;
+            if (spent <= machine.slowestQuery)
+                return;
+            machine.slowestQuery = spent;
+            auto *loc = machine.current ? sourceLocation(*machine.current, nullptr) : nullptr;
+            machine.slowestAt = loc ? loc->getFilename().str() + ":" + std::to_string(loc->getLine()) : "-";
+        }
+    };
+    // Cumulative over the context (modulo 2^32), so differences measure the work of the checks in between.
+    static uint32_t resourceCount(const z3::solver &sol) {
+        auto stats = sol.statistics();
+        for (unsigned i = 0; i < stats.size(); ++i)
+            if (stats.is_uint(i) && stats.key(i) == "rlimit count")
+                return stats.uint_value(i);
+        return 0;
+    }
+    uint64_t summarySpent() const {
+        return summaryUnits + (summarizing ? uint32_t(resourceCount(fastSolver) - summaryStart) : 0);
+    }
+    bool summaryExhausted() const {
+        return (inductCap && summaryUnits >= inductCap) || summarySteps >= maxSteps/4 ||
+               (indepTimeoutMs && summaryTime >= std::chrono::milliseconds(indepTimeoutMs/4));
+    }
+    // Charge everything a summary attempt does, successful or not, to the entry's induction budget.
+    struct SummaryScope {
+        Machine &m;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        explicit SummaryScope(Machine &machine) : m(machine) {
+            m.summaryStart = resourceCount(m.fastSolver);
+            m.summaryDeadline = start + std::chrono::milliseconds(m.indepTimeoutMs/4) - m.summaryTime;
+            m.summarizing = true;
+        }
+        SummaryScope(const SummaryScope &) = delete;
+        ~SummaryScope() {
+            m.summaryUnits = m.summarySpent();
+            m.summaryTime += std::chrono::steady_clock::now() - start;
+            m.summarizing = false;
+        }
+    };
+    // Units left for the summary attempt in progress; gives up the attempt when none are.
+    std::optional<uint64_t> summaryBudget() const {
+        if (!summarizing || !inductCap)
+            return std::nullopt;
+        auto spent = summarySpent();
+        need(spent < inductCap, "induction budget");
+        return inductCap - spent;
+    }
+    // Check a goal that needs more than the fast attempt, but never without a bound.
+    z3::check_result boundedCheck(z3::solver &sol) {
+        uint64_t cap = queryCap;
+        if (auto left = summaryBudget())
+            cap = cap ? std::min(cap, *left) : *left;
+        sol.set("rlimit", static_cast<unsigned>(cap));
+        applyTimeout(sol);
+        // The counter belongs to the context, so any of its solvers reports it.
+        const auto before = resourceCount(fastSolver);
+        auto result = sol.check();
+        if (result == z3::unknown) {
+            checkTimeout(sol);
+            // Depending on the tactic, Z3 names an exhausted limit "canceled" or "unknown"; the consumed units are reliable.
+            bool exhausted = cap && uint32_t(resourceCount(sol) - before) >= cap;
+            need(false, !exhausted ? "inconclusive solver"
+                        : summarizing ? "induction budget" : "query budget; raise TMC_QUERY_RLIMIT");
+        }
+        return result;
+    }
     State s{ctx};
     std::vector<State> pending;
     const DataLayout &layout;
@@ -245,7 +325,9 @@ class Machine {
         if (!inside.is_false())
             check(!inside || varargTypeMatches(p, load.getType()), "va_arg type mismatch");
     }
-    Seen seen;
+    Seen seen{envLimit(Seen::variable, Seen::defaultWords)};
+    const std::optional<unsigned> spuriousLimit = maxSpuriousWakeups();
+    bool spuriousPruned = false;
     unsigned alternatives = 0, revisits = 0, acquireSplits = 0;
     uint64_t scanBytes = 0, scanSummaries = 0;
     unsigned forwarded = 0, fixedCount = 0, roundTrips = 0;
@@ -386,7 +468,9 @@ class Machine {
             return true;
         if (includeMemAxioms && s.mem.hasIntBase())
             g = (g && s.mem.ptrIntAxioms(ctx)).simplify();
+        summaryBudget();
         ++queries;
+        QueryTimer timer{*this};
         auto goal = representative(g);
         // After 4 failed proofs within an entry point, fall back to the original solver check for remaining queries.
         if (wideSubtraction && joins && linearAttempts-linear<4 && linearCandidate(goal)) {
@@ -408,35 +492,22 @@ class Machine {
             return false;
         z3::expr_vector assumptions(ctx);
         assumptions.push_back(goal);
-        if (hasNonlinear) {
-            applyTimeout(solver);
-            auto result = solver.check(assumptions);
-            if (result == z3::unknown) {
-                checkTimeout(solver);
-                need(false, "inconclusive solver");
-            }
-            if (result == z3::sat && model)
-                lastModel = solver.get_model();
-            return result == z3::sat;
-        }
-        applyTimeout(fastSolver);
-        auto result = fastSolver.check(assumptions);
+        // Assumptions keep what earlier checks learned but bypass the bit-vector tactics. Whether that solves a
+        // multiplication quickly depends on incidental term order, so the attempt is limited like the fast one.
+        auto &attempt = hasNonlinear ? solver : fastSolver;
+        applyTimeout(attempt);
+        auto result = attempt.check(assumptions);
         if (result == z3::unknown) {
-            checkTimeout(fastSolver);
+            checkTimeout(attempt);
             z3::solver oneshot(ctx);
-            applyTimeout(oneshot);
             oneshot.add(goal);
-            result = oneshot.check();
-            if (result == z3::unknown) {
-                checkTimeout(oneshot);
-                need(false, "inconclusive solver");
-            }
+            result = boundedCheck(oneshot);
             if (result == z3::sat && model)
                 lastModel = oneshot.get_model();
             return result == z3::sat;
         }
         if (result == z3::sat && model)
-            lastModel = fastSolver.get_model();
+            lastModel = attempt.get_model();
         return result == z3::sat;
     }
     void check(const expr &condition, const string &why) {
@@ -550,6 +621,73 @@ class Machine {
         return sub && sub->getOpcode() == Instruction::Sub && sub->getType()->isIntegerTy(64) &&
                isa<PtrToIntOperator>(sub->getOperand(0)) && isa<PtrToIntOperator>(sub->getOperand(1));
     }
+    // Rewrite `value == wanted` over a choice between constants into the condition that selects a matching one, so that a
+    // null check leaves the allocation flag itself on the path. Not every Z3 version simplifies this far.
+    static std::optional<expr> selects(const expr &value, const expr &wanted, unsigned depth = 8) {
+        if (value.is_numeral())
+            return value.ctx().bool_val(z3::eq(value,wanted));
+        if (!value.is_ite() || !depth)
+            return std::nullopt;
+        auto yes = selects(value.arg(1),wanted,depth-1);
+        auto no = yes ? selects(value.arg(2),wanted,depth-1) : std::nullopt;
+        if (!no)
+            return std::nullopt;
+        auto cond = value.arg(0);
+        return ((cond && *yes) || (!cond && *no)).simplify();
+    }
+    static expr sameAddress(const expr &a, const expr &b) {
+        auto x = a.extract(63,0).simplify(), y = b.extract(63,0).simplify();
+        if (x.is_numeral())
+            std::swap(x,y);
+        auto known = y.is_numeral() ? selects(x,y) : std::nullopt;
+        return known ? *known : x==y;
+    }
+    // Simplify a pointer on read with facts the current path already decided; do not carry them past joins.
+    // Allocation results depend on one-bit success flags, whose tests differ in shape between Z3 versions.
+    expr decided(const expr &value) {
+        bool conjunction = s.guard.is_and();
+        unsigned count = conjunction ? s.guard.num_args() : 1;
+        z3::expr_vector from(ctx), to(ctx);
+        for (unsigned i=0; i<count && i<64; ++i) {
+            auto fact = conjunction ? s.guard.arg(count-1-i) : s.guard;
+            if (value.is_ite()) {
+                auto cond = value.arg(0);
+                if (z3::eq(fact,cond))
+                    return value.arg(1);
+                if ((fact.is_not() && z3::eq(fact.arg(0),cond)) ||
+                    (cond.is_not() && z3::eq(cond.arg(0),fact)))
+                    return value.arg(2);
+            }
+            bool negated = fact.is_not();
+            auto equality = negated ? fact.arg(0) : fact;
+            if (!equality.is_eq() || !equality.arg(0).is_bv() || width(equality.arg(0)) != 1)
+                continue;
+            auto flag = equality.arg(0), known = equality.arg(1);
+            if (flag.is_numeral())
+                std::swap(flag,known);
+            uint64_t n;
+            if (!flag.is_const() || flag.is_numeral() || !known.is_numeral_u64(n))
+                continue;
+            from.push_back(flag);
+            to.push_back(bv(negated ? !n : n,1));
+        }
+        if (from.empty())
+            return value;
+        auto changed = expr(value).substitute(from,to);
+        return z3::eq(changed,value) ? value : changed.simplify();
+    }
+    // Return the only value the expression can have on this path, if it is unique.
+    std::optional<expr> settled(const expr &x) {
+        auto value = x.simplify();
+        if (value.is_numeral())
+            return value;
+        if (!possible(s.guard,true))
+            throw Infeasible{};
+        auto candidate = lastModel->eval(value,true).simplify();
+        if (!candidate.is_numeral() || possible(s.guard && value!=candidate))
+            return std::nullopt;
+        return candidate;
+    }
     expr eval(const Value *v) {
         if (auto *i = dyn_cast<ConstantInt>(v)) {
             SmallString<48> digits;
@@ -612,20 +750,8 @@ class Machine {
         if (frame().undefValues.count(v))
             return fresh("undef", bits(v->getType()));
         auto value = frame().values.at(v);
-        // Simplify selects on read only when already decided along the current path; do not carry them past joins.
-        if (v->getType()->isPointerTy() && value.is_ite()) {
-            auto cond = value.arg(0);
-            bool conjunction = s.guard.is_and();
-            unsigned count = conjunction ? s.guard.num_args() : 1;
-            for (unsigned i=0; i<count && i<64; ++i) {
-                auto fact = conjunction ? s.guard.arg(count-1-i) : s.guard;
-                if (z3::eq(fact,cond))
-                    return value.arg(1);
-                if ((fact.is_not() && z3::eq(fact.arg(0),cond)) ||
-                    (cond.is_not() && z3::eq(cond.arg(0),fact)))
-                    return value.arg(2);
-            }
-        }
+        if (v->getType()->isPointerTy() && !value.is_numeral())
+            return decided(value);
         return value;
     }
     void initialize(const expr &p, const Constant *v) {
@@ -662,7 +788,8 @@ class Machine {
     void initializeGlobal(const GlobalVariable &g, const expr &p) {
         if (!g.getInitializer()->isNullValue())
             initialize(p, g.getInitializer());
-        s.mem.object(p).readonly = g.isConstant();
+        if (g.isConstant())
+            s.mem.sealConstant(p);
     }
     void startTls(unsigned id) {
         auto &slots = s.threads.workers[id].tls;
@@ -876,8 +1003,8 @@ class Machine {
             frame().varargs = base;
         }
     }
-    // All PHIs in the same block read their incoming values simultaneously before updating.
-    void enter(const BasicBlock *dest, const BasicBlock *from) {
+    // Count loop iterations when control reaches a header.
+    void countIteration(const BasicBlock *dest, const BasicBlock *from) {
         auto &f = frame();
         auto *loop = loops.at(f.function)->getLoopFor(dest);
         if (loop && loop->getHeader() == dest) {
@@ -886,9 +1013,18 @@ class Machine {
                 count = 0;
             else {
                 usedBoundedUnwind = true;
-                check(ctx.bool_val(++count < bound), "unwinding assertion");
+                bool more = ++count < bound;
+                // A loop that was only unwound for lack of induction budget says nothing about the program.
+                if (!more && unsummarized.count(dest))
+                    need(!possible(s.guard), "induction budget; raise TMC_INDUCT_RLIMIT or --unwind");
+                check(ctx.bool_val(more), "unwinding assertion");
             }
         }
+    }
+    // All PHIs in the same block read their incoming values simultaneously before updating.
+    void enter(const BasicBlock *dest, const BasicBlock *from) {
+        auto &f = frame();
+        countIteration(dest, from);
         std::map<const Value *, expr> incoming;
         std::map<const Value *, std::map<unsigned, expr>> incomingPtrs;
         for (auto &phi : dest->phis()) {
@@ -1022,6 +1158,17 @@ class Machine {
         auto *br = dyn_cast<BranchInst>(block->getTerminator());
         return br && br->isConditional() && continuation(block);
     }
+    // Verify the condition that keeps a guarded block away from its trap and return the block that follows.
+    const BasicBlock *passGuard(const BranchInst &branch) {
+        auto cond = eval(branch.getCondition())!=0;
+        auto *next = continuation(branch.getParent());
+        bool positive = next==branch.getSuccessor(0);
+        auto *failure = trap(branch.getSuccessor(positive ? 1 : 0));
+        need(next && failure,"invalid arm guard");
+        auto code = cast<ConstantInt>(failure->getArgOperand(0))->getZExtValue();
+        check(positive ? cond : !cond,ubsanReason(code,branch.getParent()));
+        return next;
+    }
     static bool armCall(const Instruction &i) {
         auto *call = dyn_cast<CallInst>(&i);
         auto *callee = call ? call->getCalledFunction() : nullptr;
@@ -1154,7 +1301,18 @@ class Machine {
         s.fixed = std::move(before.fixed);
         return true;
     }
+    // Side-effect-free blocks that decide one compound condition starting at a branch; see ir_region.inc.
+    std::map<const BasicBlock *, std::vector<const BasicBlock *>> decisions;
+    const std::vector<const BasicBlock *> &decisionBlocks(const BasicBlock *from);
+    struct Arrival {
+        const BasicBlock *from;
+        expr when;
+    };
+    using Arrivals = std::vector<Arrival>;
+    expr anyArrival(const Arrivals &edges);
+    void bindArrivals(const BasicBlock *dest, const Arrivals &edges);
     // Share the same exploration order and path budget across branches and indirect calls.
+    bool mergeDecisions(const BranchInst &branch, const expr &cond);
     template<class Transition>
     void forkPath(std::optional<State> &first, const expr &condition, Transition transition) {
         auto guard = (s.guard && condition).simplify();
@@ -1191,7 +1349,11 @@ class Machine {
     // Merge with an earlier DFS exit of the same loop without mixing outer iteration counts.
     void takeEdge(const BasicBlock *dest, const BasicBlock *from) {
         enter(dest, from);
-        if (!combineReturns || pending.empty() || s.threads.workers.size()!=1 ||
+        combineExit(dest, from, dest->getSinglePredecessor()==from);
+    }
+    // `complete` tells whether every edge into dest was taken together, so that both sides evaluated the same PHIs.
+    void combineExit(const BasicBlock *dest, const BasicBlock *from, bool complete) {
+        if (!complete || !combineReturns || pending.empty() || s.threads.workers.size()!=1 ||
             !s.jumpBufs.empty() || !s.freshRegions.empty())
             return;
         auto &other = pending.back();
@@ -1200,7 +1362,7 @@ class Machine {
             return;
         auto &prior = other.frames.back();
         if (!canCombine(frame().invocation,prior.invocation,other.threads.workers.size(),
-                        s.syncEpoch,other.syncEpoch) || dest->getSinglePredecessor()!=from)
+                        s.syncEpoch,other.syncEpoch))
             return;
         auto &info = *loops.at(frame().function);
         auto *loop = info.getLoopFor(from);
@@ -1369,6 +1531,7 @@ class Machine {
             access(p, bv(n), read, write, atomic, doAcquire, doRelease, releaseClock);
     }
     void pthreadCall(const CallInst &, StringRef, const std::vector<expr> &);
+    void limitTimedWakeup(const CallInst &);
     size_t maxSteps = envLimit("TMC_MAX_STEPS", 250000);
     size_t maxPaths = envLimit("TMC_MAX_PATHS", 2048);
     unsigned indepTimeoutMs = envTimeoutMs("TMC_INDEP_TIMEOUT_MS");
@@ -1380,6 +1543,8 @@ class Machine {
     }
     void checkTimeout(const z3::solver &sol) const {
         checkDeadline();
+        if (summarizing && indepTimeoutMs && std::chrono::steady_clock::now() >= summaryDeadline)
+            throw std::domain_error("induction budget");
         if (indepTimeoutMs && sol.reason_unknown().find("timeout") != string::npos)
             throw Timeout();
     }
@@ -1389,7 +1554,8 @@ class Machine {
         auto now = std::chrono::steady_clock::now();
         if (now >= deadline)
             throw Timeout();
-        auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        auto until = summarizing ? std::min(deadline, std::max(now, summaryDeadline)) : deadline;
+        auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(until - now).count();
         return rem > 0 ? static_cast<unsigned>(rem) : 1u;
     }
     void applyTimeout(z3::solver &sol) const {
@@ -1410,6 +1576,7 @@ class Machine {
     Machine(const DataLayout &dl, unsigned b, bool verbose, bool induction)
         : layout(dl), bound(b), stats(verbose), induct(induction) {
         fastSolver.set("rlimit", 25000u);
+        solver.set("rlimit", 4000000u);
         if (indepTimeoutMs)
             deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(indepTimeoutMs);
     }
@@ -1584,16 +1751,29 @@ class Machine {
     string verdictQualifier() const {
         if (completedPaths == 0 && feasibleChecks == 0)
             return "vacuous";
-        if (induct && summaries > 0 && !usedBoundedUnwind)
+        if (induct && summaries > 0 && !usedBoundedUnwind && !spuriousPruned)
             return "inductive";
-        return "bounded, unwind=" + std::to_string(bound);
+        return "bounded, unwind=" + std::to_string(bound) +
+               (spuriousPruned ? ", spurious-wakeups<=" + std::to_string(*spuriousLimit) : "");
+    }
+    // Explain an exhausted budget whose likely cause is a full state table.
+    string budgetHint() const {
+        return !seen.overflowed() ? string()
+             : "; state table full after " + std::to_string(seen.states()) + " states, raise " + Seen::variable;
     }
     ~Machine() {
         if (stats) {
             std::ostringstream buf;
             buf << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                 << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
-                << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " linearAttempts=" << linearAttempts << " linear=" << linear << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits << "\n";
+                << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " linearAttempts=" << linearAttempts << " linear=" << linear << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits
+                << " states=" << seen.states() << " statesFull=" << seen.overflowed()
+                << " inductionFallbacks=" << summaryFallbacks << " inductionUnits=" << summaryUnits
+                << " maxQueryMs=" << std::chrono::duration_cast<std::chrono::milliseconds>(slowestQuery).count()
+                << " maxQueryAt=" << slowestAt << "\n";
+            if (seen.overflowed())
+                buf << "llvm state deduplication: table full after " << seen.states()
+                    << " states, new states are no longer recorded (raise " << Seen::variable << ")\n";
             writeDiag(buf.str());
         }
     }
@@ -1604,6 +1784,7 @@ class Machine {
 #include "ir_stdlib.inc"
 #include "ir_pthread.inc"
 #include "ir_loop.inc"
+#include "ir_region.inc"
 
 void Machine::external(const CallInst &call, const Function &f, const std::vector<expr> &a) {
     auto rawName = f.getName();
@@ -2550,7 +2731,7 @@ bool Machine::execute(bool inArm) {
             if (inst->isEquality()) {
                 auto aId = a.extract(63, 32), bId = b.extract(63, 32);
                 auto aInvalid = aId == bv(UINT32_MAX, 32), bInvalid = bId == bv(UINT32_MAX, 32);
-                auto eq = (a.extract(63, 0) == b.extract(63, 0)) &&
+                auto eq = sameAddress(a, b) &&
                           (!(aInvalid && bInvalid) || a.extract(127, 96) == b.extract(127, 96));
                 output(bit(inst->getPredicate() == CmpInst::ICMP_EQ ? eq : !eq));
                 return true;
@@ -2831,13 +3012,7 @@ bool Machine::execute(bool inArm) {
         else {
             auto cond = (eval(inst->getCondition()) != 0).simplify();
             if (inArm) {
-                auto *next = continuation(inst->getParent());
-                bool positive = next==inst->getSuccessor(0);
-                auto *failure = trap(inst->getSuccessor(positive ? 1 : 0));
-                need(next && failure,"invalid arm guard");
-                auto code = cast<ConstantInt>(failure->getArgOperand(0))->getZExtValue();
-                check(positive ? cond : !cond,ubsanReason(code,inst->getParent()));
-                enter(next,inst->getParent());
+                enter(passGuard(*inst),inst->getParent());
                 return true;
             }
             if (induct && s.threads.workers.size()==1 && summarize(*inst))
@@ -2848,7 +3023,8 @@ bool Machine::execute(bool inArm) {
             else if (!join(*inst, cond)) {
                 auto *yes = inst->getSuccessor(0), *no = inst->getSuccessor(1);
                 Edges edges{{cond,yes},{!cond,no}};
-                if ((!checkedArm(yes) && !checkedArm(no)) || !joinArms(inst->getParent(),edges))
+                if (((!checkedArm(yes) && !checkedArm(no)) || !joinArms(inst->getParent(),edges)) &&
+                    !mergeDecisions(*inst,cond))
                     choose(edges);
             }
         }
@@ -2890,18 +3066,6 @@ bool Machine::execute(bool inArm) {
 bool Program::ensureLinked() {
     if (linked)
         return true;
-    if (!prelinked.empty()) {
-        auto parsed = parseBitcodeFile(MemoryBufferRef(prelinked, "linked.bc"), context);
-        if (!parsed) {
-            std::string errBuf;
-            raw_string_ostream errStream(errBuf);
-            errStream << toString(parsed.takeError()) << "\n";
-            writeDiag(errBuf);
-            return false;
-        }
-        linked = std::move(*parsed);
-        return true;
-    }
     if (stats)
         writeDiag("llvm link units=" + std::to_string(files.size()) + "\n");
     SMDiagnostic diagnostic;
@@ -2944,16 +3108,6 @@ bool Program::ensureLinked() {
         writeDiag(errBuf);
         return false;
     }
-    return true;
-}
-
-bool Program::linkToBitcode(std::string &outBitcode) {
-    if (!ensureLinked())
-        return false;
-    SmallVector<char, 0> data;
-    raw_svector_ostream stream(data);
-    WriteBitcodeToFile(*linked, stream);
-    outBitcode.assign(data.data(), data.size());
     return true;
 }
 
@@ -3016,7 +3170,13 @@ int Program::driver(const string &name, std::ostream &out) {
         return 0;
     }
     Machine machine(module->getDataLayout(), std::stoul(bound), stats, StringRef(bound).ends_with("i"));
-    machine.run(*module, entry);
+    try {
+        machine.run(*module, entry);
+    } catch (const std::domain_error &e) {
+        string why = e.what();
+        bool exhausted = why.find("budget") != string::npos || why.find("timeout") != string::npos;
+        throw std::domain_error(why + (exhausted ? machine.budgetHint() : ""));
+    }
     out << "PASS " << name << " (" << machine.verdictQualifier() << ")\n" << fingerprint << "\n";
     return 0;
 }

@@ -6,7 +6,14 @@
 namespace ir {
 // Match only branch points at the same trace depth so ancestor cycles are not pruned as explored.
 // Compare full keys rather than hashes, and pin Z3 expressions to prevent AST ID reuse.
+// Once the table is full, states stop being added but keep being compared: a live term whose ID is not pinned cannot
+// share an ID with a pinned one, so a match is still exact.
 class Seen {
+  public:
+    static constexpr const char *variable = "TMC_MAX_STATE_WORDS";
+    static constexpr size_t defaultWords = 64000000; // 8 bytes each, so about 512 MB of keys.
+
+  private:
     struct KeyHash {
         size_t operator()(const std::vector<uint64_t> &k) const noexcept {
             uint64_t h = 14695981039346656037ULL ^ k.size();
@@ -18,11 +25,17 @@ class Seen {
     };
     std::unordered_set<std::vector<uint64_t>, KeyHash> keys;
     std::unordered_map<unsigned,z3::expr> pinned;
-    size_t words = 0;
+    size_t words = 0, capacity;
+    bool refused = false;
+
   public:
+    explicit Seen(size_t maxWords = defaultWords) : capacity(maxWords) {}
+    size_t states() const { return keys.size(); }
+    // Whether a new state had to be left out, so equal states may be explored more than once.
+    bool overflowed() const { return refused; }
     template<class State> bool duplicate(const State &s) {
-        if (words >= 2000000 || pinned.size() >= 100000)
-            return false;
+        // Every pinned term also occurs in a registered key, so the word count bounds both tables.
+        const bool growing = words < capacity;
         if (!s.jumpBufs.empty() || !s.assignsScopes.empty() || !s.varargTypes.empty() || !s.freshRegions.empty())
             return false;
         auto &t = s.threads;
@@ -31,7 +44,8 @@ class Seen {
         auto put = [&](uint64_t x) { key.push_back(x); };
         auto ptr = [&](const auto *p) { put(reinterpret_cast<uintptr_t>(p)); };
         auto term = [&](const z3::expr &x) {
-            pinned.try_emplace(x.id(),x);
+            if (growing)
+                pinned.try_emplace(x.id(),x);
             put(x.id());
         };
         put(t.trace.size());
@@ -159,6 +173,8 @@ class Seen {
             for (auto &p : w.tls)
                 term(p);
             put(w.timedCalls);
+            put(w.spuriousWakeups);
+            put(w.unsignaled);
             put(w.timedResult.has_value());
             if (w.timedResult)
                 term(*w.timedResult);
@@ -220,6 +236,12 @@ class Seen {
                         put(b);
                 }
             }
+        }
+        if (!growing) {
+            if (keys.count(key))
+                return true;
+            refused = true;
+            return false;
         }
         auto size = key.size();
         if (!keys.insert(std::move(key)).second)
