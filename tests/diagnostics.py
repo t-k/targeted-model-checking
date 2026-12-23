@@ -5,6 +5,8 @@ import re
 import subprocess
 import tempfile
 
+import cross_target
+
 root = Path(__file__).resolve().parents[1]
 tmc = Path(os.environ.get("TMC_IR_TEST", root / "build/tmc")).resolve()
 
@@ -38,6 +40,35 @@ with tempfile.TemporaryDirectory() as tmp:
         assert re.search(rf"{name}\.c:2:[1-9]", p.stdout), (name, p)
         assert not text.startswith("unsigned") or "undefined behavior" not in p.stdout, (name, p)
 print(f"UBSan descriptions and source lines passed {len(UBSAN)}")
+
+# Inductive summaries report the same descriptions as bounded runs.
+LOOPS = {
+    "sum": (0, UBSAN["add"][1], "int sum(int n) { int s = 0; for (int i = 0; i < n; i++)\n  s += 1000000007;\n return s; }"),
+    "scale": (12, UBSAN["mul"][1], "int scale(int n) { int s = 1; for (int i = 0; i < n; i++)\n  s *= 3;\n return s; }"),
+}
+with tempfile.TemporaryDirectory() as tmp:
+    for name, (handler, text, source) in LOOPS.items():
+        (Path(tmp) / f"{name}.c").write_text(source + "\n")
+        for options in ((), ("--induct",)):
+            p = run(tmp, "--engine", "llvm", *options, "--unwind", "24", f"{name}.c", name)
+            assert p.returncode == 10 and f"{text} (UBSan {handler})" in p.stdout.splitlines(), (name, options, p)
+
+# A trap without a location of its own, as optimizers leave behind when they merge traps, is placed at the check that
+# led to it.
+with tempfile.TemporaryDirectory() as tmp:
+    (Path(tmp) / "add.c").write_text(UBSAN["add"][2] + "\n")
+    subprocess.run([cross_target.CLANG, "-S", "-emit-llvm", "-O1", "-Xclang", "-disable-llvm-passes", "-gline-tables-only",
+                    "-fsanitize=signed-integer-overflow", "-fsanitize-trap=all", "-o", "add.ll", "add.c"], cwd=tmp, check=True)
+    text = (Path(tmp) / "add.ll").read_text()
+    bare = re.sub(r"(call void @llvm\.ubsantrap\(i8 0\)[^,\n]*|\bunreachable), !dbg !\d+(, !nosanitize)?", r"\1\2", text)
+    assert bare != text and "ubsantrap(i8 0)" in bare, text
+    (Path(tmp) / "bare.ll").write_text(bare)
+    for name in ("add.ll", "bare.ll"):
+        p = subprocess.run([cross_target.BIN / "tmc-ir", "8", "0", "add", name], cwd=tmp, text=True, capture_output=True,
+                           timeout=60)
+        assert p.returncode == 10 and f"{UBSAN['add'][1]} (UBSan 0)" in p.stdout, (name, p)
+        assert re.search(r"add\.c:2:[1-9]", p.stdout), (name, p)
+print(f"UBSan descriptions held in loops and without locations {len(LOOPS)}")
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)

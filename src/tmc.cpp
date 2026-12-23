@@ -141,20 +141,20 @@ static string invalidCombination(const string &engine, const Backend &backend, b
     if (strictSubobject && (cbmcOnly || engine == "cbmc" || engine == "native" || backend.smt))
         return "strict subobject bounds (--strict-subobject-bounds or TMC_STRICT_SUBOBJECT_BOUNDS) need the LLVM engine";
     if (limitSpurious && (cbmcOnly || engine == "cbmc" || engine == "native" || backend.smt))
-        return "--max-spurious-wakeups needs the LLVM engine";
+        return "--max-spurious-wakeups (or TMC_MAX_SPURIOUS_WAKEUPS) needs the LLVM engine";
     return {};
 }
 
-// CBMC and its SAT solver are optional; report the first one the automatic fallback would miss.
-static string missingFallbackTool() {
+// CBMC and its SAT solver are optional; explain why the automatic fallback cannot run, or return nothing if it can.
+static string fallbackProblem() {
     for (const char *tool : {"cbmc", "cadical"}) {
         try {
             program(tool);
         } catch (const std::exception &) {
-            return tool;
+            return string(tool) + " not found in PATH";
         }
     }
-    return {};
+    return cbmcProblem(program("cbmc"));
 }
 
 static void reorderRecords(std::vector<verdict::Record> &records, const std::vector<string> &order) {
@@ -186,7 +186,7 @@ static int worker(int argc, char **argv) {
     try {
     journal.openFromEnvironment();
     string engine = "auto";
-    bool stats = false, induct = false, strictSubobject = false, limitSpurious = false;
+    bool stats = false, induct = false, strictSubobject = false;
     Backend backend;
     bool &full = backend.full;
     std::vector<string> entries;
@@ -228,7 +228,6 @@ static int worker(int argc, char **argv) {
             auto parsed = parseTimeoutMs(val);
             if (!parsed)
                 return failArg(policy, "invalid --max-spurious-wakeups: " + val + " (expected 0..999999999)");
-            limitSpurious = true;
             policy.maxSpuriousWakeups = *parsed;
             if (setenv("TMC_MAX_SPURIOUS_WAKEUPS", std::to_string(*parsed).c_str(), 1))
                 throw runtime_error("setenv");
@@ -291,6 +290,8 @@ static int worker(int argc, char **argv) {
     backend.smt = engine == "smt";
     bool irEnabled = engine == "llvm" || engine == "independent";
     bool effectiveStrict = strictSubobject || ir::strictSubobjectBoundsEnabled();
+    // The limit applies no matter whether an option or the environment set it; only the LLVM engine honors it.
+    bool limitSpurious = policy.maxSpuriousWakeups.has_value();
     if (auto why = invalidCombination(engine, backend, effectiveStrict, limitSpurious); !why.empty())
         return failArg(policy, why);
     if (bound.empty() || bound.size() > 9 || bound[0] == '0' || bound.find_first_not_of("0123456789") != string::npos)
@@ -384,11 +385,11 @@ static int worker(int argc, char **argv) {
         auto sources=backend.units;
         sources.insert(sources.begin(),src);
         std::vector<string> deferred;
-        bool noFallback = irEnabled || effectiveStrict;
+        bool noFallback = irEnabled || effectiveStrict || limitSpurious;
         status=ir::drive(sources,backend.flags,entries,induct ? bound+"i" : bound,stats,self.parent_path(),library,
                          noFallback?nullptr:&deferred,true,backend.unsignedOverflow,policy,
                          policy.json ? &records : nullptr,
-                         {&journal, noFallback ? string() : missingFallbackTool()});
+                         {&journal, fallbackProblem});
         if(noFallback || deferred.empty() || status==2) {
             if (policy.json) {
                 reorderRecords(records, origEntries);

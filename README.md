@@ -125,7 +125,7 @@ Options must precede the first input file. If no entry function is given, `main`
 | `--max-objects N` | Maximum memory objects per entry (default `65536`, env `TMC_MAX_OBJECTS`). |
 | `--max-spurious-wakeups N` | Explores at most `N` spurious `pthread_cond_wait`/`pthread_cond_timedwait` wakeups per thread (default unlimited, env `TMC_MAX_SPURIOUS_WAKEUPS`, LLVM engine only; rejected for `cbmc`/`smt`/`native`). Use it to verify `while (!pred) pthread_cond_wait(...)`, which otherwise exceeds any unwind bound. Proofs that relied on the limit say so (`spurious-wakeups<=N`). `1` still finds a missing retry loop (`if (!pred) pthread_cond_wait(...)`); `0` assumes that spurious wakeups never happen and therefore hides that bug. Timeouts and signals are never limited. The CBMC fallback of `--engine auto` ignores this option. |
 | `--induct` | Enables inductive summarization for loops, arrays, and grids (native and LLVM). The LLVM engine unrolls the remaining loops of an entry once summaries have used up their budget (`TMC_INDUCT_RLIMIT`, a quarter of `--max-steps`, or a quarter of `--indep-timeout-ms`). |
-| `--unit FILE.c` | Adds an extra C translation unit to link (repeatable). |
+| `--unit FILE.c` | Adds an extra C translation unit to link (repeatable). A `FUNCTION` that `FILE.c` defines, even as `static`, always means that one; if only units define it, more than one of them and any as `static`, the run stops with exit code `2`. |
 | `-Ipath`, `-Dname=value` | Preprocessor include/define flags forwarded to all translation units (no space after `-I`/`-D`). |
 | `--pal MODULE.c` | Adds a PAL-verified C module for function substitution (repeatable). |
 | `--stats` | Prints verification path, query counts, merges, cache hits, induction summaries and fallbacks, the size of the state table (`states`, `statesFull`), and the slowest solver query (`maxQueryMs`, `maxQueryAt`). |
@@ -152,7 +152,7 @@ These environment variables tune the LLVM engine. Reaching a budget yields `UNKN
 | --- | --- | --- |
 | `TMC_QUERY_RLIMIT` | `400000000` | Z3 resource units for one solver query (`0` = unlimited). |
 | `TMC_INDUCT_RLIMIT` | `4000000` | Z3 resource units for all inductive summary attempts of one entry (`0` = unlimited). |
-| `TMC_MAX_STATE_WORDS` | `64000000` | Size of the table of visited concurrent states in 8-byte words (about 512 MB). Once it is full, states already in the table are still recognized, new ones are explored without being recorded, and `--stats` and budget-related `UNKNOWN` results say so. |
+| `TMC_MAX_STATE_WORDS` | `64000000` | Size of the table of visited concurrent states in 8-byte words (about 512 MB). The limit applies to each worker process: with the default of up to 4 entry workers, a batch can use about 2 GB, so lower it or `TMC_ENTRY_WORKERS` where memory is tight. Once it is full, states already in the table are still recognized, new ones are explored without being recorded, and `--stats` and budget-related `UNKNOWN` results say so. |
 | `TMC_ENTRY_WORKERS` | up to `4` | Processes that verify the entries of one batch in parallel (`1` = serial). |
 
 ### Exit Codes & Verdict Output

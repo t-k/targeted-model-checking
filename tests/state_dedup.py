@@ -53,4 +53,30 @@ assert full.stat("steps") < partial.stat("steps") < empty.stat("steps"), (full, 
 # The cap must be named when it is the likely reason for running out of budget.
 assert empty.code == 124 and "state table full after" in empty.out and "TMC_MAX_STATE_WORDS" in empty.out, empty
 assert "table full after 1 states" in empty.err, empty
-print(f"State deduplication checks passed {len(jobs) + 3}")
+
+# A schedule that is cut because its state is already being explored has not completed, so it cannot refute vacuity.
+VACUOUS = LOCKED + """
+#define START(otherwise) pthread_t t; if (pthread_create(&t, 0, inc, 0)) otherwise
+void never(void) {
+    START(__CPROVER_assume(0));
+    for (int i = 0; i < L; i++) { ADD; }
+    pthread_join(t, 0); __CPROVER_assume(n < 0); CHECK(0);
+}
+void sometimes(void) {
+    START(__CPROVER_assume(0));
+    for (int i = 0; i < L; i++) { ADD; }
+    pthread_join(t, 0); __CPROVER_assume(__VERIFIER_nondet_int() == 1);
+}
+"""
+strict = "--fail-on-vacuous"
+never, rejected, sometimes = parallel([lambda: expect(VACUOUS, "never", 0, "-DL=2", contains="PASS never (vacuous)"),
+                                       lambda: expect(VACUOUS, "never", 10, "-DL=2", strict, contains="FAIL never (vacuous)"),
+                                       lambda: expect(VACUOUS, "sometimes", 0, "-DL=2", strict, contains="(bounded, unwind=8)")])
+assert all(r.stat("revisits") > 0 for r in (never, rejected, sometimes)), (never, rejected, sometimes)
+
+# Anything but a positive decimal number that fits leaves the default table size in place.
+MALFORMED = ("-1", "-1000", "+1000", " 1000", "1000x", "0x10", "", "0", "99999999999999999999999")
+for value, result in zip(MALFORMED, parallel([lambda v=v: expect(LOCKED, "good", 0, "-DL=2", env={"TMC_MAX_STATE_WORDS": v})
+                                              for v in MALFORMED])):
+    assert all(result.stat(name) == full.stat(name) for name in ("states", "steps", "statesFull")), (value, result)
+print(f"State deduplication checks passed {len(jobs) + 6 + len(MALFORMED)}")

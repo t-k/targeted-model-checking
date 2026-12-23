@@ -281,7 +281,7 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             const auto &types = s.varargTypes.at(at >> 32);
             uint64_t slot = (at & UINT32_MAX) / 8;
             check(ctx.bool_val(slot < types.size()), "format argument mismatch");
-            auto [kind, w] = types[slot];
+            const unsigned kind = std::min<unsigned>(types[slot].kind, varargs::Aggregate), w = types[slot].width;
             check(s.mem.valid(*cursor, 8, 8, false), "va_arg out of bounds");
             if (s.threads.workers.size() > 1)
                 access(*cursor, 8, true, false, false);

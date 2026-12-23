@@ -55,10 +55,12 @@ inline bool compileWithSdk(const std::vector<string> &command, const fs::path &l
 
 // Turn one verifier reply into a verdict, publishing its caches when it passed. Empty when the reply is not acceptable.
 inline std::optional<verdict::Outcome> settleReply(int rc, string report, const string &entry, const string &stamp,
-                                                   const InputProof &proof, const verdict::Policy &policy) {
+                                                   const InputProof &proof, const verdict::Policy &policy,
+                                                   bool commit = true) {
     string qualifier;
-    if (rc == 0 && acceptSlice(report, stamp, entry, true, &qualifier)) {
-        proof.save(qualifier);
+    if (rc == 0 && acceptSlice(report, stamp, entry, commit, &qualifier)) {
+        if (commit)
+            proof.save(qualifier);
         return verdict::passOutcome(entry, "llvm", report.rfind("HIT " + entry, 0) == 0, qualifier, policy);
     }
     verdict::Outcome out;
@@ -111,54 +113,93 @@ struct Batch {
         return out;
     }
 
+    // Turn one complete reply into a verdict. Empty when the entry has to count as unfinished.
+    static std::optional<verdict::Outcome> settleOne(const string &entry, const string &text, const string &stamp,
+                                                     const std::optional<string> &identity,
+                                                     const verdict::Policy &policy) {
+        const bool cached = text == "CACHED " + entry + "\n";
+        const int rc = cached ? 0 : batchCode(text, entry);
+        // Only proofs depend on the exact inputs; counterexamples stand without them.
+        if (rc == 0 && !identity)
+            return std::nullopt;
+        InputProof proof(identity.value_or(""), entry);
+        if (cached) {
+            string qualifier;
+            if (!proof.known(&qualifier) || (policy.failOnVacuous && qualifier.empty()))
+                return std::nullopt;
+            return verdict::passOutcome(entry, "llvm", true, qualifier, policy);
+        }
+        auto report = text.substr(text.find('\n') + 1);
+        std::optional<verdict::Outcome> outcome;
+        try {
+            outcome = settleReply(rc, report, entry, stamp, proof, policy);
+        } catch (const std::exception &e) {
+            // The verdict stands without its cache record; the next run verifies the entry again.
+            std::cerr << "tmc: cannot cache the result of " << entry << ": " << e.what() << '\n';
+            outcome = settleReply(rc, report, entry, stamp, proof, policy, false);
+        }
+        if (!outcome) {
+            outcome.emplace();
+            outcome->status = 2;
+            outcome->record = {entry, "ERROR", "llvm", false, "none", "unknown", "tool_error",
+                               policy.unwindBound, "verifier error"};
+            outcome->text = "ERROR " + entry + "\n";
+        }
+        return outcome;
+    }
+
     // The helper renames complete replies into place, so an empty or missing file means the entry was still running.
+    // A problem with one entry leaves that entry unfinished and never affects the others.
     void settleFinished(const std::vector<string> &plan, const verdict::Policy &policy,
                         std::vector<verdict::Outcome> &done) const {
+        auto attempt = [](const string &what, auto &&action) {
+            try {
+                action();
+                return true;
+            } catch (const std::exception &e) {
+                std::cerr << "tmc: cannot recover " << what << ": " << e.what() << '\n';
+                return false;
+            }
+        };
         std::map<string, long> open;
         for (auto &entry : plan)
             ++open[entry];
         for (auto &outcome : done)
             --open[outcome.record.entry];
         std::vector<std::pair<string, string>> finished;
-        std::set<string> unsuccessful;
-        for (auto &[entry, path] : replies) {
+        std::set<string> unsuccessful; // A proof of these entries must not hide another reply about them.
+        for (auto &reply : replies) {
+            const auto &entry = reply.first, &path = reply.second;
             std::error_code ec;
             if (!fs::exists(path, ec) || !fs::file_size(path, ec) || ec)
                 continue;
-            finished.emplace_back(entry, read_file(path));
-            auto &text = finished.back().second;
+            string text;
+            if (!attempt(entry, [&] { text = read_file(path); })) {
+                unsuccessful.insert(entry);
+                continue;
+            }
             if (text != "CACHED " + entry + "\n" && batchCode(text, entry))
                 unsuccessful.insert(entry);
+            finished.emplace_back(entry, std::move(text));
         }
         if (finished.empty())
             return;
-        string identity = inputPrefix(stamp);
-        for (auto &path : bitcode)
-            identity += digest(read_file(path));
-        for (auto &[entry, text] : finished) {
-            if (open[entry] <= 0)
+        std::optional<string> identity;
+        attempt("proofs", [&] {
+            auto inputs = inputPrefix(stamp);
+            for (auto &path : bitcode)
+                inputs += digest(read_file(path));
+            identity = std::move(inputs);
+        });
+        for (auto &reply : finished) {
+            const auto &entry = reply.first, &text = reply.second;
+            bool success = text == "CACHED " + entry + "\n" || batchCode(text, entry) == 0;
+            if (open[entry] <= 0 || (success && unsuccessful.count(entry)))
                 continue;
-            InputProof proof(identity, entry);
             std::optional<verdict::Outcome> outcome;
-            string qualifier;
-            bool cached = text == "CACHED " + entry + "\n";
-            int rc = cached ? 0 : batchCode(text, entry);
-            if (rc == 0 && unsuccessful.count(entry))
+            attempt(entry, [&] { outcome = settleOne(entry, text, stamp, identity, policy); });
+            if (!outcome)
                 continue;
-            if (cached) {
-                if (!proof.known(&qualifier) || (policy.failOnVacuous && qualifier.empty()))
-                    continue;
-                outcome = verdict::passOutcome(entry, "llvm", true, qualifier, policy);
-            } else {
-                outcome = settleReply(rc, text.substr(text.find('\n') + 1), entry, stamp, proof, policy);
-            }
-            if (!outcome) {
-                outcome.emplace();
-                outcome->status = 2;
-                outcome->record = {entry, "ERROR", "llvm", false, "none", "unknown", "tool_error",
-                                   policy.unwindBound, "verifier error"};
-                outcome->text = "ERROR " + entry + "\n";
-            }
             --open[entry];
             done.push_back(std::move(*outcome));
         }
@@ -168,7 +209,8 @@ struct Batch {
 // Optional collaborators of drive(); the defaults suit nested runs that must not report anything themselves.
 struct DriveHooks {
     verdict::Journal *journal = nullptr;
-    string missingFallback; // Name of the tool that makes the CBMC fallback unavailable, if any.
+    // Explain why the CBMC fallback is unavailable, if it is. Called at most once, when an entry needs the fallback.
+    string (*fallbackProblem)() = nullptr;
 };
 
 // Fix the declaration location so temporary header paths do not perturb debug info.
@@ -275,6 +317,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
 
     // Compile each translation unit once and share the verified bitcode across all entry points.
     std::vector<std::unique_ptr<Temp>> bitcode;
+    // The supervisor recovers unreported results from these files, so they must outlive the last journal record.
+    std::vector<std::unique_ptr<Temp>> replies;
     const auto stamp = engineStamp(engine, bound);
     string identity = inputPrefix(stamp);
     std::vector<std::pair<int,string>> results;
@@ -307,7 +351,6 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             bitcode.push_back(std::make_unique<Temp>(".tmc", ".bc"));
             command.insert(command.end(),{fs::absolute(source),bitcode.back()->path});
         }
-        std::vector<std::unique_ptr<Temp>> replies;
         for (auto &entry : entries) {
             replies.push_back(std::make_unique<Temp>(".tmc"));
             command.insert(command.end(),{entry,replies.back()->path});
@@ -367,6 +410,10 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
                 cmd.push_back(perFileQuoteDir[i]);
             }
             cmd.insert(cmd.end(), flags.begin(), flags.end());
+            // Clang drops static functions that nothing references. With several units, another one could then provide
+            // the entry in place of a static function of the same name.
+            if (effectiveSources.size() > 1)
+                cmd.insert(cmd.end(), {"-Xclang", "-femit-all-decls"});
             cmd.insert(cmd.end(), {"-o", bitcode.back()->path, "-x", "c", fs::absolute(effectiveSources[i])});
             diagnostics.push_back(std::make_unique<Temp>(".tmc"));
             jobs.push_back(std::make_unique<Child>(cmd, "/dev/null", "", Streams{-1, -1, diagnostics.back()->path}));
@@ -397,6 +444,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     effective.unwindBound = static_cast<unsigned>(std::stoul(bound));
     verdict::Reporter reporter{effective, records, hooks.journal};
     int status = 0;
+    std::optional<string> fallback;
     bool explained = false;
     for (size_t index=0; index<entries.size(); ++index) {
         const auto &entry = entries[index];
@@ -424,7 +472,9 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             rc = run(cmd, log.path);
             report = read_file(log.path);
         }
-        if (rc==124 && deferred && hooks.missingFallback.empty()) {
+        if (rc==124 && deferred && !fallback)
+            fallback = hooks.fallbackProblem ? hooks.fallbackProblem() : string();
+        if (rc==124 && deferred && fallback->empty()) {
             std::cerr << "tmc: CBMC fallback for " << entry << " after " << report;
             deferred->push_back(entry);
             continue;
@@ -438,7 +488,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             return 2;
         }
         if (rc==124 && deferred && !explained) {
-            std::cerr << "tmc: " << hooks.missingFallback << " not found in PATH; skipping the CBMC fallback and keeping "
+            std::cerr << "tmc: " << *fallback << "; skipping the CBMC fallback and keeping "
                          "UNKNOWN results (install it, or pass --engine independent to silence this note)\n";
             explained = true;
         }

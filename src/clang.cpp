@@ -189,12 +189,7 @@ int main(int argc, char **argv) try {
     size_t entryWorkers = 1;
     if (!serialEntries && pending.size() >= 2) {
         entryWorkers = std::min<size_t>(pending.size(), std::min<size_t>(ir::workers(pending.size(), false), 4));
-        if (const char *env = getenv("TMC_ENTRY_WORKERS"); env && *env) {
-            char *tail = nullptr;
-            unsigned long parsed = std::strtoul(env, &tail, 10);
-            if (tail && *tail == '\0' && parsed >= 1)
-                entryWorkers = std::min<size_t>(pending.size(), static_cast<size_t>(parsed));
-        }
+        entryWorkers = std::min(pending.size(), ir::envLimit("TMC_ENTRY_WORKERS", entryWorkers));
     }
     if (!pending.empty()) {
         // Link once; forked workers share the linked module.
@@ -212,7 +207,9 @@ int main(int argc, char **argv) try {
             outputs[idx] = result.text;
             stream(idx);
         };
-        entry_pool::Pool pool;
+        if (verbose)
+            std::cerr << "entry workers=" << entryWorkers << '\n';
+        entry_pool::Pool pool(watchdog);
         if (entryWorkers > 1 && pool.start(entryWorkers, pending.size(), run)) {
             if (!pool.collect(done))
                 return 2;

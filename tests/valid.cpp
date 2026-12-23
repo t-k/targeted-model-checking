@@ -75,6 +75,18 @@ static void checkRecentWrites(z3::context &c) {
         all.invalidate(at(1),length);
         assert(all.empty());
     }
+    // Offsets have 32 bits, so nothing could later invalidate a write that reaches past them. Never keep one, and still
+    // forget what it overwrites.
+    for (unsigned count : {1u,2u,4u,8u})
+        for (unsigned back=1;back<=9;++back) {
+            ir::RecentWrites edge;
+            unsigned offset=0u-back;
+            bool fits=uint64_t(offset)+count<=UINT32_MAX;
+            edge.add(write(16,4,1));
+            edge.add(write(offset,count,2));
+            assert(bool(edge.find(at(offset),count,false))==fits);
+            assert(!fits || edge.find(at(16),4,false));
+        }
     cache.invalidate(c.bv_const("anywhere",32),1);
     assert(cache.empty());
     // After a join, a location written on one side only is unknown, and differing values depend on the condition.
@@ -90,8 +102,8 @@ static void checkRecentWrites(z3::context &c) {
 }
 
 int main(int argc,char **argv) {
-    assert(argc==2);
-    std::ifstream input(argv[1]);
+    assert(argc<=2);
+    std::ifstream input(argc==2 ? argv[1] : "tests/valid.seed.tsv"); // The seed rows suffice where PICT is missing.
     std::string pos,bytes,align,action,state,header;
     std::getline(input,header);
     const std::map<std::string,unsigned> offsets{{"before",3},{"start",4},{"odd",5},{"inside",8},{"end",12},{"beyond",13}};

@@ -4,6 +4,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from tmc_run import parallel
+
 root = Path(__file__).resolve().parents[1]
 tmc = Path(os.environ.get("TMC_IR_TEST", root / "build/tmc")).resolve()
 
@@ -53,4 +55,45 @@ with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp) / "unit.c").write_text("static int unused_pass(int x) { return x; }\nint external_only(int x) { return x; }\n")
     p = verify(tmp, ["used_unknown", "unused_pass"], "batch", "--unit", "unit.c")
     assert p.returncode == 0 and "PASS used_unknown" in p.stdout and "PASS unused_pass" in p.stdout, p
-print(f"Static entry checks passed {len(CASES)}")
+
+# The entry is the function of FILE.c. A function of the same name in another unit must never be verified in its place,
+# whichever of them the linker renames and whether or not anything refers to the static one.
+DECL = "#include <string.h>\nvoid __CPROVER_assert(_Bool, const char *);\n"
+BAD, GOOD = '{ __CPROVER_assert(0, "wrong"); }', '{ __CPROVER_assert(1, "right"); }'
+USE = "void use(void) { check(); }"
+UNITS = [  # FILE.c, --unit files, exit code, expected text
+    (f"static void check(void) {BAD}", [f"void check(void) {GOOD}"], 10, "FAIL check"),
+    (f"static void check(void) {BAD} {USE}", [f"void check(void) {GOOD}"], 10, "FAIL check"),
+    (f"static void check(void) {BAD}", [f"static void check(void) {GOOD}"], 10, "FAIL check"),
+    (f"static void check(void) {BAD}", ["void other(void) {}", f"void check(void) {GOOD}"], 10, "FAIL check"),
+    (f"static void check(void) {GOOD}", [f"void check(void) {BAD}"], 0, "PASS check"),
+    (f"static void check(void) {GOOD}", [f"static void check(void) {BAD}"], 0, "PASS check"),
+    (f"void check(void) {BAD}", [f"static void check(void) {GOOD} {USE}"], 10, "FAIL check"),
+    (f"void check(void) {GOOD}", [f"static void check(void) {BAD} {USE}"], 0, "PASS check"),
+    # Calls keep going to the function that the language selects.
+    (f"void check(void); static void inner(void) {GOOD} void check(void) {{ inner(); }}", [f"void inner(void) {BAD}"], 0,
+     "PASS check"),
+    # FILE.c does not define the entry: a single definition elsewhere is used, several are told apart by nothing.
+    ("void other(void) {}", [f"static void check(void) {BAD} {USE}"], 10, "FAIL check"),
+    ("void other(void) {}", [f"static void check(void) {BAD}"], 2, "entry not defined: check"),
+    ("void other(void) {}", [f"static void check(void) {GOOD}", f"void check(void) {BAD}"], 2, "ambiguous entry: check"),
+    ("void other(void) {}", [f"static void check(void) {GOOD}", f"static void check(void) {BAD}"], 2, "ambiguous entry: check"),
+]
+
+
+def verify_units(mode, row):
+    main, units, code, text = row
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "static.c").write_text(DECL + main)
+        options = []
+        for i, unit in enumerate(units):
+            (Path(tmp) / f"unit{i}.c").write_text(DECL + unit)
+            options += ["--unit", f"unit{i}.c"]
+        first = verify(tmp, ["check"], mode, *options)
+        assert first.returncode == code and text in first.stdout + first.stderr, (mode, row, first)
+        again = verify(tmp, ["check"], mode, *options)
+        assert again.returncode == code, (mode, row, again)
+
+
+checked = parallel([lambda m=mode, r=row: verify_units(m, r) for mode in ("batch", "external") for row in UNITS])
+print(f"Static entry checks passed {len(CASES)} + {len(checked)}")

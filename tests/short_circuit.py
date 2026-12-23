@@ -1,7 +1,6 @@
 """Short-circuit conditions inside loops stay linear, and inductive summaries give up before they cost more than unrolling."""
 import itertools
 import random
-import time
 
 from tmc_run import expect, expect_all, parallel, run
 
@@ -114,6 +113,32 @@ void pointer(void) { X; int v = 3, *p = x == 1 ? 0 : &v; for (int i = 0; i < 3; 
 void pointer_wrong(void) { X; int v = 3, *p = x == 1 ? 0 : &v; for (int i = 0; i < 3; i++) if ((p || y == 1) && *p == 3) hits++; }
 """
 
+# Casting the address of a member records which object an integer came from. The unreachable right-hand side of a
+# condition must not leave such a record behind for casts of the whole object.
+CASTS = """
+#include <stdint.h>
+struct two { int a, b; };
+static struct two g;
+#define NEVER(cast) int hits = 0; unsigned char x = __VERIFIER_nondet_uchar(); \\
+    for (int i = 0; i < 3; i++) if (x == 1 && x == 2 && (cast)) hits++; CHECK(hits == 0)
+void member(void) {
+    struct two s; NEVER(((uintptr_t)&s.b & 3) == 0);
+    struct two *p = (struct two *)(uintptr_t)&s; p->a = 1; p->b = 2; CHECK(s.b == 2);
+}
+void constant(void) {
+    NEVER(((uintptr_t)&g.b & 3) == 0);
+    struct two *p = (struct two *)(uintptr_t)&g; p->a = 1; p->b = 2; CHECK(g.b == 2);
+}
+void back(void) {
+    struct two s = {1, 2}; NEVER(*(int *)((uintptr_t)&s.b) == 2);
+    struct two *p = (struct two *)(uintptr_t)&s; CHECK(p->a == 1 && p->b == 2);
+}
+void member_wrong(void) {
+    struct two s; NEVER(((uintptr_t)&s.b & 3) == 0);
+    struct two *p = (struct two *)(uintptr_t)&s; p->a = 1; p->b = 2; CHECK(s.b == 1);
+}
+"""
+
 TOKENS = """
 struct token { int start, end; };
 static int split(const unsigned char *s, int n, struct token *out) {
@@ -134,25 +159,38 @@ void counting_wrong(void) { unsigned n = __VERIFIER_nondet_uint(), i = 0; while 
 """
 
 
-def timed(*options, entry="tokens", code=0, **kwargs):
-    start = time.monotonic()
-    result = expect(TOKENS, entry, code, "-DN=4", "--unwind", "10", *options, **kwargs)
-    return result, time.monotonic() - start
+# One iteration of this loop is longer than the share of the steps that a summary attempt may use.
+LONG = """
+#define R(x) x x x x x x x x
+void body(void) {
+    unsigned n = __VERIFIER_nondet_uint(), t = 0; __CPROVER_assume(n <= 1);
+    for (unsigned i = 0; i < n; i++) { R(R(t = t * 3 + i;)) R(R(t = t * 3 + i;)) }
+    CHECK(n <= 1);
+}
+"""
+
+
+def tokens(*options, entry="tokens", code=0, **kwargs):
+    return expect(TOKENS, entry, code, "-DN=4", "--unwind", "10", *options, **kwargs)
 
 
 def check_induction():
-    # Measured one after another so that the runs do not slow each other down.
-    plain, plain_seconds = timed()
-    budgeted, seconds = timed("--induct")
-    assert seconds < 3 * plain_seconds + 1.5, (seconds, plain_seconds, budgeted)
-    assert budgeted.stat("inductionUnits") <= 8000000, budgeted
-    timed("--induct", entry="tokens_wrong", code=10, contains="assertion")
+    # Compare what the engine did rather than how long it took: that does not depend on the load of the machine.
+    plain, budgeted = parallel([tokens, lambda: tokens("--induct")])
+    assert budgeted.stat("steps") <= 3 * plain.stat("steps"), (plain, budgeted)
+    assert budgeted.stat("queries") <= 3 * plain.stat("queries"), (plain, budgeted)
+    assert plain.stat("inductionUnits") == 0 and budgeted.stat("inductionUnits") <= 8000000, (plain, budgeted)
+    tokens("--induct", entry="tokens_wrong", code=10, contains="assertion")
+    # An attempt also stops at a quarter of the step limit, in the middle of an iteration, and leaves the rest to unrolling.
+    options = ("--induct", "--unwind", "4", "--max-steps")
+    short, ample = parallel([lambda n=n: expect(LONG, "body", 0, *options, n) for n in ("1000", "250000")])
+    assert short.stat("inductionFallbacks") == 1 and ample.stat("inductionFallbacks") == 0, (short, ample)
     # A tiny budget rejects every summary; unrolling then gives the same verdicts.
     tiny = {"TMC_INDUCT_RLIMIT": "1"}
-    fallback, _ = timed("--induct", env=tiny)
+    fallback = tokens("--induct", env=tiny)
     assert fallback.stat("inductionFallbacks") > 0 and fallback.stat("induction") == 0, fallback
     assert "(bounded, unwind=10)" in fallback.out, fallback
-    timed("--induct", entry="tokens_wrong", code=10, env=tiny, contains="assertion")
+    tokens("--induct", entry="tokens_wrong", code=10, env=tiny, contains="assertion")
     # Loops that need induction keep it, and running out of its budget is never reported as a counterexample or a proof.
     good = expect(TOKENS, "counting", 0, "-DN=1", "--induct")
     assert "PASS counting (inductive)" in good.out and good.stat("inductionFallbacks") == 0, good
@@ -169,5 +207,6 @@ parallel([lambda b=b: expect_all(*b, "--unwind", "5") for b in batches] +
          [lambda b=b: expect_all(*b, "--unwind", "5", "--induct") for b in batches[:1]] +
          [lambda: expect_all(EFFECTS, {name: 10 if name.endswith("wrong") else 0 for name in
                                        ("counted", "counted_wrong", "assigned", "assigned_wrong", "guarded", "guarded_wrong",
-                                        "pointer", "pointer_wrong")})])
+                                        "pointer", "pointer_wrong")}),
+          lambda: expect_all(CASTS, {"member": 0, "constant": 0, "back": 0, "member_wrong": 10})])
 print(f"Short-circuit and induction budget checks passed {sum(len(w) for _, w in batches)}")

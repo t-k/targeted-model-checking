@@ -19,23 +19,22 @@ inline std::string sdkPath(std::string path) {
     return path;
 }
 
-// Validate canonical verdict qualifiers: `inductive`, `vacuous`, or `bounded, unwind=<N>`.
 inline bool canonicalNumber(const std::string &num, bool allowZero) {
     return !num.empty() && num.size() <= 9 && (num[0] != '0' || (allowZero && num.size() == 1)) &&
            num.find_first_not_of("0123456789") == std::string::npos;
 }
-// Accept `inductive`, `vacuous`, and `bounded, unwind=N`, the latter optionally limited by `, spurious-wakeups<=K`.
+// Accept `inductive`, `vacuous`, and `bounded, unwind=N`. The latter two may carry `, spurious-wakeups<=K` when the
+// verdict depends on that limit.
 inline bool validVerdictQualifier(const std::string &qual) {
-    if (qual == "inductive" || qual == "vacuous")
-        return true;
-    const std::string prefix = "bounded, unwind=";
-    if (qual.rfind(prefix, 0) != 0)
-        return false;
-    const std::string limited = ", spurious-wakeups<=";
-    auto split = qual.find(limited, prefix.size());
+    const std::string limited = ", spurious-wakeups<=", bounded = "bounded, unwind=";
+    auto split = qual.find(limited);
     if (split != std::string::npos && !canonicalNumber(qual.substr(split + limited.size()), true))
         return false;
-    return canonicalNumber(qual.substr(prefix.size(), split == std::string::npos ? split : split - prefix.size()), false);
+    auto method = qual.substr(0, split);
+    if (method == "inductive")
+        return split == std::string::npos;
+    return method == "vacuous" ||
+           (method.rfind(bounded, 0) == 0 && canonicalNumber(method.substr(bounded.size()), false));
 }
 
 // Parse an optional parenthesized verdict qualifier ` (<qual>)` at the end of a verdict line.

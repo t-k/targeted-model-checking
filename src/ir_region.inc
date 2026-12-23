@@ -3,8 +3,24 @@
 // Evaluate such blocks once each, under the condition that reaches them, and leave one path per target.
 
 namespace {
+// Casts between pointers and integers record facts about the object in the memory state, even on an unreachable edge.
+bool castsAddress(const Value *value, unsigned depth = 16) {
+    if (auto *op = dyn_cast<Operator>(value)) {
+        auto code = op->getOpcode();
+        if (code==Instruction::PtrToInt || code==Instruction::IntToPtr || code==Instruction::PtrToAddr)
+            return true;
+    }
+    auto *user = dyn_cast<User>(value);
+    if (!user || isa<GlobalValue>(value))
+        return false;
+    return !depth || llvm::any_of(user->operands(), [&](const Use &operand) {
+        return isa<Constant>(operand) && castsAddress(operand, depth-1);
+    });
+}
 // Pure computation only: nothing here may write, allocate, synchronize, assume, or assert.
 bool decisionInstruction(const Instruction &inst) {
+    if (castsAddress(&inst))
+        return false;
     if (auto *load = dyn_cast<LoadInst>(&inst))
         return load->isSimple();
     if (auto *call = dyn_cast<CallInst>(&inst)) {

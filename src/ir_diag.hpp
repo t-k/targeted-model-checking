@@ -25,8 +25,6 @@ inline const llvm::DILocation *lastNumberedLocation(const llvm::Instruction *at)
 
 // Traps merged across several checks carry no usable line, so prefer the branch that reached the trap.
 inline const llvm::DILocation *sourceLocation(const llvm::Instruction &at, const llvm::BasicBlock *origin) {
-    if (!at.getDebugLoc())
-        return nullptr;
     auto *call = llvm::dyn_cast<llvm::IntrinsicInst>(&at);
     bool trap = call && call->getIntrinsicID() == llvm::Intrinsic::ubsantrap;
     if (trap && origin)

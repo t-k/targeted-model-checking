@@ -109,7 +109,8 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             z3::expr_vector assumptions(ctx);
             assumptions.push_back(representative(s.guard && witness));
             ++queries;
-            applyTimeout(solver);
+            querySpent = 0;
+            grant(solver, nonlinearUnits);
             auto status = solver.check(assumptions);
             if (status == z3::unsat) {
                 check(first != span || span == n, "byte scan bounds");
@@ -131,7 +132,8 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
                     auto mid = TmcCore_midpoint(lo, hi);
                     assumptions.push_back(z3::ule(i, bv(mid, 32)));
                     ++queries;
-                    applyTimeout(solver);
+                    querySpent = 0;
+                    grant(solver, nonlinearUnits);
                     auto half = solver.check(assumptions);
                     assumptions.pop_back();
                     if (half == z3::unknown) {

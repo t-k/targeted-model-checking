@@ -1,9 +1,8 @@
 #pragma once
+#include "env.hpp"
 #include "ir_forward.hpp"
 #include <algorithm>
 #include <array>
-#include <cerrno>
-#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <z3++.h>
@@ -28,16 +27,6 @@ inline z3::expr resize(const z3::expr &x, unsigned n, bool sign = false) {
 }
 inline z3::expr bit(const z3::expr &cond) {
     return z3::ite(cond, cond.ctx().bv_val(1, 1), cond.ctx().bv_val(0, 1));
-}
-inline size_t envLimit(const char *name, size_t fallback) {
-    if (const char *v = std::getenv(name); v && *v) {
-        errno = 0;
-        char *end = nullptr;
-        unsigned long long parsed = std::strtoull(v, &end, 10);
-        if (errno == 0 && end != v && *end == '\0' && parsed > 0)
-            return static_cast<size_t>(parsed);
-    }
-    return fallback;
 }
 inline uint64_t concrete(const z3::expr &x) {
     uint64_t n;
@@ -77,6 +66,10 @@ class RecentWrites {
     }
     void add(Write write) {
         invalidate(write.offset, write.count);
+        // Nothing can later invalidate a write that reaches past the offset range, so never record one.
+        uint64_t at;
+        if (write.offset.is_numeral_u64(at) && at + write.count > UINT32_MAX)
+            return;
         if (writes.size() == capacity)
             writes.erase(writes.begin());
         writes.push_back(std::move(write));

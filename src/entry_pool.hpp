@@ -1,4 +1,5 @@
 #pragma once
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -18,6 +19,8 @@
 
 // Verify independent entries in forked processes. Z3 and the allocator serialize threads of one process even when every
 // thread owns its Z3 context, so threads can be slower than running the entries one after another.
+// Workers run ordinary code after fork() without exec(), which POSIX allows only if the forking process has a single
+// thread. The caller must have joined its own threads; the pool suspends the watchdog while it forks.
 namespace entry_pool {
 
 struct Result {
@@ -51,16 +54,14 @@ class Pool {
         int fd;
         std::string pending;
     };
+    tmc_watchdog::Guard &watchdog;
     std::vector<Worker> workers;
     std::atomic<size_t> *next = nullptr;
 
     // Hand out items one at a time so that a slow entry never holds back the others.
     [[noreturn]] void work(int fd, pid_t parent, size_t items, const std::function<Result(size_t)> &run) {
         try {
-            // The watcher thread of the parent does not exist here; observe the parent itself instead.
-            if (::setenv("TMC_PARENT_PID", std::to_string(parent).c_str(), 1))
-                ::_exit(2);
-            tmc_watchdog::Guard watchdog("tmc-clang");
+            watchdog.adopt(parent);
             for (size_t item; (item = next->fetch_add(1)) < items;) {
                 auto result = run(item);
                 Frame frame{};
@@ -78,9 +79,23 @@ class Pool {
             ::_exit(2);
         }
     }
+    // Programs that anything else starts later must not hold the result pipes open.
+    static bool openPipe(int (&fd)[2]) {
+#ifdef __linux__
+        return ::pipe2(fd, O_CLOEXEC) == 0;
+#else
+        if (::pipe(fd))
+            return false;
+        if (::fcntl(fd[0], F_SETFD, FD_CLOEXEC) == 0 && ::fcntl(fd[1], F_SETFD, FD_CLOEXEC) == 0)
+            return true;
+        ::close(fd[0]);
+        ::close(fd[1]);
+        return false;
+#endif
+    }
     void spawn(size_t items, const std::function<Result(size_t)> &run) {
         int fd[2];
-        if (::pipe(fd))
+        if (!openPipe(fd))
             return;
         auto parent = ::getpid();
         auto pid = ::fork();
@@ -123,7 +138,7 @@ class Pool {
     }
 
   public:
-    Pool() = default;
+    explicit Pool(tmc_watchdog::Guard &guard) : watchdog(guard) {}
     Pool(const Pool &) = delete;
     Pool &operator=(const Pool &) = delete;
     // Workers still running here are obsolete: the batch already failed.
@@ -144,8 +159,11 @@ class Pool {
             return false;
         next = new (shared) std::atomic<size_t>(0);
         static_assert(std::atomic<size_t>::is_always_lock_free, "the item counter is shared between processes");
+        workers.reserve(count); // So that nothing between suspend() and resume() can throw.
+        watchdog.suspend();
         for (size_t i = 0; i < count; ++i)
             spawn(items, run);
+        watchdog.resume();
         return !workers.empty();
     }
     // Deliver results in completion order. False when a worker reported a tool failure or ended abnormally.

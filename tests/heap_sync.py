@@ -84,6 +84,19 @@ void unset_once(void) { WAIT(signal_only, if, PLAIN) }
 void timed_once(void) { WAIT(signal_ready, if, TIMED) }
 """
 
+# Nothing satisfies the last assumption, whether or not wakeups are limited. No check is reachable either.
+IDLE = """
+void idle(void) {
+    struct box *b = malloc(sizeof *b); __CPROVER_assume(b != 0);
+    b->ready = 0; pthread_mutex_init(&b->lock, 0); pthread_cond_init(&b->cond, 0);
+    pthread_t t; if (pthread_create(&t, 0, signal_ready, b)) __CPROVER_assume(0);
+    pthread_mutex_lock(&b->lock); while (!b->ready) PLAIN; pthread_mutex_unlock(&b->lock);
+    pthread_join(t, 0); __CPROVER_assume(b->ready == 2);
+}
+"""
+# The independent engine cannot decide this one, so that it would normally fall back to CBMC.
+OPEN = "int missing(int);\nvoid open_entry(void) { CHECK(missing(1) == 1); }\n"
+
 
 def limit(value):
     return ("--max-spurious-wakeups", str(value))
@@ -123,9 +136,52 @@ def check_reporting():
         for engine in ("cbmc", "smt", "native"):
             p = tmc("--engine", engine, *limit(1), "t.c", "loop")
             assert p.returncode == 2 and "needs the LLVM engine" in p.stderr, p
+            p = tmc("--engine", engine, "t.c", "loop", TMC_MAX_SPURIOUS_WAKEUPS="1")
+            assert p.returncode == 2 and "TMC_MAX_SPURIOUS_WAKEUPS" in p.stderr, p
         # A malformed environment value must fall back to the unlimited, sound default.
         p = tmc(*base, "t.c", "once", TMC_MAX_SPURIOUS_WAKEUPS="-1")
         assert p.returncode == 10, p
+
+
+def check_vacuous():
+    """That a proof is vacuous and that it depends on the wakeup limit are separate facts; every report keeps both."""
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "t.c").write_text(PRELUDE + WAITING + IDLE)
+
+        def tmc(*options):
+            return subprocess.run([TMC, "--engine", "llvm", *limit(1), *options, "t.c", "idle"], cwd=tmp, text=True,
+                                  capture_output=True, timeout=60)
+        for verdict in ("PASS", "HIT"):
+            p = tmc()
+            assert p.returncode == 0 and p.stdout == f"{verdict} idle (vacuous, spurious-wakeups<=1)\n", p
+            p = tmc("--json")
+            entry = json.loads(p.stdout)["entries"][0]
+            assert p.returncode == 0 and entry["reachability"] == "vacuous" and entry["cached"], p
+            assert entry["reason"] == "vacuous_assumptions" and "up to 1 per thread" in entry["detail"], p
+            p = tmc("--fail-on-vacuous")
+            assert p.returncode == 10 and p.stdout == "FAIL idle (vacuous, spurious-wakeups<=1)\n", p
+
+
+def check_fallback():
+    """CBMC has no such limit, so its verdict must not stand in for a limited one, however the limit was requested."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (work / "t.c").write_text(PRELUDE + OPEN)
+        (work / "bin").mkdir()
+        for name in ("cbmc", "goto-cc", "goto-instrument", "cadical"):
+            tool = work / "bin" / name
+            tool.write_text(f"#!/bin/sh\necho {name} >>'{work}/called'\necho 6.11.0\n")
+            tool.chmod(0o755)
+        path = f"{work / 'bin'}:{os.environ['PATH']}"
+        for options, env in ((limit(1), {}), ((), {"TMC_MAX_SPURIOUS_WAKEUPS": "1"}), ((), {"TMC_MAX_SPURIOUS_WAKEUPS": "0"})):
+            p = subprocess.run([TMC, "--engine", "auto", *options, "t.c", "open_entry"], cwd=work, text=True,
+                               capture_output=True, timeout=60, env=dict(os.environ, PATH=path, **env))
+            assert p.returncode == 124 and "UNKNOWN open_entry" in p.stdout and "fallback" not in p.stderr, (env, p)
+            assert not (work / "called").exists(), (env, p)
+        # Without a limit the same entry does reach the tools.
+        p = subprocess.run([TMC, "--engine", "auto", "t.c", "open_entry"], cwd=work, text=True, capture_output=True,
+                           timeout=60, env=dict(os.environ, PATH=path))
+        assert "CBMC fallback for open_entry" in p.stderr and (work / "called").exists(), p
 
 
 heap, wanted = heap_source()
@@ -133,7 +189,7 @@ jobs = [lambda: expect_all(heap, wanted),
         lambda: expect_all(SHARED, {"shared_good": 0, "shared_wrong": 10, "shared_race": 10, "shared_other": 10}),
         lambda: expect(WAITING, "loop", 10, contains="unwinding assertion"),
         lambda: expect(WAITING, "once", 10, contains="assertion"),
-        check_reporting]
+        check_reporting, check_vacuous, check_fallback]
 for value in (1, 2, 3):
     jobs += [lambda v=value: expect(WAITING, "loop", 0, *limit(v)),
              lambda v=value: expect(WAITING, "once", 10, *limit(v), contains="assertion"),

@@ -27,6 +27,17 @@ inline bool cbmcVersionSupported(string_view output, unsigned minMajor = 6, unsi
     return major > minMajor || (major == minMajor && minor >= minMinor);
 }
 
+// Explain why this cbmc cannot serve as a backend; empty when it can.
+inline string cbmcProblem(const fs::path &cbmc) {
+    Temp version(".tmc");
+    if (run({cbmc, "--version"}, version.path))
+        return "failed to query cbmc version";
+    auto text = read_file(version.path);
+    if (cbmcVersionSupported(text))
+        return {};
+    return "cbmc 6.11 or newer is required (got: " + text.substr(0, text.find('\n')) + ")";
+}
+
 struct Backend {
     bool intervals = false, contracts = false, smt = false, full = false, unsignedOverflow = false;
     string objectBits;
@@ -42,17 +53,8 @@ struct Backend {
 
     void prepare(const fs::path &src, const string &library, const fs::path &bin, const string &bound) {
         cbmc = program("cbmc");
-        {
-            Temp ver(".tmc");
-            if (run({cbmc, "--version"}, ver.path))
-                throw runtime_error("failed to query cbmc version");
-            auto text = read_file(ver.path);
-            if (!cbmcVersionSupported(text)) {
-                auto nl = text.find('\n');
-                auto first = nl == string::npos ? text : text.substr(0, nl);
-                throw runtime_error("cbmc 6.11 or newer is required (got: " + first + ")");
-            }
-        }
+        if (auto why = cbmcProblem(cbmc); !why.empty())
+            throw runtime_error(why);
         units.insert(units.begin(), src);
         for (const auto &path : units) {
             if (path.extension() != ".c")

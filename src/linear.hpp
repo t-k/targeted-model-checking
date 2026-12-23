@@ -141,14 +141,14 @@ inline bool linearCandidate(const z3::expr &goal) {
 // Models of the relaxed formula may violate original array or unsupported operations; accept only unsat results.
 inline bool linearUnsat(const z3::expr &goal,
                         std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-                        bool *timedOut = nullptr) {
+                        bool *timedOut = nullptr, unsigned units = 1500000u) {
     try {
         Linear lift(goal.ctx());
         auto formula=lift.translate(goal);
 
         z3::solver solver(goal.ctx(),"QF_LIA");
         solver.set("arith.solver",2u);
-        solver.set("rlimit",1500000u);
+        solver.set("rlimit",units);
         solver.add(lift.bounds);
         solver.add(formula.simplify());
         if (deadline) {

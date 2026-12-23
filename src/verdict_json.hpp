@@ -212,6 +212,11 @@ inline bool isUnwindingReason(std::string_view reason) {
     return reason == "unwinding_assertion" || reason == "recursion_bound";
 }
 
+// Vacuity and the spurious-wakeup limit are independent properties of one proof.
+inline bool isVacuous(std::string_view qualifier) {
+    return qualifier.substr(0, qualifier.find(',')) == "vacuous";
+}
+
 inline Record makePassRecord(const std::string &entry, const std::string &engine, bool cached,
                              std::string_view qualifier, unsigned unwindBound, bool failOnVacuous) {
     Record rec;
@@ -219,7 +224,7 @@ inline Record makePassRecord(const std::string &entry, const std::string &engine
     rec.engine = engine;
     rec.cached = cached;
     rec.unwindBound = unwindBound;
-    if (qualifier == "vacuous") {
+    if (isVacuous(qualifier)) {
         rec.verdict = failOnVacuous ? "FAIL" : (cached ? "HIT" : "PASS");
         rec.proofMethod = "none";
         rec.reachability = "vacuous";
@@ -234,11 +239,11 @@ inline Record makePassRecord(const std::string &entry, const std::string &engine
         rec.proofMethod = "bounded";
         rec.reachability = (engine == "cbmc" || engine == "smt" || qualifier.empty()) ? "unchecked" : "reachable";
         rec.reason = "bounded_safe";
-        constexpr std::string_view limited = "spurious-wakeups<=";
-        if (auto at = qualifier.find(limited); at != std::string_view::npos)
-            rec.detail = "spurious condition-variable wakeups explored up to " +
-                         std::string(qualifier.substr(at + limited.size())) + " per thread";
     }
+    constexpr std::string_view limited = "spurious-wakeups<=";
+    if (auto at = qualifier.find(limited); at != std::string_view::npos)
+        rec.detail = "spurious condition-variable wakeups explored up to " +
+                     std::string(qualifier.substr(at + limited.size())) + " per thread";
     return rec;
 }
 
@@ -427,9 +432,9 @@ inline Outcome passOutcome(const std::string &entry, const std::string &engine, 
                            const std::string &qualifier, const Policy &policy) {
     Outcome out;
     out.record = makePassRecord(entry, engine, cached, qualifier, policy.unwindBound, policy.failOnVacuous);
-    if (qualifier == "vacuous" && policy.failOnVacuous && engine != "cbmc" && engine != "smt") {
+    if (isVacuous(qualifier) && policy.failOnVacuous && engine != "cbmc" && engine != "smt") {
         out.status = 10;
-        out.text = "FAIL " + entry + " (vacuous)\n";
+        out.text = "FAIL " + entry + " (" + qualifier + ")\n";
     } else {
         out.text = (cached ? "HIT " : "PASS ") + entry + (qualifier.empty() ? "" : " (" + qualifier + ")") + "\n";
     }

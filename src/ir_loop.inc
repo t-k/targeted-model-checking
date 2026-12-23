@@ -33,15 +33,17 @@ bool Machine::summarize(const BranchInst &branch) {
         test.push_back(&inst);
     }
     // If one branch arm only traps on a check failure, follow the normal arm and verify the condition at runtime.
-    auto reason = [](const BasicBlock *target) -> string {
+    auto reason = [](const BasicBlock *target, const BasicBlock *origin) -> string {
         auto *call = dyn_cast<CallInst>(&target->front());
         if (!call || !isa_and_nonnull<UnreachableInst>(call->getNextNode()))
             return {};
         auto *f = call->getCalledFunction();
         if (!f || !f->isDeclaration())
             return {};
-        if (f->getIntrinsicID()==Intrinsic::ubsantrap)
-            return "undefined behavior (UBSan)";
+        if (f->getIntrinsicID()==Intrinsic::ubsantrap) {
+            auto *handler = dyn_cast<ConstantInt>(call->getArgOperand(0));
+            return handler ? ubsanReason(handler->getZExtValue(),origin) : string();
+        }
         auto name = f->getName();
         name.consume_front("\01_");
         if (name=="__assert_rtn" || name=="__assert_fail" || name=="__assert" ||
@@ -67,7 +69,7 @@ bool Machine::summarize(const BranchInst &branch) {
         unsigned next = 0;
         if (br->isConditional()) {
             next = loop->contains(br->getSuccessor(0)) ? 0 : 1;
-            auto error = reason(br->getSuccessor(1-next));
+            auto error = reason(br->getSuccessor(1-next),block);
             if (error.empty())
                 return false;
             checks.emplace(br,std::make_pair(next,error));

@@ -1,6 +1,7 @@
 """Batches of entries give the same results for every worker count, and worker processes never outlive their parent."""
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
@@ -93,10 +94,22 @@ def kill_during_run(target):
     return fresh(check)
 
 
-serial, *others = parallel([lambda w=w: results(w) for w in ("1", "2", "3", "8", "0", "junk")])
+serial, *others = parallel([lambda w=w: results(w) for w in ("1", "2", "3", "8", "0", "junk", "-1", "99999999999999999999999")])
 order = [line.split()[1] for line in serial.splitlines() if line.startswith(("PASS ", "FAIL ", "UNKNOWN "))]
 assert sorted(order) == sorted(ENTRIES), serial
 assert all(other == serial for other in others), (serial, others)
+
+
+def workers(value):
+    env = {} if value is None else {"TMC_ENTRY_WORKERS": value}
+    p = fresh(lambda work: tmc(work, "--stats", **env))
+    return int(re.search(r"^entry workers=(\d+)$", p.stderr, re.M).group(1))
+
+
+# Whatever is not a positive number that fits selects the default instead of one process per entry.
+default, three, *malformed = parallel([lambda v=v: workers(v) for v in
+                                       (None, "3", "-1", "+8", " 8", "8x", "", "0", "99999999999999999999999")])
+assert three == 3 and default <= 4 < len(ENTRIES) and set(malformed) == {default}, (default, three, malformed)
 
 
 def partial(workers):

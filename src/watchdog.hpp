@@ -110,11 +110,14 @@ inline bool fdClosedOrReadable(int fd) {
     return rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL));
 }
 
+// Watches the parent process, an optional lifetime descriptor, and a deadline from a thread of its own. The watcher can
+// be suspended around fork(), which may only continue with ordinary code in the child of a single-threaded process.
 class Guard {
     const char *label;
     pid_t expectedParent = -1;
     int lifetimeFd = -1;
     unsigned timeoutMs = 0;
+    std::chrono::steady_clock::time_point deadline{}; // Fixed at construction, so suspending never extends it.
     std::atomic<bool> stopping{false};
     std::thread watcher;
 #ifdef __APPLE__
@@ -126,7 +129,6 @@ class Guard {
     void run() {
         using namespace std::chrono;
         const bool hasDeadline = timeoutMs > 0;
-        const auto deadline = hasDeadline ? steady_clock::now() + milliseconds(timeoutMs) : steady_clock::time_point::max();
 #ifdef __APPLE__
         if (kq >= 0) {
             for (;;) {
@@ -213,25 +215,12 @@ class Guard {
         }
     }
 
-  public:
-    explicit Guard(const char *name, unsigned defaultLimitMs = defaultHelperTimeoutMs) : label(name) {
-        auto parsedLimit = parseTimeoutMs(std::getenv("TMC_HELPER_TIMEOUT_MS"));
-        timeoutMs = parsedLimit ? *parsedLimit : defaultLimitMs;
-
-        auto envParent = parsePid(std::getenv("TMC_PARENT_PID"));
-        pid_t currentParent = ::getppid();
-        if (envParent) {
-            expectedParent = *envParent;
-            if (currentParent != expectedParent)
-                terminateParentDead(label);
-        } else if (currentParent > 1) {
-            expectedParent = currentParent;
-        }
-
-        lifetimeFd = parseLifetimeFd(std::getenv("TMC_LIFETIME_FD"));
+    // Watch from here on; the parent may have changed or the deadline may have passed while nobody was watching.
+    void start() {
+        if (expectedParent > 1 && ::getppid() != expectedParent)
+            terminateParentDead(label);
         if (fdClosedOrReadable(lifetimeFd))
             terminateParentDead(label);
-
 #ifdef __linux__
         if (expectedParent > 1) {
             ::prctl(PR_SET_PDEATHSIG, SIGTERM);
@@ -242,6 +231,7 @@ class Guard {
 
         if (expectedParent <= 1 && lifetimeFd < 0 && timeoutMs == 0)
             return;
+        stopping.store(false, std::memory_order_release);
 
 #ifdef __APPLE__
         kq = ::kqueue();
@@ -286,10 +276,8 @@ class Guard {
         watcher = std::thread([this] { run(); });
     }
 
-    Guard(const Guard &) = delete;
-    Guard &operator=(const Guard &) = delete;
-
-    ~Guard() {
+    // Join the watcher and close every descriptor it used.
+    void stop() {
         stopping.store(true, std::memory_order_release);
 #ifdef __APPLE__
         if (kq >= 0) {
@@ -309,12 +297,45 @@ class Guard {
 #ifdef __APPLE__
         if (kq >= 0)
             ::close(kq);
+        kq = -1;
 #else
         if (wakePipe[0] >= 0)
             ::close(wakePipe[0]);
         if (wakePipe[1] >= 0)
             ::close(wakePipe[1]);
+        wakePipe[0] = wakePipe[1] = -1;
 #endif
+    }
+
+  public:
+    explicit Guard(const char *name, unsigned defaultLimitMs = defaultHelperTimeoutMs) : label(name) {
+        auto parsedLimit = parseTimeoutMs(std::getenv("TMC_HELPER_TIMEOUT_MS"));
+        timeoutMs = parsedLimit ? *parsedLimit : defaultLimitMs;
+
+        auto envParent = parsePid(std::getenv("TMC_PARENT_PID"));
+        pid_t currentParent = ::getppid();
+        if (envParent) {
+            expectedParent = *envParent;
+        } else if (currentParent > 1) {
+            expectedParent = currentParent;
+        }
+
+        lifetimeFd = parseLifetimeFd(std::getenv("TMC_LIFETIME_FD"));
+        deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        start();
+    }
+
+    Guard(const Guard &) = delete;
+    Guard &operator=(const Guard &) = delete;
+    ~Guard() { stop(); }
+
+    // Leave the process without the watcher thread and its descriptors until resume() or adopt().
+    void suspend() { stop(); }
+    void resume() { start(); }
+    // Resume in a process just forked from the guarded one: watch that process instead, under the same deadline.
+    void adopt(pid_t parent) {
+        expectedParent = parent;
+        start();
     }
 };
 

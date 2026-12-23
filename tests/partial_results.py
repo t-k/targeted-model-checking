@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 root = Path(__file__).resolve().parents[1]
 tmc = Path(os.environ.get("TMC_IR_TEST", root / "build/tmc")).resolve()
@@ -72,19 +73,87 @@ def global_timeout(case):
         assert p.returncode == 124 and "HIT" not in p.stdout, (case, p)
 
 
+def start(work, *options, **streams):
+    (Path(work) / "case.c").write_text(SOURCE)
+    return subprocess.Popen([tmc, "--engine", "independent", *options], cwd=work, stderr=subprocess.PIPE, **streams)
+
+
+def blocked_output():
+    """Time out between two verdicts: the first one waits for a reader, the second is known but was never reported."""
+    with tempfile.TemporaryDirectory() as work:
+        reader, writer = os.pipe()
+        os.set_blocking(writer, False)
+        filler = 0
+        for size in (4096, 1):
+            try:
+                while True:
+                    filler += os.write(writer, b"." * size)
+            except BlockingIOError:
+                pass
+        os.set_blocking(writer, True)
+        p = start(work, "--timeout-ms", "3000", "case.c", "fast_pass", "fast_fail", stdout=writer)
+        os.close(writer)
+        time.sleep(4.5)  # Past the timeout; nothing was read so far.
+        with os.fdopen(reader, "rb") as stream:
+            out = stream.read()[filler:].decode()
+        err = p.stderr.read().decode()
+        p.stderr.close()
+        assert p.wait(timeout=30) == 10 and "UNKNOWN timeout" in err, (p.returncode, out, err)
+        assert out.startswith("PASS fast_pass") and "FAIL fast_fail\nTrace for fast_fail" in out, (out, err)
+
+
+def read_only_cache():
+    """A verdict stands even if it cannot be cached: the cache turns read-only once the fast entries have finished."""
+    with tempfile.TemporaryDirectory() as work:
+        cache = Path(work) / ".tmc"
+        p = start(work, "--timeout-ms", TIMEOUT, "--json", "case.c", "fast_pass", "fast_fail", "slow",
+                  stdout=subprocess.PIPE)
+
+        def finished():
+            texts = []
+            for path in cache.rglob("tmp.*"):
+                try:
+                    texts.append(path.read_bytes())
+                except OSError:
+                    pass  # Renamed or removed in the meantime.
+            return all(any(want in text for text in texts) for want in (b"PASS fast_pass", b"FAIL fast_fail"))
+        try:
+            while not finished():
+                assert p.poll() is None, p.communicate()
+                time.sleep(0.02)
+            cache.chmod(0o555)
+            out, err = (stream.decode() for stream in p.communicate(timeout=30))
+        finally:
+            p.kill()
+            cache.chmod(0o755)
+        report = json.loads(out)
+        assert p.returncode == report["exit_code"] == 10, (out, err)
+        assert [(e["entry"], e["verdict"]) for e in report["entries"]] == \
+            [("fast_pass", "PASS"), ("fast_fail", "FAIL"), ("slow", "UNKNOWN")], (out, err)
+        assert "cannot cache the result of fast_pass" in err and "Trace for fast_fail" in report["entries"][1]["detail"], (out, err)
+        # The proof was not cached, so it is found again rather than taken from an incomplete record.
+        p = verify(work, ["fast_pass"], "--engine", "independent")
+        assert p.returncode == 0 and p.stdout.startswith("PASS fast_pass"), p
+
+
 cases = [(names, code, mode) for mode in ("batch", "external") for names, code in
          [(["fast_fail", "slow"], 10), (["slow", "fast_fail"], 10), (["fast_pass", "slow"], 124)]]
+# Permissions do not restrict the superuser.
+late = [blocked_output] + ([read_only_cache] if os.geteuid() else [])
 # Leave spare cores, so solver load cannot starve the fast entries of their budget.
-with ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 2) // 3))) as pool:
-    list(pool.map(global_timeout, cases))
-print(f"Global timeout kept finished results {len(cases)}")
+with ThreadPoolExecutor(max(2, min(8, (os.cpu_count() or 2) // 3))) as pool:
+    running = [pool.submit(global_timeout, case) for case in cases] + [pool.submit(check) for check in late]
+    for each in running:
+        each.result()
+print(f"Global timeout kept finished results {len(cases)} + {len(late)}")
 
 NOTE = "tmc: cbmc not found in PATH"
-with tempfile.TemporaryDirectory() as tmp:
-    work, empty = Path(tmp), Path(tmp) / "bin"
-    empty.mkdir()
-    (work / "case.c").write_text(SOURCE)
-    for mode in ("batch", "external"):
+
+def missing_cbmc(mode):
+    with tempfile.TemporaryDirectory() as tmp:
+        work, empty = Path(tmp), Path(tmp) / "bin"
+        empty.mkdir()
+        (work / "case.c").write_text(SOURCE)
         env = {"PATH": str(empty), "TMC_CLANG": mode}
         p = verify(work, ["fast_pass", "unknown", "fast_fail"], "--engine", "auto", "--json", env=env)
         report, found = verdicts(p)
@@ -105,4 +174,39 @@ with tempfile.TemporaryDirectory() as tmp:
         for options in (("--engine", "cbmc"), ("--engine", "smt"), ("--cbmc",)):
             p = verify(work, ["unknown"] if options[0] == "--engine" else [], *options, env=env)
             assert p.returncode == 2 and "cbmc" in p.stderr, (mode, options, p)
-print("Missing CBMC kept independent results")
+
+
+# A CBMC that is too old is as good as none for the automatic fallback, and still an error where CBMC was asked for.
+OLD_NOTE = "skipping the CBMC fallback and keeping UNKNOWN results"
+
+def outdated_cbmc(version):
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (work / "case.c").write_text(SOURCE)
+        tools = work / version.split()[0]
+        tools.mkdir()
+        for name in ("cbmc", "goto-cc", "goto-instrument", "cadical"):
+            (tools / name).write_text(f"#!/bin/sh\n[ \"$*\" = --version ] || echo $0 >>'{work}/called'\necho '{version}'\n")
+            (tools / name).chmod(0o755)
+        env = {"PATH": f"{tools}:/usr/bin:/bin"}
+        p = verify(work, ["fast_pass", "unknown", "fast_fail"], "--engine", "auto", "--json", env=env)
+        report, found = verdicts(p)
+        assert p.returncode == 10 and "error" not in report, (version, p)
+        assert [verdict for _, verdict in found] == ["PASS", "UNKNOWN", "FAIL"], (version, p)
+        assert p.stderr.count(OLD_NOTE) == 1 and "6.11" in p.stderr, (version, p)
+        p = verify(work, ["unknown"], "--engine", "auto", env=env)
+        assert p.returncode == 124 and "UNKNOWN unknown (external" in p.stdout and OLD_NOTE in p.stderr, (version, p)
+        # Nobody asks for the version while nothing needs the fallback.
+        p = verify(work, ["fast_fail"], "--engine", "auto", env=env)
+        assert p.returncode == 10 and "CBMC" not in p.stderr, (version, p)
+        p = verify(work, ["unknown"], "--engine", "cbmc", env=env)
+        assert p.returncode == 2 and "6.11" in p.stderr, (version, p)
+        assert not (work / "called").exists(), (work / "called").read_text()
+
+
+with ThreadPoolExecutor(5) as pool:
+    running = [pool.submit(missing_cbmc, mode) for mode in ("batch", "external")]
+    running += [pool.submit(outdated_cbmc, version) for version in ("6.10.0 (cbmc-6.10.0)", "5.95.1 (cbmc-5.95.1)", "unknown")]
+    for each in running:
+        each.result()
+print("Missing and outdated CBMC kept independent results")

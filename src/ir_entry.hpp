@@ -1,6 +1,7 @@
 #pragma once
 #include <llvm/IR/Module.h>
 #include <iosfwd>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,7 +14,16 @@ class Program {
     std::vector<std::string> files;
     std::string stamp, bound;
     bool stats, shared;
+    // The units that define a function, by the name it has in their source. Linking keeps one external definition and
+    // gives a local function another name as soon as that one is taken, so names alone could swap the two.
+    struct Definitions {
+        unsigned count = 0;
+        bool local = false, first = false; // Whether any of them is local, and whether the first file has one.
+        std::string linkedName;            // The new name of a local definition in the first file.
+    };
+    std::map<std::string, Definitions> definitions;
     bool ensureLinked();
+    llvm::Function *findEntry(llvm::Module &module, const std::string &name) const;
     int driver(const std::string &name, std::ostream &out);
 
   public:

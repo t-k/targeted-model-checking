@@ -20,6 +20,7 @@
 #include <llvm/Transforms/IPO/Internalize.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include "ir_memory.hpp"
+#include "ir_varargs.hpp"
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/Analysis/MemoryBuiltins.h>
 #include <llvm/IR/Constants.h>
@@ -98,7 +99,7 @@ struct State {
     uint64_t syncEpoch = 0, parked = 0;
     Memory mem;
     std::vector<Frame> frames;
-    std::map<uint64_t, std::vector<std::pair<unsigned, unsigned>>> varargTypes;
+    std::map<uint64_t, std::vector<varargs::Slot>> varargTypes;
     std::vector<AssignsScope> assignsScopes;
     std::map<uint64_t, JumpTarget> jumpBufs;
     std::vector<std::pair<expr, expr>> freshRegions;
@@ -136,6 +137,7 @@ class Machine {
     uint64_t summaryUnits = 0;
     uint32_t summaryStart = 0;
     size_t summarySteps = 0;
+    unsigned summaryStepStart = 0;
     unsigned summaryFallbacks = 0;
     std::set<const BasicBlock *> unsummarized; // Headers of loops denied a summary by the budget.
     std::chrono::steady_clock::time_point summaryDeadline{};
@@ -164,8 +166,9 @@ class Machine {
     uint64_t summarySpent() const {
         return summaryUnits + (summarizing ? uint32_t(resourceCount(fastSolver) - summaryStart) : 0);
     }
+    size_t summaryStepCap() const { return maxSteps/4; }
     bool summaryExhausted() const {
-        return (inductCap && summaryUnits >= inductCap) || summarySteps >= maxSteps/4 ||
+        return (inductCap && summaryUnits >= inductCap) || summarySteps >= summaryStepCap() ||
                (indepTimeoutMs && summaryTime >= std::chrono::milliseconds(indepTimeoutMs/4));
     }
     // Charge everything a summary attempt does, successful or not, to the entry's induction budget.
@@ -174,6 +177,7 @@ class Machine {
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         explicit SummaryScope(Machine &machine) : m(machine) {
             m.summaryStart = resourceCount(m.fastSolver);
+            m.summaryStepStart = m.steps;
             m.summaryDeadline = start + std::chrono::milliseconds(m.indepTimeoutMs/4) - m.summaryTime;
             m.summarizing = true;
         }
@@ -192,13 +196,39 @@ class Machine {
         need(spent < inductCap, "induction budget");
         return inductCap - spent;
     }
-    // Check a goal that needs more than the fast attempt, but never without a bound.
-    z3::check_result boundedCheck(z3::solver &sol) {
-        uint64_t cap = queryCap;
+    // Resource limits of the incremental solvers; anything that exceeds them goes to a one-shot solver.
+    static constexpr unsigned fastUnits = 25000, nonlinearUnits = 4000000;
+    uint64_t querySpent = 0; // Units consumed by the inconclusive checks of the current query.
+    // Units for the next check: at most `units` (0 = no limit of its own) and never more than what the current query and
+    // the summary attempt in progress have left. Zero means unlimited.
+    unsigned allowance(unsigned units) const {
+        uint64_t cap = units;
+        auto restrict = [&](uint64_t left) { cap = cap ? std::min(cap, left) : left; };
+        if (queryCap) {
+            need(querySpent < queryCap, queryExhausted);
+            restrict(queryCap - querySpent);
+        }
         if (auto left = summaryBudget())
-            cap = cap ? std::min(cap, *left) : *left;
-        sol.set("rlimit", static_cast<unsigned>(cap));
+            restrict(*left);
+        return static_cast<unsigned>(cap);
+    }
+    // Apply the allowance and the remaining time to a solver before each of its checks.
+    unsigned grant(z3::solver &sol, unsigned units) {
+        const auto cap = allowance(units);
+        // Setting a parameter is not free, and the incremental solvers almost always keep the same limit.
+        unsigned *current = &sol == &fastSolver ? &fastGrant : &sol == &solver ? &nonlinearGrant : nullptr;
+        if (!current || *current != cap)
+            sol.set("rlimit", cap);
+        if (current)
+            *current = cap;
         applyTimeout(sol);
+        return cap;
+    }
+    unsigned fastGrant = 0, nonlinearGrant = 0; // Limits currently set on fastSolver and solver.
+    static constexpr const char *queryExhausted = "query budget; raise TMC_QUERY_RLIMIT";
+    // Check a goal that needs more than the incremental attempts, but never without a bound.
+    z3::check_result boundedCheck(z3::solver &sol) {
+        const auto cap = grant(sol, 0);
         // The counter belongs to the context, so any of its solvers reports it.
         const auto before = resourceCount(fastSolver);
         auto result = sol.check();
@@ -206,8 +236,7 @@ class Machine {
             checkTimeout(sol);
             // Depending on the tactic, Z3 names an exhausted limit "canceled" or "unknown"; the consumed units are reliable.
             bool exhausted = cap && uint32_t(resourceCount(sol) - before) >= cap;
-            need(false, !exhausted ? "inconclusive solver"
-                        : summarizing ? "induction budget" : "query budget; raise TMC_QUERY_RLIMIT");
+            need(false, !exhausted ? "inconclusive solver" : summarizing ? "induction budget" : queryExhausted);
         }
         return result;
     }
@@ -239,6 +268,7 @@ class Machine {
     // register areas are already exhausted, so every argument is read from the same contiguous area as the pointer ABI.
     struct VaListAbi {
         bool aggregate = false, supported = true;
+        bool perRegister = false; // Each eight-byte part of a small aggregate has a register class of its own.
         unsigned size = 8, cursor = 0;
         std::vector<std::pair<unsigned, uint32_t>> exhausted; // Register offsets that select the stack area.
         std::vector<unsigned> saveAreas;                      // Unused register save area pointers.
@@ -254,6 +284,7 @@ class Machine {
             abi.saveAreas = {8, 16};
         } else if (target.getArch() == Triple::x86_64 && !target.isOSWindows()) {
             abi.size = 24;
+            abi.perRegister = true;
             abi.cursor = 8;
             abi.exhausted = {{0, 48}, {4, 176}};
             abi.saveAreas = {16};
@@ -289,9 +320,8 @@ class Machine {
         });
         return inside.simplify();
     }
-    // Match the requested scalar against the slot recorded at the call site.
-    expr varargTypeMatches(const expr &p, Type *ty) {
-        unsigned kind = ty->isPointerTy() ? 2u : (ty->isFloatingPointTy() ? 1u : 0u), w = bits(ty);
+    // The condition under which `p` points to a slot recorded at the call site that satisfies `accepts`.
+    template<class Accepts> expr atSlot(const expr &p, Accepts accepts) {
         auto off = p.extract(31, 0).simplify();
         auto matches = ctx.bool_val(false);
         s.mem.eachRegion(p, [&](unsigned i, const expr &match) {
@@ -299,31 +329,44 @@ class Machine {
             if (it == s.varargTypes.end())
                 return;
             for (size_t idx = 0; idx < it->second.size(); ++idx)
-                if (it->second[idx].first == kind && (kind == 2u || it->second[idx].second == w))
+                if (accepts(it->second[idx]))
                     matches = matches || (match && off == bv(idx * 8, 32));
         });
         return matches.simplify();
     }
-    // Clang's lowering advances the stack cursor by the slot size before reading the argument.
+    void checkVaRequest(const expr &p, const varargs::Request &request) {
+        auto inside = inVarargArea(p);
+        if (inside.is_false())
+            return;
+        using varargs::Match;
+        check(!inside || atSlot(p, [&](auto &slot) { return match(slot, request) != Match::No; }), "va_arg type mismatch");
+        limit(!inside || atSlot(p, [&](auto &slot) { return match(slot, request) == Match::Yes; }),
+              "va_arg of an aggregate whose size or type the call does not show");
+    }
+    // Clang's lowering advances the stack cursor by the size of the argument before reading it.
     void checkVaAdvance(const GEPOperator &gep) {
-        if (!vaList.aggregate || s.varargTypes.empty() || !gep.getSourceElementType()->isIntegerTy(8) ||
-            gep.getNumIndices() != 1)
+        if (s.varargTypes.empty() || !gep.getSourceElementType()->isIntegerTy(8) || gep.getNumIndices() != 1)
             return;
         auto *step = dyn_cast<ConstantInt>(gep.getOperand(1));
         if (!step || step->getValue().getSignificantBits() > 32 || !step->getValue().isStrictlyPositive())
             return;
         auto p = eval(gep.getPointerOperand());
         auto inside = inVarargArea(p);
-        if (!inside.is_false())
-            check(!inside || s.mem.valid(p, unsigned(step->getZExtValue()), 1, false), "va_arg out of bounds");
-    }
-    // A scalar va_arg reads through the PHI joining Clang's register and stack paths; aggregates are copied instead.
-    void checkVaRead(const LoadInst &load, const expr &p) {
-        if (!vaList.aggregate || s.varargTypes.empty() || !isa<PHINode>(load.getPointerOperand()))
+        if (inside.is_false())
             return;
-        auto inside = inVarargArea(p);
-        if (!inside.is_false())
-            check(!inside || varargTypeMatches(p, load.getType()), "va_arg type mismatch");
+        uint64_t bytes = step->getZExtValue();
+        check(!inside || s.mem.valid(p, unsigned(bytes), 1, false), "va_arg out of bounds");
+        if (bytes % 8)
+            return; // Rounding up for an over-aligned type; the ptrmask that follows is not supported.
+        check(!inside || atSlot(p, [&](auto &slot) { return slot.bytes == bytes; }), "va_arg type mismatch");
+        if (varargs::discarded(gep))
+            checkVaRequest(p, {varargs::Aggregate, 0, std::nullopt, -1, nullptr});
+    }
+    void checkVaRead(const Instruction &access) {
+        if (s.varargTypes.empty())
+            return;
+        if (auto request = varargs::requested(access, layout, vaList.perRegister))
+            checkVaRequest(eval(request->argument), *request);
     }
     Seen seen{envLimit(Seen::variable, Seen::defaultWords)};
     const std::optional<unsigned> spuriousLimit = maxSpuriousWakeups();
@@ -452,10 +495,12 @@ class Machine {
             relaxed = relaxed && side[i];
         z3::expr_vector a(ctx);
         a.push_back(relaxed.simplify());
-        applyTimeout(fastSolver);
+        const auto units = grant(fastSolver, fastUnits);
         auto res = fastSolver.check(a);
-        if (res == z3::unknown)
+        if (res == z3::unknown) {
             checkTimeout(fastSolver);
+            querySpent += units;
+        }
         return res == z3::unsat;
     }
     // Discard a path only when unsatisfiability is confirmed.
@@ -468,8 +513,8 @@ class Machine {
             return true;
         if (includeMemAxioms && s.mem.hasIntBase())
             g = (g && s.mem.ptrIntAxioms(ctx)).simplify();
-        summaryBudget();
         ++queries;
+        querySpent = 0;
         QueryTimer timer{*this};
         auto goal = representative(g);
         // After 4 failed proofs within an entry point, fall back to the original solver check for remaining queries.
@@ -479,7 +524,7 @@ class Machine {
             if (indepTimeoutMs)
                 dl = deadline;
             bool linearTimedOut = false;
-            if (linearUnsat(goal, dl, &linearTimedOut)) {
+            if (linearUnsat(goal, dl, &linearTimedOut, allowance(1500000u))) {
                 ++linear;
                 return false;
             }
@@ -495,10 +540,11 @@ class Machine {
         // Assumptions keep what earlier checks learned but bypass the bit-vector tactics. Whether that solves a
         // multiplication quickly depends on incidental term order, so the attempt is limited like the fast one.
         auto &attempt = hasNonlinear ? solver : fastSolver;
-        applyTimeout(attempt);
+        const auto units = grant(attempt, hasNonlinear ? nonlinearUnits : fastUnits);
         auto result = attempt.check(assumptions);
         if (result == z3::unknown) {
             checkTimeout(attempt);
+            querySpent += units;
             z3::solver oneshot(ctx);
             oneshot.add(goal);
             result = boundedCheck(oneshot);
@@ -971,10 +1017,7 @@ class Machine {
                     auto sz = sizeOf(call->getParamByValType(ai));
                     check(s.mem.valid(args[ai], sz, 1, false), "invalid vararg byval");
                     s.mem.transfer(slot, args[ai], bv(sz, 64), false);
-                    for (uint64_t sOff = 0; sOff < argBytes[k]; sOff += 8)
-                        types.emplace_back(3u, unsigned(sz));
                 } else if (argTy->isAggregateType()) {
-                    unsigned w = bits(argTy);
                     auto padded = resize(args[ai], unsigned(argBytes[k] * 8));
                     for (uint64_t sOff = 0; sOff < argBytes[k]; sOff += 8) {
                         auto chunkSlot = z3::concat(base.extract(127, 32), bv(curOff + sOff, 32)).simplify();
@@ -987,18 +1030,19 @@ class Machine {
                         }
                         if (!wrotePtr)
                             s.mem.write(chunkSlot, padded.extract(unsigned(sOff * 8 + 63), unsigned(sOff * 8)), false);
-                        types.emplace_back(3u, w);
                     }
                 } else {
                     need((argTy->isIntegerTy() || argTy->isFloatingPointTy() || argTy->isPointerTy()) &&
                              (!vaList.aggregate || argTy->isPointerTy() || bits(argTy) <= 64),
                          "unsupported vararg type");
-                    unsigned kind = argTy->isPointerTy() ? 2u : (argTy->isFloatingPointTy() ? 1u : 0u);
-                    types.emplace_back(kind, bits(argTy));
                     bool isPtr = argTy->isPointerTy();
                     s.mem.write(slot, isPtr ? args[ai] : resize(args[ai], 64), isPtr);
                 }
                 curOff += argBytes[k];
+                // The first register of a pair already described the second one.
+                if (types.size() * 8 < curOff)
+                    for (auto &each : varargs::classify(*call, ai, layout))
+                        types.push_back(each);
             }
             frame().varargs = base;
         }
@@ -1541,10 +1585,13 @@ class Machine {
         if (indepTimeoutMs && std::chrono::steady_clock::now() >= deadline)
             throw Timeout();
     }
-    void checkTimeout(const z3::solver &sol) const {
-        checkDeadline();
+    void checkSummaryDeadline() const {
         if (summarizing && indepTimeoutMs && std::chrono::steady_clock::now() >= summaryDeadline)
             throw std::domain_error("induction budget");
+    }
+    void checkTimeout(const z3::solver &sol) const {
+        checkDeadline();
+        checkSummaryDeadline();
         if (indepTimeoutMs && sol.reason_unknown().find("timeout") != string::npos)
             throw Timeout();
     }
@@ -1564,8 +1611,12 @@ class Machine {
     }
     void consumeStep() {
         need(++steps <= maxSteps, "instruction budget");
-        if ((steps & 63) == 0)
+        if (summarizing)
+            need(summarySteps + (steps - summaryStepStart) <= summaryStepCap(), "induction budget");
+        if ((steps & 63) == 0) {
             checkDeadline();
+            checkSummaryDeadline();
+        }
     }
     expr scan(const CallInst &, StringRef, const std::vector<expr> &);
     bool stdlibCall(const CallInst &, StringRef, const std::vector<expr> &);
@@ -1575,8 +1626,6 @@ class Machine {
   public:
     Machine(const DataLayout &dl, unsigned b, bool verbose, bool induction)
         : layout(dl), bound(b), stats(verbose), induct(induction) {
-        fastSolver.set("rlimit", 25000u);
-        solver.set("rlimit", 4000000u);
         if (indepTimeoutMs)
             deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(indepTimeoutMs);
     }
@@ -1629,11 +1678,13 @@ class Machine {
         push(entry, nullptr, arguments);
         for (;;) {
             ++paths;
+            // An abandoned path never reached its end, so it says nothing about vacuity.
+            bool completed = true;
             try {
                 for (;;) {
                     if (s.reschedule) {
                         s.reschedule = false;
-                        if (!schedule())
+                        if (!(completed = schedule()))
                             break;
                     }
                     auto *pc = frame().pc;
@@ -1649,11 +1700,13 @@ class Machine {
                     }
                     if (!running || !s.threads.ready(s.threads.active) ||
                         (s.threads.workers.size()>1 && visibility.sharedEvent(pc)))
-                        if (!schedule())
+                        if (!(completed = schedule()))
                             break;
                 }
-                ++completedPaths;
-                deferredAssertGuards.clear();
+                if (completed) {
+                    ++completedPaths;
+                    deferredAssertGuards.clear();
+                }
             } catch (const Infeasible &) {
             }
             if (pending.empty())
@@ -1749,12 +1802,13 @@ class Machine {
         s.mem.transfer(dst, src, len, fill);
     }
     string verdictQualifier() const {
+        // A limit that left out executions qualifies any verdict, including that no execution remained.
+        string limited = spuriousPruned ? ", spurious-wakeups<=" + std::to_string(*spuriousLimit) : "";
         if (completedPaths == 0 && feasibleChecks == 0)
-            return "vacuous";
+            return "vacuous" + limited;
         if (induct && summaries > 0 && !usedBoundedUnwind && !spuriousPruned)
             return "inductive";
-        return "bounded, unwind=" + std::to_string(bound) +
-               (spuriousPruned ? ", spurious-wakeups<=" + std::to_string(*spuriousLimit) : "");
+        return "bounded, unwind=" + std::to_string(bound) + limited;
     }
     // Explain an exhausted budget whose likely cause is a full state table.
     string budgetHint() const {
@@ -2251,6 +2305,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         auto dest = a[0], src = a[1];
         bool fill = name == "memset" || name == "__memset_chk" || isa<MemSetInst>(&call);
         need(width(dest) == 128 && (fill || width(src) == 128), "memory pointer");
+        checkVaRead(call);
         check(n == 0 || s.mem.valid(dest, n, 1, true), "destination bounds");
         checkAssigns(dest, n);
         if (!fill) {
@@ -2586,7 +2641,7 @@ bool Machine::execute(bool inArm) {
         } else {
             bool pointer = valTy->isPointerTy();
             auto w = bits(valTy), n = pointer ? 8 : (w + 7) / 8;
-            checkVaRead(*inst, p);
+            checkVaRead(*inst);
             check(s.mem.valid(p, n, inst->getAlign().value(), false), "invalid read");
             if (s.mem.hasSetjmpClobbered())
                 check(!s.mem.isSetjmpClobbered(p), "read of non-volatile local modified before longjmp");
@@ -2709,7 +2764,8 @@ bool Machine::execute(bool inArm) {
                 unknownOrigin = true;
         });
         need(!unknownOrigin, "unknown va_list origin");
-        check(varargTypeMatches(cur, ty), "va_arg type mismatch");
+        auto kind = pointer ? varargs::Pointer : ty->isFloatingPointTy() ? varargs::Floating : varargs::Integer;
+        checkVaRequest(cur, {kind, w, std::nullopt, -1, nullptr});
         auto val = resize(s.mem.load(cur, n, pointer, [&](auto cond, auto why) { limit(cond, why); }), w);
         auto next = s.mem.advance(cur, bv(8, 128), [&](auto cond, auto why) { check(cond, why); });
         writeMem(ap, next, true);
@@ -3069,6 +3125,7 @@ bool Program::ensureLinked() {
     if (stats)
         writeDiag("llvm link units=" + std::to_string(files.size()) + "\n");
     SMDiagnostic diagnostic;
+    std::vector<std::pair<string, Function *>> localFirst;
     for (const auto &path : files) {
         auto input = parseIRFile(path,diagnostic,context);
         if (!input) {
@@ -3097,11 +3154,23 @@ bool Program::ensureLinked() {
                 return false;
             }
         }
+        for (auto &f : *input) {
+            if (f.isDeclarationForLinker())
+                continue;
+            auto &defined = definitions[f.getName().str()];
+            ++defined.count;
+            defined.local = defined.local || f.hasLocalLinkage();
+            defined.first = defined.first || !linked;
+            if (!linked && f.hasLocalLinkage())
+                localFirst.emplace_back(f.getName().str(), &f);
+        }
         if (!linked)
             linked = std::move(input);
         else if (Linker::linkModules(*linked,std::move(input)))
             return false;
     }
+    for (auto &[name, f] : localFirst)
+        definitions[name].linkedName = f->getName().str();
     std::string errBuf;
     raw_string_ostream errStream(errBuf);
     if (!linked || verifyModule(*linked, &errStream)) {
@@ -3111,16 +3180,38 @@ bool Program::ensureLinked() {
     return true;
 }
 
+// The entry is what the first file calls by that name; other units only count if the first one does not define it.
+Function *Program::findEntry(Module &module, const string &name) const {
+    auto it = definitions.find(name);
+    if (it == definitions.end()) {
+        writeDiag("entry not defined: " + name + "\n");
+        return nullptr;
+    }
+    const auto &defined = it->second;
+    if (!defined.first && defined.local && defined.count > 1) {
+        writeDiag("ambiguous entry: " + name + " is defined in several units, and static in at least one of them\n");
+        return nullptr;
+    }
+    auto *entry = module.getFunction(defined.linkedName.empty() ? name : defined.linkedName);
+    if (!entry || entry->isDeclaration()) {
+        writeDiag("entry not defined: " + name + "\n");
+        return nullptr;
+    }
+    if (auto *other = module.getFunction(name); other && other != entry) {
+        other->setName(name + ".other");
+        entry->setName(name);
+    }
+    return entry;
+}
+
 int Program::driver(const string &name, std::ostream &out) {
     if (!ensureLinked())
         return 2;
     // Clone the linked module only for multi-entry runs so internalize and GlobalDCE do not strip other entries.
     auto module = shared ? CloneModule(*linked) : std::move(linked);
-    auto *entry = module->getFunction(name);
-    if (!entry || entry->isDeclaration()) {
-        writeDiag("entry not defined: " + name + "\n");
+    auto *entry = findEntry(*module, name);
+    if (!entry)
         return 2;
-    }
     need(!module->getGlobalVariable("llvm.global_ctors") &&
              !module->getGlobalVariable("llvm.global_dtors"), "global constructors or destructors");
     // Trace post-link references, retaining targets referenced from function tables and global initializers.

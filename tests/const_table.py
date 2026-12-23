@@ -138,6 +138,12 @@ void factor(void) {
 void divisor(void) { unsigned a = __VERIFIER_nondet_uint(); CHECK(a * a != 49u); }
 """
 
+ORDER = """
+void order(void) {
+    unsigned a = __VERIFIER_nondet_uint(), b = __VERIFIER_nondet_uint(); __CPROVER_assume(a < b); CHECK(a + 1 <= b);
+}
+"""
+
 
 # These multiplications defeat the incremental solver and need the bit-vector tactics.
 NONLINEAR = """
@@ -157,6 +163,11 @@ def check_query_budget():
     # A budget may only turn a verdict into UNKNOWN, never into a proof.
     for units in ("1", "100", "10000", "0"):
         assert run(HARD, ["divisor"], env={"TMC_QUERY_RLIMIT": units}).code in ((10,) if units == "0" else (10, 124))
+    # The very first check of a query already obeys the budget, although the incremental solver has a limit of its own.
+    for source, entry, code in ((HARD, "divisor", 10), (ORDER, "order", 0)):
+        expect(source, entry, code)
+        first = expect(source, entry, 124, env={"TMC_QUERY_RLIMIT": "50"}, contains="query budget; raise TMC_QUERY_RLIMIT")
+        assert first.stat("queries") <= 2, first
     timed = expect(HARD, "factor", 124, "--indep-timeout-ms", "1000", env={"TMC_QUERY_RLIMIT": "0"}, contains="timeout")
     assert timed.stat("maxQueryMs") < 10000, timed
 
