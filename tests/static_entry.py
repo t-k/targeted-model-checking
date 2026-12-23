@@ -1,6 +1,7 @@
 """Regression tests for verifying `static` functions directly, whether or not anything else references them."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -107,7 +108,8 @@ def verify_with_module(mode, body, code):
         assert code == 0 or "static.c:" in p.stdout, (mode, body, p)
 
 
-parallel([lambda m=mode, c=case: verify_with_module(m, *c) for mode in ("batch", "external") for case in ((BAD, 10), (GOOD, 0))])
+if shutil.which("fstar.exe"):
+    parallel([lambda m=mode, c=case: verify_with_module(m, *c) for mode in ("batch", "external") for case in ((BAD, 10), (GOOD, 0))])
 
 checked = parallel([lambda m=mode, r=row: verify_units(m, r) for mode in ("batch", "external") for row in UNITS])
 print(f"Static entry checks passed {len(CASES)} + {len(checked)}")

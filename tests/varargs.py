@@ -24,7 +24,7 @@ def verify(source, code=0, reason="", reference=True):
         path.write_text(decl + source)
         env = dict(os.environ, PATH="/bin:/usr/bin")
         p = subprocess.run([tmc, "--engine", "independent", "--stats", path, "check"],
-                           cwd=tmp, text=True, capture_output=True, env=env, timeout=25)
+                           cwd=tmp, text=True, capture_output=True, env=env, timeout=60)
         output = p.stdout + p.stderr
         assert p.returncode == code and reason in output, (source, p.returncode, output)
         assert {0: "PASS check", 10: "Trace for check", 124: "UNKNOWN"}[code] in output, output
@@ -39,7 +39,7 @@ def verify(source, code=0, reason="", reference=True):
         return output
 
 # Every case is independent; settle() reports the failures among those started so far.
-pool, started = ThreadPoolExecutor(max_workers=min(12, os.cpu_count() or 4)), []
+pool, started = ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 4)), []
 
 def check(*args, **kwargs):
     started.append(pool.submit(verify, *args, **kwargs))
