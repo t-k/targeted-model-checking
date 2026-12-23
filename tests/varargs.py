@@ -252,12 +252,13 @@ void check(int b) { (void)sym_pick(b, 7, 1.5); }
 """, 10, "va_arg type mismatch", reference=False)
 check("""
 double sym_ok(int b, ...) {
-    va_list a[2];
-    va_start(a[0], b);
-    va_copy(a[1], a[0]);
-    (void)va_arg(a[1], double);
-    double v = va_arg(a[b & 1], double);
-    va_end(a[1]); va_end(a[0]);
+    va_list a0, a1;
+    va_start(a0, b);
+    va_copy(a1, a0);
+    (void)va_arg(a1, double);
+    va_list *p = (b & 1) ? &a1 : &a0;
+    double v = va_arg(*p, double);
+    va_end(a1); va_end(a0);
     return v;
 }
 void check(int b) { double v = sym_ok(b, 1.5, 2.5); A(v == ((b & 1) ? 2.5 : 1.5)); }
