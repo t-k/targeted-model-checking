@@ -5,6 +5,7 @@ Every case also runs on code compiled for Linux arm64 (AAPCS64) and x86-64 (SysV
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -38,7 +39,7 @@ def verify(source, code=0, reason="", reference=True):
         return output
 
 # Every case is independent; settle() reports the failures among those started so far.
-pool, started = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)), []
+pool, started = ThreadPoolExecutor(max_workers=min(12, os.cpu_count() or 4)), []
 
 def check(*args, **kwargs):
     started.append(pool.submit(verify, *args, **kwargs))
@@ -418,3 +419,135 @@ void check(int k) {
            (struct three){{8, 8, 8}}, &x) == 37);
 }""", 0, reference=False)
 print("Aggregate va_arg type checks passed on all ABIs", settle())
+
+# Compile for all three ABIs whatever the host is; `wanted` holds one exit code for each of them.
+ABIS = (cross_target.DARWIN_TARGET, *cross_target.LINUX_TARGETS)
+
+def verify_abis(source, wanted, reason="", rewrite=None):
+    for target, code in zip(ABIS, wanted):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out = cross_target.verify(decl + source, target, tmp, rewrite=rewrite)
+        assert rc == code and (code != 10 or reason in out), (target, source, code, rc, out)
+
+def check_abis(*args, **kwargs):
+    started.append(pool.submit(verify_abis, *args, **kwargs))
+
+# Passing and reading the same type is never a mismatch, however the ABI treats padding, unnamed bit-fields, unions, and
+# arrays, and wherever the argument comes from. The int that follows must stay in place.
+SAME = {
+    "aligned_float": "struct __attribute__((aligned(8))) aligned_float { float a; };",
+    "aligned_int": "struct __attribute__((aligned(8))) aligned_int { int a; };",
+    "float_tail": "struct float_tail { float a; int :32; };",
+    "int_tail": "struct int_tail { int a; int :32; };",
+    "shorts": "struct shorts { short a, b; };",
+    "char_long": "struct char_long { char a; long b; };",
+    "nested": "struct tail { int a; int :32; }; struct nested { struct tail t; long k[3]; };",
+    "longs2": "struct longs2 { long x[2]; };",
+    "doubles2": "struct doubles2 { double x[2]; };",
+    "longs3": "struct longs3 { long x[3]; };",
+    "doubles3": "struct doubles3 { double x[3]; };",
+    "overlay": "struct overlay { union { long a; double d; } u; };",
+    "tagged": "struct tagged { int tag; union { long l; double d; } u; long rest[2]; };",
+    # Vectors of floats are not supported on x86-64.
+    "aligned_floats": "struct __attribute__((aligned(8))) aligned_floats { float a, b, c; };",
+    # SysV passes only the part that has named members, but the callee skips all of it.
+    "double_tail": "struct double_tail { double a; int :32; };",
+    "long_tail": "struct long_tail { long a; long :64; };",
+    "head": "struct head { long :64; double a; };",
+}
+UNKNOWN_ON_X86 = ("aligned_floats", "double_tail", "long_tail", "head")
+SOURCES = {"local": "s", "global": "g", "member": "w.m", "call": "make()", "pointer": "*p"}
+for tag, definition in SAME.items():
+    calls = [f"A(take(1, {value}, 5) == 5);" for value in SOURCES.values()]
+    # An UNKNOWN ends the entry, so give every source an entry of its own where one is expected.
+    for body in (calls if tag in UNKNOWN_ON_X86 else [" ".join(calls)]):
+        check_abis(f"""{definition} typedef struct {tag} T; T g;
+T make(void) {{ return g; }}
+int take(int n, ...) {{ va_list ap; va_start(ap, n); T s = va_arg(ap, T); int last = va_arg(ap, int); va_end(ap); (void)&s; return last; }}
+void run(T *p) {{ T s = *p; struct {{ T m; long more[4]; }} w; w.m = s; {body} }}
+void check(void) {{ T t; __builtin_memset(&t, 0, sizeof t); run(&t); }}""", (0, 0, 124 if tag in UNKNOWN_ON_X86 else 0))
+        # The argument may also be the last one.
+        check_abis(f"""{definition} typedef struct {tag} T; T g;
+int take(int n, ...) {{ va_list ap; va_start(ap, n); T s = va_arg(ap, T); va_end(ap); (void)&s; return n; }}
+void check(void) {{ A(take(1, g) == 1); }}""", (0, 0, 124 if tag in UNKNOWN_ON_X86 else 0))
+
+# Structs of one size but with other members differ. A destination of unknown type may hide the difference, which must
+# then be UNKNOWN; members that the copy lists one by one still settle it.
+MEMBERS = """
+struct longs { long x[3]; }; struct doubles { double x[3]; }; struct bytes { char x[24]; };
+struct fields { long a, b, c; }; struct mix { long a; double b; long c; }; struct pointers { long a; int *b; long c; };
+struct one { long v; }; struct longs2 { long x[2]; }; struct doubles2 { double x[2]; };
+"""
+def reads(read, passed, value="g", into="local"):
+    use = f"struct {read} s = va_arg(ap, struct {read}); (void)&s;" if into == "local" else f"struct {read} s; fill(&s, &ap);"
+    return MEMBERS + f"""
+struct {passed} g; struct {passed} make(void) {{ return g; }}
+void fill(struct {read} *out, va_list *ap) {{ *out = va_arg(*ap, struct {read}); }}
+void take(int n, ...) {{ va_list ap; va_start(ap, n); {use} va_end(ap); }}
+void check(void) {{ take(1, {value}, 1L, 2L); }}"""
+
+for value in ("g", "make()"):
+    for read, passed in [("doubles", "longs"), ("longs", "doubles"), ("doubles", "bytes"), ("fields", "mix"), ("mix", "fields"),
+                         ("pointers", "fields"), ("doubles2", "longs2"), ("longs2", "doubles2")]:
+        check_abis(reads(read, passed, value), (10, 10, 10), "va_arg type mismatch")
+    for ty in ("longs", "doubles", "bytes", "fields", "mix", "pointers", "longs2", "doubles2"):
+        check_abis(reads(ty, ty, value), (0, 0, 0))
+for read, passed in [("fields", "mix"), ("mix", "fields"), ("pointers", "fields")]:
+    check_abis(reads(read, passed, into="pointer"), (10, 10, 10), "va_arg type mismatch")
+for ty in ("fields", "mix", "pointers"):
+    check_abis(reads(ty, ty, into="pointer"), (0, 0, 0))
+check_abis(reads("bytes", "longs", into="pointer"), (124, 124, 124))
+# A member of a union has the address of the others, so its type says nothing about the destination.
+check_abis(MEMBERS + """
+struct longs g; union either { struct doubles d; struct longs l; };
+void take(int n, ...) { va_list ap; va_start(ap, n); union either u; u.l = va_arg(ap, struct longs); (void)&u; va_end(ap); }
+void check(void) { take(1, g); }""", (124, 124, 124))
+check_abis(reads("longs", "longs", into="pointer"), (124, 124, 124))
+# The result of a call that fits one register is still a struct.
+check_abis("""struct one { long v; }; struct one g; struct one make_one(void) { return g; }
+long take(int n, ...) { va_list ap; va_start(ap, n); long v = va_arg(ap, long); va_end(ap); return v; }
+void check(void) { (void)take(1, make_one()); }""", (10, 10, 10), "va_arg type mismatch")
+
+# Other producers of LLVM IR set neither `noundef` nor !tbaa. An argument without marks must not be taken for a struct,
+# nor may a struct returned in a register be taken for a scalar.
+def unmarked(ir):
+    return re.sub(r", !tbaa(\.struct)? !\d+", "", ir).replace(" noundef", "")
+
+def unmarked_argument(ir):
+    """Remove the marks of variadic arguments only."""
+    ir = re.sub(r"(call [^\n]*@take\(i32 noundef[^,]*,)([^\n]*)", lambda m: m[1] + m[2].replace(" noundef", ""), ir)
+    return re.sub(r", !tbaa !\d+", "", ir)
+
+def direct_result(ir):
+    """Pass the register that a call returned a struct in without storing it first."""
+    ir, count = re.subn(r"%0 = load i64, ptr %coerce\.dive1[^\n]*\n", "", ir)
+    assert count == 1, ir
+    return ir.replace("@take(i32 noundef 1, i64 %0", "@take(i32 noundef 1, i64 %call")
+
+for rewrite in (unmarked, unmarked_argument):
+    for ty in ("int", "long", "double", "int *"):
+        for value in ("x", "g", "*p"):
+            check_abis(f"""typedef {ty} T; T g;
+void take(int n, ...) {{ va_list ap; va_start(ap, n); T v = va_arg(ap, T); (void)&v; va_end(ap); }}
+void run(T *p) {{ T x = *p; take(1, {value}); }}
+void check(void) {{ T t = 0; run(&t); }}""", (124, 124, 124), rewrite=rewrite)
+    # The declaration shows that this is no struct, but not that the read is right.
+    check_abis("""struct one { long v; };
+void take(int n, ...) { va_list ap; va_start(ap, n); struct one v = va_arg(ap, struct one); (void)&v; va_end(ap); }
+void check(void) { long x = 1; take(1, x); }""", (124, 124, 124), rewrite=rewrite)
+    # Whatever the marks say, a constant is a scalar, and the wrong register class or width is a mismatch.
+    check_abis("""void take(int n, ...) { va_list ap; va_start(ap, n); int v = va_arg(ap, int); (void)&v; va_end(ap); }
+void check(void) { take(1, 7); }""", (0, 0, 0), rewrite=rewrite)
+    for read, passed in (("double", "long"), ("int", "long"), ("long", "double")):
+        check_abis(f"""void take(int n, ...) {{ va_list ap; va_start(ap, n); {read} v = va_arg(ap, {read}); (void)&v; va_end(ap); }}
+void check(void) {{ {passed} x = 1; take(1, x); }}""", (10, 10, 10), "va_arg type mismatch", rewrite=rewrite)
+    # Formatting functions read the same arguments.
+    for value, code in (("*p", 124), ("7L", 0)):
+        check_abis(f"""int vsnprintf(char *, unsigned long, const char *, va_list);
+void take(int n, ...) {{ char out[8]; va_list ap; va_start(ap, n); vsnprintf(out, 8, "%ld", ap); va_end(ap); A(out[0] == '7'); }}
+void run(long *p) {{ take(1, {value}); }}
+void check(void) {{ long x = 7; run(&x); }}""", (code,) * 3, rewrite=rewrite)
+check_abis("""struct one { long v; }; struct one g; struct one make_one(void) { return g; }
+void take(int n, ...) { va_list ap; va_start(ap, n); long v = va_arg(ap, long); (void)&v; va_end(ap); }
+void check(void) { take(1, make_one()); }""", (124, 124, 124), rewrite=direct_result)
+print("Padding, member, and unmarked argument checks passed on all ABIs", settle())

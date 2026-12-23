@@ -95,5 +95,19 @@ def verify_units(mode, row):
         assert again.returncode == code, (mode, row, again)
 
 
+# The summary of a proved PAL module is linked like another unit and must not replace the entry either.
+def verify_with_module(mode, body, code):
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "module.c").write_text((root / "examples/pal_guard.c").read_text())
+        (Path(tmp) / "static.c").write_text(
+            f"{DECL}#include <stdint.h>\nstatic uint32_t quotient(uint32_t x, uint32_t d) {{ {body} return x + d; }}\n")
+        p = verify(tmp, ["quotient"], mode, "--pal", "module.c")
+        # The summary itself fails for arbitrary arguments, so a FAIL must come from this file.
+        assert p.returncode == code and f"{VERDICTS[code]} quotient" in p.stdout, (mode, body, p)
+        assert code == 0 or "static.c:" in p.stdout, (mode, body, p)
+
+
+parallel([lambda m=mode, c=case: verify_with_module(m, *c) for mode in ("batch", "external") for case in ((BAD, 10), (GOOD, 0))])
+
 checked = parallel([lambda m=mode, r=row: verify_units(m, r) for mode in ("batch", "external") for row in UNITS])
 print(f"Static entry checks passed {len(CASES)} + {len(checked)}")

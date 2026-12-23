@@ -126,6 +126,20 @@ static unsigned envTimeoutMs(const char *name) {
     return 0;
 }
 
+// Casts between pointers and integers record facts about the object in the memory state, even on an unreachable edge.
+static bool castsAddress(const Value *value, unsigned depth = 16) {
+    if (auto *op = dyn_cast<Operator>(value)) {
+        auto code = op->getOpcode();
+        if (code==Instruction::PtrToInt || code==Instruction::IntToPtr || code==Instruction::PtrToAddr)
+            return true;
+    }
+    auto *user = dyn_cast<User>(value);
+    if (!user || isa<GlobalValue>(value))
+        return false;
+    return !depth || llvm::any_of(user->operands(), [&](const Use &operand) {
+        return isa<Constant>(operand) && castsAddress(operand, depth-1);
+    });
+}
 class Machine {
     z3::context ctx;
     z3::solver solver{ctx};
@@ -156,13 +170,6 @@ class Machine {
         }
     };
     // Cumulative over the context (modulo 2^32), so differences measure the work of the checks in between.
-    static uint32_t resourceCount(const z3::solver &sol) {
-        auto stats = sol.statistics();
-        for (unsigned i = 0; i < stats.size(); ++i)
-            if (stats.is_uint(i) && stats.key(i) == "rlimit count")
-                return stats.uint_value(i);
-        return 0;
-    }
     uint64_t summarySpent() const {
         return summaryUnits + (summarizing ? uint32_t(resourceCount(fastSolver) - summaryStart) : 0);
     }
@@ -339,8 +346,8 @@ class Machine {
         if (inside.is_false())
             return;
         using varargs::Match;
-        check(!inside || atSlot(p, [&](auto &slot) { return match(slot, request) != Match::No; }), "va_arg type mismatch");
-        limit(!inside || atSlot(p, [&](auto &slot) { return match(slot, request) == Match::Yes; }),
+        check(!inside || atSlot(p, [&](auto &slot) { return match(slot, request, layout) != Match::No; }), "va_arg type mismatch");
+        limit(!inside || atSlot(p, [&](auto &slot) { return match(slot, request, layout) == Match::Yes; }),
               "va_arg of an aggregate whose size or type the call does not show");
     }
     // Clang's lowering advances the stack cursor by the size of the argument before reading it.
@@ -355,10 +362,13 @@ class Machine {
         if (inside.is_false())
             return;
         uint64_t bytes = step->getZExtValue();
+        using varargs::Match;
+        auto partly = atSlot(p, [&](auto &slot) { return advances(slot, bytes) == Match::Unknown; });
+        limit(!inside || !partly, "va_arg of an aggregate that the call passes only in part");
         check(!inside || s.mem.valid(p, unsigned(bytes), 1, false), "va_arg out of bounds");
         if (bytes % 8)
             return; // Rounding up for an over-aligned type; the ptrmask that follows is not supported.
-        check(!inside || atSlot(p, [&](auto &slot) { return slot.bytes == bytes; }), "va_arg type mismatch");
+        check(!inside || atSlot(p, [&](auto &slot) { return advances(slot, bytes) == Match::Yes; }), "va_arg type mismatch");
         if (varargs::discarded(gep))
             checkVaRequest(p, {varargs::Aggregate, 0, std::nullopt, -1, nullptr});
     }
@@ -439,6 +449,7 @@ class Machine {
     // Replacing x % d with x under x < d ensures any satisfying model also satisfies the original formula.
     std::vector<expr> remainders;
     unsigned residues = 0, linear = 0, linearAttempts = 0;
+    uint64_t linearUnits = 0; // Units consumed by the linear attempts of all queries.
     bool wideSubtraction = false;
     expr representative(expr goal) {
         for (auto &rem : remainders) {
@@ -522,15 +533,20 @@ class Machine {
             ++linearAttempts;
             std::optional<std::chrono::steady_clock::time_point> dl;
             if (indepTimeoutMs)
-                dl = deadline;
+                dl = summarizing ? std::min(deadline, summaryDeadline) : deadline;
             bool linearTimedOut = false;
-            if (linearUnsat(goal, dl, &linearTimedOut, allowance(1500000u))) {
+            const bool proved = linearUnsat(goal, dl, &linearTimedOut, allowance(1500000u), &querySpent);
+            linearUnits += querySpent;
+            if (proved) {
                 ++linear;
                 return false;
             }
+            checkDeadline();
+            // Running out of the time for summaries ends the attempt, not the verification of the entry.
+            if (linearTimedOut && summarizing)
+                throw std::domain_error("induction budget");
             if (linearTimedOut)
                 throw Timeout();
-            checkDeadline();
         }
         bool hasNonlinear = false;
         if (uremRelaxedUnsat(goal, hasNonlinear))
@@ -1114,7 +1130,7 @@ class Machine {
         };
         auto *a = target(left), *b = target(right);
         auto *end = a == right ? right : b == left ? left : a == b ? a : nullptr;
-        if (!end || !compatible(end))
+        if (!end || !compatible(end) || castsOnDeadEdge({{cond, left}, {!cond, right}}, end))
             return false;
         // Do not symbolize results that later require concrete values, such as synchronization object addresses.
         if (s.threads.workers.size()>1) {
@@ -1269,12 +1285,21 @@ class Machine {
         }
         return end;
     }
+    // Whether merging `edges` at `end` would run an address cast although no input takes one of them. The record that the
+    // cast leaves would then restrict pointers on the edges that are taken; exploring the edges one by one avoids that.
+    bool castsOnDeadEdge(const Edges &edges, const BasicBlock *end) {
+        bool casts = llvm::any_of(end->phis(), [](const PHINode &phi) { return castsAddress(&phi); });
+        for (auto &[when, start] : edges)
+            for (auto *block = start; !casts && block != end; block = continuation(block))
+                casts = llvm::any_of(*block, [](const Instruction &inst) { return castsAddress(&inst); });
+        return casts && llvm::any_of(edges, [&](const auto &edge) { return !possible(s.guard && edge.first); });
+    }
     bool joinArms(const BasicBlock *from, const Edges &edges) {
         if (!combineReturns || s.threads.workers.size()!=1 || sampling || writes ||
             !s.jumpBufs.empty() || !s.freshRegions.empty())
             return false;
         auto *end = commonEnd(from,edges);
-        if (!end)
+        if (!end || castsOnDeadEdge(edges,end))
             return false;
         // Leave exits that merely read and return a value to caller-side return combining.
         if (frame().caller && isa<ReturnInst>(end->getTerminator()) &&
@@ -1820,7 +1845,7 @@ class Machine {
             std::ostringstream buf;
             buf << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
                 << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
-                << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " linearAttempts=" << linearAttempts << " linear=" << linear << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits
+                << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " linearAttempts=" << linearAttempts << " linear=" << linear << " linearUnits=" << linearUnits << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits
                 << " states=" << seen.states() << " statesFull=" << seen.overflowed()
                 << " inductionFallbacks=" << summaryFallbacks << " inductionUnits=" << summaryUnits
                 << " maxQueryMs=" << std::chrono::duration_cast<std::chrono::milliseconds>(slowestQuery).count()

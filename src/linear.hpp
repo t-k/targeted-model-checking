@@ -138,10 +138,20 @@ inline bool linearCandidate(const z3::expr &goal) {
     return false;
 }
 
+// The resource units that all solvers of the context of `solver` have consumed so far; wraps around.
+inline uint32_t resourceCount(const z3::solver &solver) {
+    auto stats = solver.statistics();
+    for (unsigned i = 0; i < stats.size(); ++i)
+        if (stats.is_uint(i) && stats.key(i) == "rlimit count")
+            return stats.uint_value(i);
+    return 0;
+}
+
 // Models of the relaxed formula may violate original array or unsupported operations; accept only unsat results.
+// Whatever the result, the units that the check consumes are added to `spent`.
 inline bool linearUnsat(const z3::expr &goal,
                         std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-                        bool *timedOut = nullptr, unsigned units = 1500000u) {
+                        bool *timedOut = nullptr, unsigned units = 1500000u, uint64_t *spent = nullptr) {
     try {
         Linear lift(goal.ctx());
         auto formula=lift.translate(goal);
@@ -161,7 +171,12 @@ inline bool linearUnsat(const z3::expr &goal,
             auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now).count();
             solver.set("timeout", rem > 0 ? static_cast<unsigned>(rem) : 1u);
         }
+        // Ask this solver for the counter: creating another one would change the order of later terms and with it how the
+        // remaining solvers search.
+        const auto before = spent ? resourceCount(solver) : 0;
         auto res = solver.check();
+        if (spent)
+            *spent += uint32_t(resourceCount(solver) - before);
         if (res == z3::unknown && deadline && solver.reason_unknown().find("timeout") != std::string::npos) {
             if (timedOut)
                 *timedOut = true;

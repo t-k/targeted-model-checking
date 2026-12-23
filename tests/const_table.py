@@ -156,6 +156,25 @@ void looped_quotient(void) {
 """
 
 
+# A single query, which the integer relaxation is tried on first but cannot decide.
+LINEAR = """
+void balance(void) {
+    unsigned x = __VERIFIER_nondet_uint(), y = __VERIFIER_nondet_uint(), z = __VERIFIER_nondet_uint(), n = __VERIFIER_nondet_uint();
+    CHECK(!(x <= n && (y < z ? z - y <= x : y - z <= n - x) && (x & 1) && x * 3 + y * 5 == 1000003u && z * 7 == 700007u && y > z && (y ^ z) != 5));
+}
+"""
+
+
+def check_linear_budget():
+    """What the integer relaxation consumes is no longer available to the other solvers of the same query."""
+    free = expect(LINEAR, "balance", 10, env={"TMC_QUERY_RLIMIT": "0"})
+    units = free.stat("linearUnits")
+    assert free.stat("queries") == free.stat("linearAttempts") == 1 and free.stat("linear") == 0 and units > 0, free
+    # One unit remains after the relaxation, which decides nothing whatever the version of Z3.
+    limited = expect(LINEAR, "balance", 124, env={"TMC_QUERY_RLIMIT": str(units + 1)}, contains="query budget")
+    assert limited.stat("linearAttempts") == 1 and limited.stat("linearUnits") <= units + 1, limited
+
+
 def check_query_budget():
     small = {"TMC_QUERY_RLIMIT": "200000"}
     limited = expect(HARD, "factor", 124, env=small, contains="query budget; raise TMC_QUERY_RLIMIT")
@@ -179,7 +198,7 @@ forwarding = {name: 10 if name.endswith("_wrong") else 0
               for name in re.findall(r"^void (\w+)\(", FORWARDING, re.M)}
 results = parallel([lambda: expect_all(source, wanted), lambda: expect_all(tables, table_verdicts),
                     lambda: expect_all(FORWARDING, forwarding, "--unwind", "9"), lambda: expect_all(writes, write_verdicts),
-                    lambda: expect(source, "roundtrip", 0), lambda: expect(FORWARDING, "header", 0), check_query_budget,
+                    lambda: expect(source, "roundtrip", 0), lambda: expect(FORWARDING, "header", 0), check_query_budget, check_linear_budget,
                     lambda: expect_all(NONLINEAR, {"guarded_quotient": 0, "guarded_quotient_wrong": 10,
                                                    "looped_quotient": 0}, timeout=60)])
 # The table lookup must not reach the solver as one store per element: that took seconds for a single query.

@@ -51,6 +51,12 @@ int main(int argc, char **argv) {
     assert(!ir::linearCandidate(a+minus*b==a));
     assert(!ir::linearCandidate(a*b==b*c));
     assert(ir::linearUnsat(two && b!=c));
+    // The caller learns what a check consumed whether or not it succeeded.
+    for (auto &goal : {two && b!=c, two && b==c}) {
+        uint64_t spent=7;
+        ir::linearUnsat(goal,std::nullopt,nullptr,1500000u,&spent);
+        assert(spent>7 && spent<1500000u);
+    }
     assert(!ir::linearUnsat(two && b==c));
     assert(ir::linearUnsat(x.extract(31,0)!=b));
     assert(ir::linearUnsat(x.extract(63,32)!=a));

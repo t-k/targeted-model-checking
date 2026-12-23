@@ -411,8 +411,8 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             }
             cmd.insert(cmd.end(), flags.begin(), flags.end());
             // Clang drops static functions that nothing references. With several units, another one could then provide
-            // the entry in place of a static function of the same name.
-            if (effectiveSources.size() > 1)
+            // the entry in place of a static function of the same name; the PAL summaries form such a unit as well.
+            if (effectiveSources.size() > 1 || !library.empty())
                 cmd.insert(cmd.end(), {"-Xclang", "-femit-all-decls"});
             cmd.insert(cmd.end(), {"-o", bitcode.back()->path, "-x", "c", fs::absolute(effectiveSources[i])});
             diagnostics.push_back(std::make_unique<Temp>(".tmc"));

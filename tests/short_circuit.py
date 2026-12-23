@@ -139,6 +139,29 @@ void member_wrong(void) {
 }
 """
 
+# The same for arms and PHIs that are merged at a join. Their conditions are false for a reason that only the solver sees.
+JOINS = """
+#include <stdint.h>
+struct two { int a, b; };
+static struct two g;
+#define X unsigned x = __VERIFIER_nondet_uint(); uintptr_t seen = 0
+#define NEVER (x * 2u == 3u)
+#define WHOLE(object) struct two *p = (struct two *)(uintptr_t)&object; p->a = 1; p->b = 2
+void one_arm(void) { X; struct two s; if (NEVER) seen = (uintptr_t)&s.b; WHOLE(s); CHECK(s.b == 2 && seen == 0); }
+void one_arm_constant(void) { X; if (NEVER) seen = (uintptr_t)&g.b; WHOLE(g); CHECK(g.b == 2 && seen == 0); }
+void two_arms(void) { X; struct two s; if (NEVER) seen = (uintptr_t)&s.b; else seen = 1; WHOLE(s); CHECK(s.b == 2 && seen == 1); }
+void truth_phi(void) { X; _Bool t = NEVER && ((uintptr_t)&g.b & 3) == 0; WHOLE(g); CHECK(g.b == 2 && !t); }
+void many_arms(void) {
+    X; struct two s; switch (x * 2u) { case 3: seen = (uintptr_t)&s.b; break; case 5: seen = 2; break; default: seen = 0; }
+    WHOLE(s); CHECK(s.b == 2 && seen == 0);
+}
+void many_phi(void) { X; seen = x * 2u == 3u ? (uintptr_t)&g.b : x * 2u == 5u ? 1 : 0; WHOLE(g); CHECK(g.b == 2 && seen == 0); }
+void trapping_arm(void) { X; struct two s; if (NEVER) { x = 7 / (int)x; seen = (uintptr_t)&s.b; } WHOLE(s); CHECK(s.b == 2 && seen == 0); }
+void one_arm_wrong(void) { X; struct two s; if (NEVER) seen = (uintptr_t)&s.b; WHOLE(s); CHECK(s.b == 1); }
+void reachable(void) { X; if (x == 3u) seen = (uintptr_t)&g.b; CHECK((seen != 0) == (x == 3u)); }
+void reachable_wrong(void) { X; if (x == 3u) seen = (uintptr_t)&g.b; CHECK(seen == 0); }
+"""
+
 TOKENS = """
 struct token { int start, end; };
 static int split(const unsigned char *s, int n, struct token *out) {
@@ -208,5 +231,8 @@ parallel([lambda b=b: expect_all(*b, "--unwind", "5") for b in batches] +
          [lambda: expect_all(EFFECTS, {name: 10 if name.endswith("wrong") else 0 for name in
                                        ("counted", "counted_wrong", "assigned", "assigned_wrong", "guarded", "guarded_wrong",
                                         "pointer", "pointer_wrong")}),
-          lambda: expect_all(CASTS, {"member": 0, "constant": 0, "back": 0, "member_wrong": 10})])
+          lambda: expect_all(CASTS, {"member": 0, "constant": 0, "back": 0, "member_wrong": 10}),
+          lambda: expect_all(JOINS, {name: 10 if name.endswith("wrong") else 0 for name in
+                                     ("one_arm", "one_arm_constant", "two_arms", "truth_phi", "many_arms", "many_phi",
+                                      "trapping_arm", "one_arm_wrong", "reachable", "reachable_wrong")})])
 print(f"Short-circuit and induction budget checks passed {sum(len(w) for _, w in batches)}")
