@@ -28,11 +28,11 @@ curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /u
 echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
 sudo apt-get update && sudo apt-get install -y clang-22 libllvm22 libclang-cpp22 libz3-4 libssl3
 
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.11.0/targeted-model-checking-v0.11.0-linux-x86_64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.11.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.12.0/targeted-model-checking-v0.12.0-linux-x86_64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.12.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.11.0-linux-x86_64.tar.gz
-cd targeted-model-checking-v0.11.0-linux-x86_64
+tar -xzf targeted-model-checking-v0.12.0-linux-x86_64.tar.gz
+cd targeted-model-checking-v0.12.0-linux-x86_64
 ./tmc --version
 ```
 
@@ -40,11 +40,11 @@ cd targeted-model-checking-v0.11.0-linux-x86_64
 
 ```sh
 brew install llvm@22 z3 openssl@3
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.11.0/targeted-model-checking-v0.11.0-macos-arm64.tar.gz
-curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.11.0/SHA256SUMS
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.12.0/targeted-model-checking-v0.12.0-macos-arm64.tar.gz
+curl -LO https://github.com/t-k/targeted-model-checking/releases/download/v0.12.0/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf targeted-model-checking-v0.11.0-macos-arm64.tar.gz
-cd targeted-model-checking-v0.11.0-macos-arm64
+tar -xzf targeted-model-checking-v0.12.0-macos-arm64.tar.gz
+cd targeted-model-checking-v0.12.0-macos-arm64
 ./tmc --version
 ```
 
@@ -178,13 +178,14 @@ For CI automation, pass `--json` to inspect `proof_method`, `reachability`, and 
 - **Types & ABI**: Up to 128-bit integers, IEEE 754 `float`/`double`, structs, unions, arrays, flexible array members, symbolic-length VLAs (with row-pointer narrowing in `tmc-clang`), `byval`/`sret` struct arguments/returns, LLVM aggregate values with pointer provenance, entry struct value arguments (pointer-free), and function pointer dispatch over reachable definitions.
 - **Intrinsics & Assumptions**: Bit manipulation (`ctlz`/`cttz`/`ctpop`/`bswap`/`bitreverse`/`fshl`/`fshr`), overflow/saturating arithmetic, integer/FP `min`/`max`, FP rounding, non-atomic `volatile` memory operations, and `llvm.assume` (including `"align"` operand bundles).
 - **CBMC Contracts & Predicates**: `__CPROVER_assert`, `__CPROVER_assume`, `__CPROVER_precondition`, `__CPROVER_r_ok`, `__CPROVER_w_ok`, `__CPROVER_is_fresh`, `__CPROVER_OBJECT_SIZE`, `__CPROVER_POINTER_OFFSET`, `__CPROVER_same_object` / `__CPROVER_SAME_OBJECT`, `__CPROVER_live_object` / `__CPROVER_LIVE_OBJECT`, `__CPROVER_havoc_object`, `__CPROVER_havoc_slice`, `__CPROVER_forall` / `__CPROVER_exists`, explicit inductive loop contracts (`__CPROVER_loop_invariant`, `__CPROVER_assigns` with runtime write-footprint enforcement, `__CPROVER_decreases`), `__CPROVER_nondet_*`, `__VERIFIER_nondet_*`.
-- **Standard Library & Control Flow**: `malloc`, `calloc`, `realloc`, `free`, `aligned_alloc` (C17 DR 460), `posix_memalign` (Darwin non-NULL size-0 semantics), `memcpy`, `memmove`, `memset`, `bzero`, `bcmp`, `strlen`, `strnlen`, `strchr`, `strrchr`, `memchr`, `memcmp`, `strcmp`, `strncmp`, `strcpy`, `stpcpy`, `strncpy`, `strcat`, `strncat` (including macOS `__*_chk`), `strdup`, `strndup`, `snprintf`/`sprintf`/`vsnprintf`/`vsprintf` (including their `__*_chk` variants), `qsort`, `bsearch`, `abs`/`labs`/`llabs`/`imaxabs`, `abort`, `exit`, `_Exit`, `setjmp`/`longjmp` (`_setjmp`/`_longjmp`, `sigsetjmp`/`siglongjmp`).
+- **Standard Library & Control Flow**: `malloc`, `calloc`, `realloc`, `free`, `aligned_alloc` (C17 DR 460), `posix_memalign` (Darwin non-NULL size-0 semantics), `memcpy`, `memmove`, `memset`, `bzero`, `bcmp`, `strlen`, `strnlen`, `strchr`, `strrchr`, `memchr`, `memcmp`, `strcmp`, `strncmp`, `strcpy`, `stpcpy`, `strncpy`, `strcat`, `strncat` (including macOS `__*_chk`), `strdup`, `strndup`, `snprintf`/`sprintf`/`vsnprintf`/`vsprintf` (including their `__*_chk` variants, flags `-`/`+`/` `/`#`/`0`, width/precision including `*`, and `hh`/`h`/`l`/`ll`/`z`/`t`/`j` length modifiers), `ctype.h` (`isalnum`, `isalpha`, `isblank`, `iscntrl`, `isdigit`, `isgraph`, `islower`, `isprint`, `ispunct`, `isspace`, `isupper`, `isxdigit`, `tolower`, `toupper`, plus Linux glibc `<ctype.h>` lookup tables), `qsort`, `bsearch`, `abs`/`labs`/`llabs`/`imaxabs`, `abort`, `exit`, `_Exit`, `setjmp`/`longjmp` (`_setjmp`/`_longjmp`, `sigsetjmp`/`siglongjmp`).
 - **Pointers & Variadic Functions**: Sound `uintptr_t` pointer-to-integer / tagged-pointer casts (`ptrtoint`/`inttoptr`), `va_start`, `va_arg` (scalars, pointers, and structs), `va_end`, `va_copy`, and `va_list` forwarding (Darwin pointer, AAPCS64 struct, and x86-64 SysV struct `va_list` ABIs) with bounds, lifetime, LLVM type-category/width mismatch, and data-race checks.
 - **Concurrency**: `pthread_create`/`join`/`exit`/`self`/`equal`, `pthread_mutex_*`, `pthread_cond_*` (including `timedwait`), `pthread_rwlock_*`, `pthread_once` (static and `_Thread_local` control objects, `pthread_exit` rollback and waiter retry), `_Thread_local`, C11 atomics (`relaxed`, `acquire`, `release`, `acq_rel`, `seq_cst`) with modification-order weak-memory exploration and `atomic_thread_fence`, data races, and deadlocks.
 
 ### Known Limitations
 
-- `snprintf`/`sprintf`/`vsnprintf`/`vsprintf` currently require concrete format strings (up to 4096 bytes) and concrete integer format arguments.
+- `snprintf`/`sprintf`/`vsnprintf`/`vsprintf` currently require concrete format strings (up to 4096 bytes) and concrete integer/width/precision format arguments (symbolic integers and floating-point specifiers return `UNKNOWN`).
+- `__builtin_constant_p` (`llvm.is.constant`) evaluates to `0` (the non-constant branch, matching `-O0`), so bugs that exist only in a constant-folded branch are not explored.
 - `va_list` checks compare LLVM type category and size/width (distinct C struct tags with identical LLVM ABI layout are not distinguished). On the Linux struct ABIs, scalar variadic arguments wider than 64 bits (such as `long double`) return `UNKNOWN`, and reusing a list after `vsnprintf` consumed it is detected only on x86-64 (other ABIs pass a copy); `long double` assumes ARM64 64-bit IEEE 754 `double`.
 - Weak-memory exploration models C11 release-acquire synchronization and TSO-style modification-order store-buffering (up to 64 atomic writes per location) with fail-closed tainting on overlapping mixed-width or symbolic-address atomic writes; out-of-thin-air relaxed load-buffering cycles and `seq_cst`/RMW reads observing stale non-`seq_cst` writes are not modeled.
 - `__CPROVER_is_fresh(p, n)` checks that `p` is a valid writable object of at least `n` bytes disjoint from previously claimed `is_fresh` regions in the same path (unlike CBMC contract assumptions, it does not allocate a fresh heap object or exclude stack locals).

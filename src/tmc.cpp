@@ -274,7 +274,7 @@ static int worker(int argc, char **argv) {
                                 : option == "--max-paths" ? "TMC_MAX_PATHS" : "TMC_MAX_OBJECTS";
             setenv(envName, std::to_string(parsed).c_str(), 1);
         } else if (option == "--version") {
-            std::cout << "tmc 0.11.0\n";
+            std::cout << "tmc 0.12.0\n";
             return 0;
         } else {
             if (option == "--help") {

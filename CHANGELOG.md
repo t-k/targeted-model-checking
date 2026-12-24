@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-24
+
+### Added
+
+- Standard C `<ctype.h>` support (`isalnum`, `isalpha`, `isblank`, `iscntrl`, `isdigit`, `isgraph`, `islower`, `isprint`, `ispunct`, `isspace`, `isupper`, `isxdigit`, `tolower`, `toupper`) and Linux glibc `<ctype.h>` lookup table models (`__ctype_b_loc`, `__ctype_tolower_loc`, `__ctype_toupper_loc`), plus `llvm.is.constant` handling so glibc's `int` `tolower`/`toupper` macros verify without `-D__NO_CTYPE`.
+- Extended `snprintf`/`sprintf`/`vsnprintf`/`vsprintf` format specifier support: flags (`-`, `+`, ` `, `#`, `0`), explicit and `*` width/precision (including `%.Ns` bounded reads without requiring a trailing NUL byte), and integer length modifiers (`hh`, `h`, `l`, `ll`, `z`, `t`, `j`) with concrete arguments.
+- Independent component query splitting (`src/ir_split.hpp`) and unit test suite `build/split`, plus regression suites `tests/loop_break.py`, `tests/ctype.py`, and `build/retire` wired into CI and Release workflows.
+
+### Changed
+
+- **Multi-stage constant-table lookup optimization & independent query splitting**: Chained constant-table lookups (such as multi-round S-box / AES-style tables) now materialize via solver definitions and split independent assertion components per query instead of exponential case-splitting, while tracking connected lookup depth rather than total lookup count across independent lanes.
+- **Loop-arm conditional `break` merging**: Simple conditional `break` exits inside loop arms are merged back into loop-exit paths rather than forking per iteration, reducing step explosion in scanning loops.
+- **Compact concurrent state keys**: State-deduplication keys in `src/ir_state.hpp` and `src/ir_threads.hpp` are compressed (~5x–11x smaller), substantially lowering memory usage for multi-threaded harnesses.
+- **Fast post-verification process teardown**: Completed worker processes (`tmc-ir`, `tmc-clang`) retire cleanly without tearing down large Z3/LLVM arenas in the critical exit path, eliminating multi-second post-verdict exit delays.
+
+### Fixed
+
+- **Worker crash partial-result preservation**: When a parallel entry worker terminates abnormally (e.g., `SIGKILL` or Linux OOM killer), verdicts and cache records of entries that already finished are preserved in both text and `--json` output, unfinished entries report `UNKNOWN`, and exit code precedence (`2` > `10` > `124` > `0`) is respected (verified with `proof/EntryPool.tla` and `proof/EntryPoolAbortBug.cfg`).
+- **JSON `deadlock` reason classification**: `--json` now classifies deadlock counterexamples with `"reason": "deadlock"` instead of `"assertion"`.
+
 ## [0.11.0] - 2026-12-23
 
 ### Added
