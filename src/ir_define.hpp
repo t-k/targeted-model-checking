@@ -13,9 +13,18 @@ namespace ir {
 // its definition never excludes an execution, and leaving it out only admits more of them. A query is therefore
 // unsatisfiable if it already is without the definitions, and exact with all definitions that it depends on.
 class Definitions {
+  public:
+    // What a term is computed from in the end.
+    struct Footprint {
+        std::vector<z3::expr> unknowns; // Scalar constants.
+        bool exact = true; // Whether they alone determine the value; it may read an unknown array as well.
+    };
+
+  private:
     struct Entry {
         z3::expr name, value;
         std::vector<size_t> uses; // Names that occur in the value; always older ones.
+        Footprint footprint;
     };
     std::vector<Entry> entries;
     std::unordered_map<unsigned, size_t> byName, byValue; // Keyed by the IDs of terms that `entries` keeps alive.
@@ -58,6 +67,7 @@ class Definitions {
         auto &ctx = value.ctx();
         auto name = ctx.bv_const(("@table." + std::to_string(entries.size())).c_str(), value.get_sort().bv_size());
         auto uses = occurrences(value);
+        auto from = collect(value);
         for (bool sign : {false, true}) {
             Intervals intervals;
             intervals.names = &ranges;
@@ -67,10 +77,54 @@ class Definitions {
         }
         byName.emplace(name.id(), entries.size());
         byValue.emplace(value.id(), entries.size());
-        entries.push_back({name, value, std::move(uses)});
+        entries.push_back({name, value, std::move(uses), std::move(from)});
         return name;
     }
 
+    // Of the term with every name replaced by its value.
+    const Footprint &footprint(const z3::expr &term) {
+        if (auto it = footprints.find(term.id()); it != footprints.end())
+            return it->second.second;
+        if (footprints.size() >= 4096)
+            footprints.clear();
+        return footprints.emplace(term.id(), std::pair{term, collect(term)}).first->second.second;
+    }
+
+  private:
+    // Path conditions come back with every query. The term is stored to keep its ID in use.
+    std::unordered_map<unsigned, std::pair<z3::expr, Footprint>> footprints;
+    Footprint collect(const z3::expr &term) const {
+        Footprint found;
+        std::vector<z3::expr> work{term};
+        std::unordered_set<unsigned> seen;
+        while (!work.empty()) {
+            auto x = work.back();
+            work.pop_back();
+            if (!seen.insert(x.id()).second)
+                continue;
+            if (x.is_quantifier()) {
+                work.push_back(x.body());
+                continue;
+            }
+            if (!x.is_app())
+                continue;
+            if (auto it = byName.find(x.id()); it != byName.end()) {
+                auto &from = entries[it->second].footprint;
+                work.insert(work.end(), from.unknowns.begin(), from.unknowns.end());
+                found.exact = found.exact && from.exact;
+            } else if (x.decl().decl_kind() == Z3_OP_UNINTERPRETED) {
+                if (x.num_args() || !(x.is_bv() || x.is_bool()))
+                    found.exact = false;
+                else
+                    found.unknowns.push_back(x);
+            }
+            for (unsigned i = 0; i < x.num_args(); ++i)
+                work.push_back(x.arg(i));
+        }
+        return found;
+    }
+
+  public:
     // Every name that the term depends on, directly or through other definitions; ascending.
     std::vector<size_t> closure(const z3::expr &term) const {
         if (entries.empty())
@@ -112,9 +166,33 @@ class Definitions {
         }
         return z3::mk_and(parts);
     }
+    // Those of the names (as returned by `closure`) that depend, in either direction, on more than `limit` names in total.
+    // Lookups that merely occur in the same goal do not count: selecting directly multiplies the size of the term only
+    // along a chain of lookups.
+    std::vector<size_t> entangled(const std::vector<size_t> &names, size_t limit) const {
+        std::unordered_map<size_t, size_t> parent, count;
+        auto root = [&](size_t i) {
+            while (parent.at(i) != i)
+                i = parent[i] = parent.at(parent.at(i));
+            return i;
+        };
+        for (auto i : names)
+            parent.emplace(i, i);
+        for (auto i : names)
+            for (auto used : entries[i].uses)
+                parent[root(i)] = root(used);
+        for (auto i : names)
+            ++count[root(i)];
+        std::vector<size_t> out;
+        for (auto i : names)
+            if (count[root(i)] > limit)
+                out.push_back(i);
+        return out;
+    }
     // The same term without any names, for evaluation in a model that may not mention them.
-    z3::expr expand(z3::expr term) const {
-        auto names = closure(term);
+    z3::expr expand(const z3::expr &term) const { return expand(term, closure(term)); }
+    // The same term without the given names, which must be ascending and include every user of each of them.
+    z3::expr expand(z3::expr term, const std::vector<size_t> &names) const {
         for (auto it = names.rbegin(); it != names.rend(); ++it) {
             z3::expr_vector from(term.ctx()), to(term.ctx());
             from.push_back(entries[*it].name);

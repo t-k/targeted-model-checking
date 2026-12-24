@@ -114,6 +114,116 @@ void bytes_wrong(void) { BYTES(changed) }
     return source
 
 
+def separate_source():
+    """Lookups that have nothing to do with each other, whose results are compared one by one or all at once."""
+    changed = list(INVERSE)
+    changed[41] ^= 1
+    even, odd = [2 * x & 255 for x in SBOX], [2 * x + 1 & 255 for x in SBOX]
+    tables = (("sbox", SBOX), ("inverse", INVERSE), ("changed", changed), ("even", even), ("odd", odd))
+    return "#include <assert.h>\n" + "".join(table(*item) for item in tables) + """
+#define START unsigned char a[K], o[K]; for (int i = 0; i < K; i++) o[i] = a[i] = __VERIFIER_nondet_uchar(); \\
+    for (int i = 0; i < K; i++) a[i] = sbox[a[i]];
+#define FINISH(T) for (int i = 0; i < K; i++) a[i] = i == K - 1 ? T[a[i]] : inverse[a[i]];
+#define SPLIT(T) START FINISH(T) for (int i = 0; i < K; i++) assert(a[i] == o[i]);
+#define ONE(T) START FINISH(T) unsigned d = 0; for (int i = 0; i < K; i++) d |= a[i] ^ o[i]; assert(d == 0);
+#define EVERY(T) START FINISH(T) int ok = 1; for (int i = 0; i < K; i++) ok &= a[i] == o[i]; CHECK(ok);
+void split(void) { SPLIT(inverse) }
+void split_wrong(void) { SPLIT(changed) }
+void one(void) { ONE(inverse) }
+void one_wrong(void) { ONE(changed) }
+void every(void) { EVERY(inverse) }
+void every_wrong(void) { EVERY(changed) }
+#define XY unsigned char x = __VERIFIER_nondet_uchar(), y = __VERIFIER_nondet_uchar(), unused[8]; \\
+    for (int i = 0; i < 8; i++) unused[i] = __VERIFIER_nondet_uchar();
+void first_way(void) { XY CHECK(!((inverse[sbox[x]] != x) | (inverse[sbox[y]] != y))); }
+void first_way_wrong(void) { XY CHECK(!((changed[sbox[x]] != x) | (inverse[sbox[y]] != y))); }
+void second_way_wrong(void) { XY CHECK(!((inverse[sbox[x]] != x) | (changed[sbox[y]] != y))); }
+void blocked(void) { XY CHECK(!(((sbox[x] == 7) | (inverse[y] == 9)) & (inverse[sbox[y]] != y))); }
+void blocked_wrong(void) { XY CHECK(!(((sbox[x] == 7) | (inverse[y] == 9)) & (changed[sbox[y]] != y))); }
+#define MEMORY XY unsigned char *p = malloc(1); if (!p) return;
+void through_memory(void) { MEMORY CHECK(!((p[0] == even[x]) & (p[0] == odd[y]))); }
+void through_memory_wrong(void) { MEMORY CHECK(!((p[0] == even[x]) & (p[0] == sbox[y]))); }
+"""
+
+
+def random_choices(rng):
+    """Conditions on separate and shared lookups, checked against every value of three small inputs. A violation counts only
+    if all assumptions can hold together with it, including those that do not mention its inputs."""
+    small, tiny, other = ([rng.randrange(256) for _ in range(size)] for size in (256, 16, 256))
+    partial = small[:32]
+    source, wanted, violated = "".join(table(*item) for item in (
+        ("small", small), ("tiny", tiny), ("partial", partial), ("other", other))), {}, {}
+
+    def lookup():
+        name = rng.choice("xyz")
+        second = rng.choice("xyz")
+        # An index that could exceed the table leaves the memory behind it in the term, and a tiny table is an ordinary array.
+        if rng.random() < 0.08:
+            return rng.choice([(f"tiny[{name}]", lambda v: tiny[v[name]]), (f"partial[{name}]", lambda v: partial[v[name]])])
+        return rng.choice([
+            (f"small[{name}]", lambda v: small[v[name]]), (f"other[small[{name}]]", lambda v: other[small[v[name]]]),
+            (f"other[other[small[{name}]]]", lambda v: other[other[small[v[name]]]]), (name, lambda v: v[name]),
+            (f"other[small[{name}] ^ {second}]", lambda v: other[small[v[name]] ^ v[second]])])
+
+    def comparison():
+        (left, a), (right, b), k = lookup(), lookup(), rng.randrange(256)
+        # The second operand often comes from another input, which joins parts that were separate.
+        if rng.random() < 0.6:
+            right, b = str(k), lambda v: k
+        return rng.choice([(f"({left} == {right})", lambda v: a(v) == b(v)), (f"({left} != {right})", lambda v: a(v) != b(v)),
+                           (f"({left} < {right})", lambda v: a(v) < b(v)), (f"({left} >= {right})", lambda v: a(v) >= b(v))])
+
+    def bits():
+        (left, a), (right, b), wide = lookup(), lookup(), rng.randrange(1, 256)
+        return rng.choice([
+            (f"(({left} & {right}) == 0)", lambda v: a(v) & b(v) == 0), (f"(({left} & {right}) != 0)", lambda v: a(v) & b(v) != 0),
+            (f"(({left} | {right}) == {wide})", lambda v: a(v) | b(v) == wide), (f"(({left} ^ {right}) != 0)", lambda v: a(v) != b(v)),
+            (f"((({left} < {wide} ? 6 : 0) | ({right} < {wide} ? 0 : 5)) == 0)", lambda v: a(v) >= wide and b(v) < wide),
+            (f"((({left} < {wide} ? 6 : 0) & ({right} < {wide} ? 0 : 5)) == 0)", lambda v: a(v) >= wide or b(v) < wide)])
+
+    def condition():
+        terms = [bits() if rng.random() < 0.3 else comparison() for _ in range(rng.randint(1, 4))]
+        text, values = [t for t, _ in terms], [f for _, f in terms]
+        return rng.choice([
+            ("(" + " || ".join(text) + ")", lambda v: any(f(v) for f in values)),
+            ("(" + " && ".join(text) + ")", lambda v: all(f(v) for f in values)),
+            ("((" + " | ".join(text) + ") != 0)", lambda v: any(f(v) for f in values)),
+            ("((" + " & ".join(text) + ") == 1)", lambda v: all(f(v) for f in values)),
+            ("((" + " | ".join(f"{t} << {i}" for i, t in enumerate(text)) + ") == 0)", lambda v: not any(f(v) for f in values)),
+            ("((" + " ^ ".join(text) + ") == 0)", lambda v: sum(f(v) for f in values) % 2 == 0)])
+
+    inputs = [dict(x=x, y=y, z=z) for x in range(16) for y in range(16) for z in range(16)]
+    while len(wanted) < 48:
+        assumed, checked = [condition() for _ in range(rng.randint(0, 3))], condition()
+        reached = [v for v in inputs if all(f(v) for _, f in assumed)]
+        bad = [v for v in reached if not checked[1](v)]
+        # Keep both verdicts equally frequent; every third proof rests on assumptions that contradict each other.
+        passes = sum(code == 0 for code in wanted.values())
+        vacuous = sum(name.startswith("vacuous") for name in wanted)
+        if bad and len(wanted) - passes >= 24 or not bad and passes >= 24 or not reached and vacuous >= 8:
+            continue
+        name = f"{'vacuous' if not reached else 'choice'}{len(wanted)}"
+        body = "".join(f"__CPROVER_assume({text}); " for text, _ in assumed)
+        # Further inputs keep the engine from guessing a violation before it asks the solver.
+        source += (f"void {name}(void) {{ unsigned char x = __VERIFIER_nondet_uchar(), y = __VERIFIER_nondet_uchar(), "
+                   f"z = __VERIFIER_nondet_uchar(), unused[6]; for (int i = 0; i < 6; i++) unused[i] = __VERIFIER_nondet_uchar(); "
+                   f"__CPROVER_assume(x < 16 && y < 16 && z < 16); {body}CHECK({checked[0]}); }}\n")
+        wanted[name] = 10 if bad else 0
+        violated[name] = bad
+    return source, wanted, violated
+
+
+def check_choices(source, wanted, violated):
+    """The reported inputs of every failure must violate the assertion and satisfy all assumptions."""
+    result = expect_all(source, wanted, timeout=300)
+    for name, code in wanted.items():
+        if code == 10:
+            report = re.search(rf"^Trace for {name}\n((?!Trace for|PASS|FAIL).*\n)*", result.out, re.M).group()
+            values = [int(v, 16) for _, v in sorted(re.findall(r"__VERIFIER_nondet_uchar\.(\d) = #x(\w\w)", report))]
+            assert dict(zip("xyz", values)) in violated[name] and len(values) == 9, (name, values, result)
+    return result
+
+
 def random_programs(rng):
     """Random computations on table lookups, checked against every value of their input."""
     small, big = [rng.randrange(256) for _ in range(256)], [rng.randrange(65536) for _ in range(300)]
@@ -274,6 +384,11 @@ tables, table_verdicts = random_tables(random.Random(20261223))
 writes, write_verdicts = random_writes(random.Random(20261224))
 programs, program_verdicts = random_programs(random.Random(20261225))
 chains = chain_source()
+separate = separate_source()
+choices, choice_verdicts, choice_inputs = random_choices(random.Random(20261226))
+SEPARATE = {"split": 0, "split_wrong": 10, "one": 0, "one_wrong": 10, "every": 0, "every_wrong": 10,
+            "first_way": 0, "first_way_wrong": 10, "second_way_wrong": 10, "blocked": 0, "blocked_wrong": 10,
+            "through_memory": 0, "through_memory_wrong": 10}
 written = {"written": wanted.pop("written")}  # Slow on its own; the other entries must not wait for it.
 forwarding = {name: 10 if name.endswith("_wrong") else 0
               for name in re.findall(r"^void (\w+)\(", FORWARDING, re.M)}
@@ -287,6 +402,9 @@ results = parallel([lambda: expect_all(source, wanted), lambda: expect_all(table
                     lambda: expect_all(chains, {"there_and_back": 0, "there_and_back_wrong": 10, "cipher": 0,
                                                 "cipher_past_end": 10, "bytes": 0, "bytes_wrong": 10},
                                        "-DN=1", "--unwind", "17"),
+                    lambda: check_choices(choices, choice_verdicts, choice_inputs),
+                    *(lambda k=k: expect_all(separate, SEPARATE, f"-DK={k}", "--unwind", "17", "--indep-timeout-ms", "5000")
+                      for k in (3, 16)),
                     lambda: expect_all(chains, {"chain_wrong": 10, "chain_past_end": 10}, "-DN=48", "--unwind", "49")])
 # The table lookup must not reach the solver as one store per element: that took seconds for a single query.
 assert results[4].stat("maxQueryMs") < 2000, results[4]
@@ -297,6 +415,11 @@ for n, result in stages.items():
     assert result.stat("tables") == n + 1, (n, result)
 growth = [stages[b].stat("resources") - stages[a].stat("resources") for a, b in ((16, 32), (32, 48))]
 assert growth[1] < 2 * growth[0] + 100000, (growth, stages)
+# Lookups that have nothing to do with each other are decided separately, however they are combined and wherever the path
+# mentions them. The work grows with their number, not with their combinations.
+for name in ("split", "one", "every"):
+    few, many = (expect(separate, name, 0, f"-DK={k}", "--unwind", "17").stat("resources") for k in (4, 16))
+    assert many < 8 * few, (name, few, many)
 # Concrete fields written next to each other are read back without the solver.
 assert results[5].stat("forwarded") >= 3, results[5]
-print(f"Constant table and forwarding checks passed {len(wanted) + len(table_verdicts) + len(forwarding) + len(write_verdicts) + len(program_verdicts) + 13}")
+print(f"Constant table and forwarding checks passed {len(wanted) + len(table_verdicts) + len(forwarding) + len(write_verdicts) + len(program_verdicts) + len(choice_verdicts) + 2 * len(SEPARATE) + 13}")

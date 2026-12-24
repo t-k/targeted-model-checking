@@ -27,6 +27,11 @@ const int **__ctype_toupper_loc(void) __attribute__((__nothrow__, __const__));
 static inline int tolower(int c) { return c >= -128 && c < 256 ? (*__ctype_tolower_loc())[c] : c; }
 static inline int toupper(int c) { return c >= -128 && c < 256 ? (*__ctype_toupper_loc())[c] : c; }
 """ + "".join(f"#define is{name}(c) ((*__ctype_b_loc())[(int)(c)] & (unsigned short)(1 << {bit}))\n" for name, bit in BITS.items())
+# The shape of glibc's macros: a wider argument that is not constant leaves `llvm.is.constant` in the code.
+MACRO = """#define MAPPED(c, f) (__extension__({ int res; if (sizeof(c) > 1) { \\
+    if (__builtin_constant_p(c)) { int k = (c); res = k < -128 || k > 255 ? k : f(k); } else res = f(c); } \\
+    else res = f((int)(c)); res; }))
+"""
 INPUT = "int c = __VERIFIER_nondet_int(); __CPROVER_assume(c >= -1 && c <= 255);"
 ASSERT = "#define CHECK(x) __CPROVER_assert(x, #x)\nint __VERIFIER_nondet_int(void);\n"
 
@@ -43,6 +48,12 @@ for name, meaning in CLASSES.items():
 for name, meaning in MAPS.items():
     case(f"map_{name}", 0, f"{INPUT} CHECK({name}(c) == ({meaning}));")
     case(f"map_{name}_wrong", 10, f"{INPUT} CHECK({name}(c) == (c == 'Q' || c == 'q' ? c : {meaning}));")
+    case(f"macro_{name}", 0, f"{INPUT} CHECK(MAPPED(c, {name}) == ({meaning}));")
+    case(f"macro_{name}_wrong", 10, f"{INPUT} CHECK(MAPPED(c, {name}) == (c == 'Q' || c == 'q' ? c : {meaning}));")
+case("macro_known", 0, "const char *p = \"Ab\"; int c = *p; CHECK(MAPPED(c, tolower) == 'a' && MAPPED('b', toupper) == 'B');")
+case("macro_known_wrong", 10, "const char *p = \"Ab\"; int c = *p; CHECK(MAPPED(c, tolower) == 'A');")
+case("macro_wide", 0, "long c = __VERIFIER_nondet_int() & 127; if (__builtin_constant_p(c + 1) || c == 'a') CHECK(MAPPED(c, toupper) == 'A');")
+case("macro_wide_wrong", 10, "long c = __VERIFIER_nondet_int() & 127; if (__builtin_constant_p(c + 1) || c >= 'a') CHECK(MAPPED(c, toupper) == 'A');")
 # The typical uses: a buffer changed in place, a number parser, and a scan that must not run past the end.
 case("fold", 0, """char s[4]; for (int i = 0; i < 4; i++) s[i] = __VERIFIER_nondet_int() & 127; s[3] = 0;
     for (int i = 0; s[i]; i++) s[i] = (char)tolower((unsigned char)s[i]);
@@ -80,12 +91,12 @@ TABLES = {
 def direct(names):
     cases = {**SHARED, **DIRECT}
     source = "".join(f"void {name}(void) {{ {cases[name][1]} }}\n" for name in names)
-    expect_all(DECLARE + source, {name: cases[name][0] for name in names}, "--unwind", "5")
+    expect_all(DECLARE + MACRO + source, {name: cases[name][0] for name in names}, "--unwind", "5")
 
 
 def table(target, name, code, body):
     with tempfile.TemporaryDirectory() as tmp:
-        rc, out = cross_target.verify(f"{ASSERT}{GLIBC}void check(void) {{ {body} }}", target, tmp)
+        rc, out = cross_target.verify(f"{ASSERT}{GLIBC}{MACRO}void check(void) {{ {body} }}", target, tmp)
         assert rc == code, (target, name, code, rc, out[-1500:])
 
 

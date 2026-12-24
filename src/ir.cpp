@@ -10,6 +10,7 @@
 #include "ir_return.hpp"
 #include "ir_intervals.hpp"
 #include "ir_define.hpp"
+#include "ir_split.hpp"
 #include "ir_witness.hpp"
 #include "ir_bits.hpp"
 #include "ir_float.hpp"
@@ -575,12 +576,178 @@ class Machine {
                 ++tableSkips;
                 return false;
             }
-            // Selecting directly suits Z3 better for a few lookups; its size multiplies with every further level.
-            constexpr size_t direct = 4;
-            if (names.size() > direct && satisfiedBySample(tables.expand(g)))
+            if (!tables.entangled(names, directLookups).empty() && satisfiedBySample(tables.expand(g)))
                 return true;
-            g = names.size() <= direct ? tables.expand(g).simplify() : tables.defined(g, names);
+            return possibleByParts(g);
         }
+        return decide(g, model);
+    }
+    // Selecting directly suits Z3 better for a few lookups in a row; its size multiplies with every further level.
+    static constexpr size_t directLookups = 4;
+    expr withTables(const expr &g) {
+        auto names = tables.closure(g), kept = tables.entangled(names, directLookups);
+        std::vector<size_t> selected;
+        std::set_difference(names.begin(), names.end(), kept.begin(), kept.end(), std::back_inserter(selected));
+        return tables.defined(selected.empty() ? g : tables.expand(g, selected).simplify(), kept);
+    }
+    // A condition and the unknowns it depends on.
+    struct Part {
+        expr condition;
+        std::vector<expr> unknowns;
+    };
+    using Solution = std::vector<std::pair<expr, expr>>;
+    // Conditions known to have a solution, by term ID. A path keeps the facts it has passed, so they come back with every
+    // later query. The term is stored to keep its ID in use.
+    std::unordered_map<unsigned, std::pair<expr, Solution>> solutions;
+    // Decide a goal on table lookups by the parts that have no unknown in common. Lookups that have nothing to do with
+    // each other would otherwise multiply the effort. Every solution found is left in `lastModel`.
+    // Unknown arrays do not count as something in common, because nearly every table has one behind its end. A part without
+    // a solution settles the goal all the same, but solutions of the parts only do if they satisfy the goal together.
+    bool possibleByParts(const expr &g) {
+        std::vector<Part> parts;
+        bool exact = true;
+        for (auto &condition : Alternatives::conjuncts(g)) {
+            auto &footprint = tables.footprint(condition);
+            parts.push_back({condition, footprint.unknowns});
+            exact = exact && footprint.exact;
+        }
+        auto solution = solve(parts, 4);
+        if (!solution)
+            return false;
+        z3::model merged(ctx);
+        for (auto &[unknown, value] : *solution) {
+            auto symbol = unknown.decl();
+            auto constant = value;
+            merged.add_const_interp(symbol, constant);
+        }
+        if (!exact && !merged.eval(tables.expand(g), false).simplify().is_true())
+            return decide(withTables(g), true);
+        lastModel = merged;
+        return true;
+    }
+    static std::vector<unsigned> identifiers(const Part &part) {
+        std::vector<unsigned> out;
+        for (auto &x : part.unknowns)
+            out.push_back(x.id());
+        return out;
+    }
+    std::optional<Solution> solve(const std::vector<Part> &parts, unsigned depth) {
+        Groups groups;
+        for (auto &part : parts)
+            groups.add(identifiers(part));
+        Solution all;
+        for (auto &members : groups.all()) {
+            std::vector<Part> group;
+            for (auto i : members)
+                group.push_back(parts[i]);
+            auto solution = solveGroup(group, depth);
+            if (!solution)
+                return {};
+            all.insert(all.end(), solution->begin(), solution->end());
+        }
+        return all;
+    }
+    std::optional<Solution> solveGroup(const std::vector<Part> &group, unsigned depth) {
+        checkDeadline();
+        z3::expr_vector conditions(ctx);
+        for (auto &part : group)
+            conditions.push_back(part.condition);
+        auto goal = group.size() == 1 ? group[0].condition : z3::mk_and(conditions);
+        if (auto it = solutions.find(goal.id()); it != solutions.end())
+            return it->second.second;
+        std::optional<Solution> found;
+        if (auto choice = depth ? separableChoice(group) : std::nullopt) {
+            found = solveChoice(*choice, depth - 1);
+        } else {
+            // Together, the parts of a query may use no more than a single check could.
+            const auto spent = querySpent;
+            const auto before = resourceCount(fastSolver);
+            const bool possible = decide(withTables(goal), true);
+            querySpent = std::max(querySpent, spent + uint32_t(resourceCount(fastSolver) - before));
+            if (possible) {
+                found.emplace();
+                std::unordered_set<unsigned> seen;
+                for (auto &part : group)
+                    for (auto &x : part.unknowns)
+                        if (seen.insert(x.id()).second)
+                            found->emplace_back(x, lastModel->eval(x, true));
+            }
+        }
+        if (found) {
+            if (solutions.size() >= 4096)
+                solutions.clear();
+            solutions.insert_or_assign(goal.id(), std::pair{goal, *found});
+        }
+        return found;
+    }
+    // A condition that can be met in several ways, which only it connects with each other.
+    struct Choice {
+        std::vector<std::vector<Part>> ways; // Each with the conditions from `others` that it depends on.
+        std::vector<Part> others;
+    };
+    std::optional<Choice> separableChoice(const std::vector<Part> &group) {
+        for (size_t at = group.size(); at-- > 0;) {
+            auto alternatives = Alternatives::of(group[at].condition);
+            if (alternatives.size() < 2 || alternatives.size() > 256)
+                continue;
+            Choice choice;
+            Groups groups;
+            for (size_t i = 0; i < group.size(); ++i)
+                if (i != at) {
+                    groups.add(identifiers(group[i]));
+                    choice.others.push_back(group[i]);
+                }
+            std::vector<Part> ways;
+            for (auto &way : alternatives) {
+                ways.push_back({way, tables.footprint(way).unknowns});
+                groups.add(identifiers(ways.back()));
+            }
+            for (auto &members : groups.all()) {
+                std::vector<Part> conditions;
+                std::optional<Part> any;
+                for (auto i : members) {
+                    if (i < choice.others.size()) {
+                        conditions.push_back(choice.others[i]);
+                        continue;
+                    }
+                    auto &way = ways[i - choice.others.size()];
+                    if (!any) {
+                        any = way;
+                        continue;
+                    }
+                    any->condition = any->condition || way.condition;
+                    any->unknowns.insert(any->unknowns.end(), way.unknowns.begin(), way.unknowns.end());
+                }
+                if (!any)
+                    continue;
+                conditions.push_back(*any);
+                choice.ways.push_back(std::move(conditions));
+            }
+            if (choice.ways.size() > 1)
+                return choice;
+        }
+        return {};
+    }
+    std::optional<Solution> solveChoice(const Choice &choice, unsigned depth) {
+        for (auto &way : choice.ways) {
+            auto chosen = solve(way, depth);
+            if (!chosen)
+                continue;
+            // The remaining conditions share nothing with this way, so any solution of theirs goes with it.
+            auto rest = solve(choice.others, depth);
+            if (!rest)
+                return {};
+            std::unordered_set<unsigned> fixed;
+            for (auto &[unknown, value] : *chosen)
+                fixed.insert(unknown.id());
+            for (auto &entry : *rest)
+                if (fixed.insert(entry.first.id()).second)
+                    chosen->push_back(entry);
+            return chosen;
+        }
+        return {};
+    }
+    bool decide(const expr &g, bool model) {
         auto goal = representative(g);
         // After 4 failed proofs within an entry point, fall back to the original solver check for remaining queries.
         if (wideSubtraction && joins && linearAttempts-linear<4 && linearCandidate(goal)) {
@@ -589,8 +756,9 @@ class Machine {
             if (indepTimeoutMs)
                 dl = summarizing ? std::min(deadline, summaryDeadline) : deadline;
             bool linearTimedOut = false;
+            const auto before = querySpent;
             const bool proved = linearUnsat(goal, dl, &linearTimedOut, allowance(1500000u), &querySpent);
-            linearUnits += querySpent;
+            linearUnits += querySpent - before;
             if (proved) {
                 ++linear;
                 return false;
@@ -2303,6 +2471,9 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         ret(bitIntrinsic(f.getIntrinsicID(), a, [&](auto cond, auto why) { check(cond, why); }, !call.use_empty()));
     } else if (f.getIntrinsicID() == Intrinsic::expect) {
         ret(a.at(0));
+    } else if (f.getIntrinsicID() == Intrinsic::is_constant) {
+        // The compiler may answer either way; "no" is what LLVM's own lowering says of anything it has not folded.
+        ret(bv(0, 1));
     } else if (f.getIntrinsicID() == Intrinsic::vastart) {
         need(a.size() == 1 && width(a[0]) == 128 && frame().varargs.has_value(),
              "va_start outside variadic function");

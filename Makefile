@@ -249,7 +249,7 @@ build/tmc build/ir.o: src/quotient.hpp
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop build/array build/grid: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_diag.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_varargs.hpp src/ir_ctype.hpp src/ir_format.hpp src/ir_witness.hpp src/env.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_region.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_define.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_diag.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_varargs.hpp src/ir_ctype.hpp src/ir_format.hpp src/ir_witness.hpp src/env.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_region.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_define.hpp src/ir_split.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 build/tmc-ir: src/ir_main.cpp src/process_exit.hpp src/watchdog.hpp build/ir.o
@@ -341,14 +341,18 @@ build/valid: tests/valid.cpp src/env.hpp src/ir_memory.hpp src/ir_forward.hpp sr
 build/stack: tests/stack.cpp src/ir_stack.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
 
+build/split: tests/split.cpp src/ir_split.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
+
 build/linear: tests/linear.cpp src/linear.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
 build/quotient: tests/quotient.cpp src/quotient.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
-test-ir: all build/stack build/linear build/quotient build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float build/entry_pool build/retire
+test-ir: all build/stack build/split build/linear build/quotient build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float build/entry_pool build/retire
 	build/stack
+	build/split
 	build/linear
 	build/quotient
 	build/ir_loop
