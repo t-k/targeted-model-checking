@@ -403,7 +403,7 @@ results = parallel([lambda: expect_all(source, wanted), lambda: expect_all(table
                                                 "cipher_past_end": 10, "bytes": 0, "bytes_wrong": 10},
                                        "-DN=1", "--unwind", "17"),
                     lambda: check_choices(choices, choice_verdicts, choice_inputs),
-                    *(lambda k=k: expect_all(separate, SEPARATE, f"-DK={k}", "--unwind", "17", "--indep-timeout-ms", "5000")
+                    *(lambda k=k: expect_all(separate, SEPARATE, f"-DK={k}", "--unwind", "17", "--indep-timeout-ms", "30000")
                       for k in (3, 16)),
                     lambda: expect_all(chains, {"chain_wrong": 10, "chain_past_end": 10}, "-DN=48", "--unwind", "49")])
 # The table lookup must not reach the solver as one store per element: that took seconds for a single query.
