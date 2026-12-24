@@ -136,11 +136,14 @@ static void checkOrphans() {
 // Items still get their results when no process can be started.
 static void checkNoProcess() {
     auto [code, seconds] = isolated([] {
-        const int base = descriptors();
+        // RLIMIT_NOFILE caps descriptor numbers, not the count of open ones; CI runners often leave gaps above fd 2.
+        int freeFd = 0;
+        while (::fcntl(freeFd, F_GETFD) >= 0)
+            ++freeFd;
         tmc_watchdog::Guard guard("test");
         struct rlimit limit{0, 0};
         assert(::getrlimit(RLIMIT_NOFILE, &limit) == 0);
-        limit.rlim_cur = static_cast<rlim_t>(base); // Even after pausing the watchdog, no descriptor is left for a pipe.
+        limit.rlim_cur = static_cast<rlim_t>(freeFd); // Even after pausing the watchdog, no descriptor is left for a pipe.
         assert(::setrlimit(RLIMIT_NOFILE, &limit) == 0);
         auto self = ::getpid();
         Reports got;
