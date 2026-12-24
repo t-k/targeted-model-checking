@@ -107,7 +107,7 @@ expr Machine::scan(const CallInst &call, StringRef name, const std::vector<expr>
             auto witness = z3::ult(pos, span) &&
                 ((z3::ult(pos, first) && stop) || (z3::ule(pos, first) && tagged));
             z3::expr_vector assumptions(ctx);
-            assumptions.push_back(representative(s.guard && witness));
+            assumptions.push_back(representative(tables.defined(s.guard && witness)));
             ++queries;
             querySpent = 0;
             grant(solver, nonlinearUnits);

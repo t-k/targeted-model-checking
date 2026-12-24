@@ -160,6 +160,7 @@ proof: all core-check pal-cache | build
 	sh proof/negative.sh StateTable StateTableVacuousBug "Invariant Safe is violated"
 	tla2tools -metadir build/entrypool-states proof/EntryPool.tla
 	sh proof/negative.sh EntryPool EntryPoolBug "Invariant Safe is violated"
+	sh proof/negative.sh EntryPool EntryPoolAbortBug "Invariant Safe is violated"
 	tla2tools -metadir build/forkguard-states proof/ForkGuard.tla
 	sh proof/negative.sh ForkGuard ForkGuardThreadBug "Invariant Safe is violated"
 	sh proof/negative.sh ForkGuard ForkGuardDeadlineBug "Invariant Safe is violated"
@@ -248,10 +249,10 @@ build/tmc build/ir.o: src/quotient.hpp
 
 build/tmc build/ir_cache build/ir.o build/forward build/atomic build/ir_float build/returns build/ir_loop build/array build/grid: src/generated/TmcCore.h
 
-build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_diag.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_varargs.hpp src/ir_witness.hpp src/env.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_region.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
+build/ir.o: src/ir.cpp src/ir_bits.hpp src/ir_diag.hpp src/ir_stack.hpp src/linear.hpp src/ir_access.inc src/ir_scan.inc src/ir_stdlib.inc src/ir_varargs.hpp src/ir_ctype.hpp src/ir_format.hpp src/ir_witness.hpp src/env.hpp src/ir_identity.hpp src/ir_loop.inc src/ir_region.inc src/ir_loop.hpp src/ir_entry.hpp src/ir_define.hpp src/ir_intervals.hpp src/ir_range.hpp src/ir_return.hpp src/ir_threads.hpp src/ir_cond.hpp src/ir_race.hpp src/ir_state.hpp src/ir_pthread.inc src/ir_atomic.hpp src/common.hpp src/ir_cache.hpp src/ir_memory.hpp src/ir_forward.hpp src/ir_math.hpp src/ir_float.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
-build/tmc-ir: src/ir_main.cpp src/watchdog.hpp build/ir.o
+build/tmc-ir: src/ir_main.cpp src/process_exit.hpp src/watchdog.hpp build/ir.o
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) src/ir_main.cpp build/ir.o $(IR_LIBS) -o $@
 
 # Shrink the library loaded at startup on macOS when the corresponding static archives exist.
@@ -262,7 +263,7 @@ endif
 endif
 CLANG_LINK ?= shared
 
-build/clang.o: src/clang.cpp src/entry_pool.hpp src/clang_row.hpp src/cprover_contracts.hpp src/verdict_json.hpp src/env.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp src/watchdog.hpp | build
+build/clang.o: src/clang.cpp src/entry_pool.hpp src/process_exit.hpp src/clang_row.hpp src/cprover_contracts.hpp src/verdict_json.hpp src/env.hpp src/ir_identity.hpp src/ir_entry.hpp src/ir_batch.hpp src/common.hpp src/watchdog.hpp | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) -c $< -o $@
 
 # Do not reuse an existing output solely by timestamp if the link mode changed within the same second.
@@ -328,8 +329,11 @@ build/ir_loop: tests/ir_loop.cpp src/ir_loop.hpp | build
 build/witness: tests/witness.cpp src/ir_witness.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
-build/entry_pool: tests/entry_pool.cpp src/entry_pool.hpp src/watchdog.hpp | build
+build/entry_pool: tests/entry_pool.cpp src/entry_pool.hpp src/process_exit.hpp src/watchdog.hpp | build
 	$(CXX) $(CXXFLAGS) -Isrc $< -o $@
+
+build/retire: tests/retire.cpp src/ir_entry.hpp src/common.hpp build/ir.o
+	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< build/ir.o $(IR_LIBS) -o $@
 
 build/valid: tests/valid.cpp src/env.hpp src/ir_memory.hpp src/ir_forward.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) $(IR_FLAGS) $< $(IR_LIBS) -o $@
@@ -343,7 +347,7 @@ build/linear: tests/linear.cpp src/linear.hpp src/generated/TmcCore.h | build
 build/quotient: tests/quotient.cpp src/quotient.hpp src/generated/TmcCore.h | build
 	$(CXX) $(CXXFLAGS) -Isrc $(CPPFLAGS) $< $(LDLIBS) -lz3 -o $@
 
-test-ir: all build/stack build/linear build/quotient build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float build/entry_pool
+test-ir: all build/stack build/linear build/quotient build/witness build/valid build/ir_loop build/batch build/range build/returns build/forward build/cond build/race build/atomic build/ir_math build/ir_cache build/ir_float build/entry_pool build/retire
 	build/stack
 	build/linear
 	build/quotient
@@ -400,6 +404,7 @@ test-ir: all build/stack build/linear build/quotient build/witness build/valid b
 	python3 tests/short_circuit.py
 	python3 tests/parallel_entries.py
 	build/entry_pool
+	build/retire
 	LLVM_ROOT="$(LLVM_ROOT)" python3 tests/rwlock.py
 	python3 tests/flex.py
 	python3 tests/resize.py

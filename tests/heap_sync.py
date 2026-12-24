@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from tmc_run import PRELUDE, TMC, expect, expect_all, parallel
+from tmc_run import PRELUDE, TMC, expect, expect_all, parallel, run
 
 # Every allocator, object kind, and defect combination is verified.
 ALLOCATORS = {"malloc": "malloc(sizeof(T))", "calloc": "calloc(1, sizeof(T))",
@@ -34,6 +34,33 @@ def heap_source():
 }}
 """
     return source, wanted
+
+
+# Every kind of deadlock has the same reason in JSON, whichever part of the engine found it.
+DEADLOCKS = """
+static pthread_mutex_t a = PTHREAD_MUTEX_INITIALIZER, b = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t c = PTHREAD_COND_INITIALIZER;
+static pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
+static void *reversed(void *p) { pthread_mutex_lock(&b); pthread_mutex_lock(&a); pthread_mutex_unlock(&a); pthread_mutex_unlock(&b); return p; }
+void mutex_order(void) {
+    pthread_t t; if (pthread_create(&t, 0, reversed, 0)) return;
+    pthread_mutex_lock(&a); pthread_mutex_lock(&b); pthread_mutex_unlock(&b); pthread_mutex_unlock(&a); pthread_join(t, 0);
+}
+static void *relock(void *p) { pthread_mutex_lock(&a); pthread_mutex_lock(&a); return p; }
+void mutex_self(void) { pthread_t t; if (pthread_create(&t, 0, relock, 0)) return; pthread_join(t, 0); }
+void cond_lost(void) { pthread_mutex_lock(&a); pthread_cond_signal(&c); pthread_cond_wait(&c, &a); pthread_mutex_unlock(&a); }
+void rwlock_self(void) { pthread_rwlock_wrlock(&rw); pthread_rwlock_rdlock(&rw); }
+void no_deadlock(void) { pthread_mutex_lock(&a); CHECK(0); }
+"""
+
+
+def deadlock_reasons():
+    names = ["mutex_order", "mutex_self", "cond_lost", "rwlock_self", "no_deadlock"]
+    p = run(DEADLOCKS, names, "--json", "--max-spurious-wakeups", "0")
+    report = json.loads(p.out)
+    reasons = {e["entry"]: (e["verdict"], e["reason"]) for e in report["entries"]}
+    assert p.code == 10 and reasons == {name: ("FAIL", "assertion_violation" if name == "no_deadlock" else "deadlock")
+                                        for name in names}, (reasons, p)
 
 
 # The object lives in a heap structure shared by two threads.
@@ -198,7 +225,7 @@ for value in (1, 2, 3):
              lambda v=value: expect(WAITING, "unset_once", 10, *limit(v), contains="assertion"),
              lambda v=value: expect(WAITING, "timed_once", 10, *limit(v), contains="assertion")]
 # With no spurious wakeup at all, only defects that need one disappear; a timeout is not a spurious wakeup.
-jobs += [lambda: expect(WAITING, "loop", 0, *limit(0)), lambda: expect(WAITING, "unset", 10, *limit(0), contains="deadlock"),
+jobs += [deadlock_reasons, lambda: expect(WAITING, "loop", 0, *limit(0)), lambda: expect(WAITING, "unset", 10, *limit(0), contains="deadlock"),
          lambda: expect(WAITING, "unset_once", 10, *limit(0), contains="assertion"),
          lambda: expect(WAITING, "timed_once", 10, *limit(0), contains="assertion")]
 parallel(jobs)

@@ -205,3 +205,84 @@ bool Machine::mergeDecisions(const BranchInst &branch, const expr &cond) {
     resume(first);
     return true;
 }
+
+// Entering `block` means leaving the loop: it lies outside, or it only names the way out for the cleanup code of the
+// scopes in between. Clang stores a constant in a local variable and lets each cleanup block switch on it:
+//   if.then: store i32 3, ptr %cleanup.dest; br label %cleanup
+//   cleanup: ...; %dest = load i32, ptr %cleanup.dest; switch i32 %dest, ... [ i32 0, label %inside i32 3, label %outside ]
+// This only selects which paths stay apart; any other answer would be sound, too.
+bool Machine::leavesLoop(const BasicBlock *block, const Loop *loop) {
+    if (!loop->contains(block))
+        return true;
+    auto *jump = dyn_cast<BranchInst>(block->getTerminator());
+    if (!jump || !jump->isUnconditional())
+        return false;
+    auto *store = dyn_cast_or_null<StoreInst>(jump->getPrevNode());
+    auto *way = store ? dyn_cast<ConstantInt>(store->getValueOperand()) : nullptr;
+    if (!way || !isa<AllocaInst>(store->getPointerOperand()))
+        return false;
+    auto *next = jump->getSuccessor(0);
+    for (unsigned depth = 0; depth < 16 && loop->contains(next); ++depth) {
+        auto *cleanup = dyn_cast<SwitchInst>(next->getTerminator());
+        auto *load = cleanup ? dyn_cast<LoadInst>(cleanup->getCondition()) : nullptr;
+        if (!load || load->getPointerOperand()!=store->getPointerOperand() || load->getType()!=way->getType())
+            return false;
+        next = cleanup->findCaseValue(way)->getCaseSuccessor();
+    }
+    return !loop->contains(next);
+}
+
+// Where a block goes that ends in "if (...) break;", unless its path leaves the loop there.
+const BasicBlock *Machine::staysInLoop(const BasicBlock *block) {
+    auto *branch = dyn_cast<BranchInst>(block->getTerminator());
+    auto *loop = loops.at(frame().function)->getLoopFor(block);
+    if (!branch || !branch->isConditional() || !loop)
+        return nullptr;
+    auto *yes = branch->getSuccessor(0), *no = branch->getSuccessor(1);
+    bool first = leavesLoop(yes,loop), second = leavesLoop(no,loop);
+    return first==second ? nullptr : first ? no : yes;
+}
+
+bool Machine::armLeavesLoop(const BasicBlock *arm) {
+    auto &info = *loops.at(frame().function);
+    auto *loop = info.getLoopFor(arm);
+    std::set<const BasicBlock *> seen;
+    for (auto *block = arm; loop && block && info.getLoopFor(block)==loop && !info.isLoopHeader(block) &&
+                            seen.insert(block).second; block = follow(block))
+        if (!continuation(block) && staysInLoop(block))
+            return true;
+    return false;
+}
+
+// Set the path that leaves the loop aside and let the arm go on with the inputs that stay.
+const BasicBlock *Machine::splitLeaving(const BranchInst &branch) {
+    auto *from = branch.getParent(), *stay = staysInLoop(from);
+    need(stay && leaving, "invalid arm branch");
+    bool positive = stay==branch.getSuccessor(0);
+    auto taken = eval(branch.getCondition())!=0;
+    auto inside = (positive ? taken : !taken).simplify(), outside = (!inside).simplify();
+    if (!outside.is_false()) {
+        auto *dest = branch.getSuccessor(positive ? 1 : 0);
+        State rest = s;
+        s.guard = (s.guard && outside).simplify();
+        enter(dest,from);
+        leaving->push_back({std::move(s),dest,from});
+        s = std::move(rest);
+    }
+    s.guard = (s.guard && inside).simplify();
+    if (s.guard.is_false())
+        throw Infeasible{};
+    return stay;
+}
+
+void Machine::commitLeaving(std::vector<Leaving> &paths) {
+    for (auto &path : paths) {
+        if (!possible(path.state.guard))
+            continue;
+        s = std::move(path.state);
+        combineExit(path.dest,path.from,path.dest->getSinglePredecessor()==path.from);
+        need(pending.size() < maxPaths,"path budget");
+        pending.push_back(std::move(s));
+    }
+    paths.clear();
+}

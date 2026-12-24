@@ -44,7 +44,7 @@ assert results[0].stat("statesFull") == 0 and results[0].stat("revisits") > 1000
 # Once full, registered states still cut revisited schedules, so a nearly large enough table still completes in budget.
 full, partial, empty = parallel([
     lambda: expect(LOCKED, "good", 0, "-DL=2"),
-    lambda: expect(LOCKED, "good", 0, "-DL=2", env={"TMC_MAX_STATE_WORDS": "200000"}),
+    lambda: expect(LOCKED, "good", 0, "-DL=2", env={"TMC_MAX_STATE_WORDS": "32000"}),
     lambda: run(LOCKED, ["good"], "-DL=2", env={"TMC_MAX_STATE_WORDS": "1"})])
 assert full.stat("statesFull") == 0 and partial.stat("statesFull") == 1 and empty.stat("statesFull") == 1
 assert 0 < partial.stat("states") < full.stat("states"), (partial, full)

@@ -1,6 +1,7 @@
 // Each thread runs until its next shared operation; blocked calls recheck their condition on resume.
 // False when this path is abandoned: an equal state is already being explored, or no execution can be in this one.
 bool Machine::schedule() {
+    s.threads.forgetObserved();
     if (seen.duplicate(s)) {
         ++revisits;
         return false;

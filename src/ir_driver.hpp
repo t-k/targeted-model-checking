@@ -53,6 +53,15 @@ inline bool compileWithSdk(const std::vector<string> &command, const fs::path &l
 }
 #endif
 
+// An entry without a verdict because the verifier itself failed. It never affects the verdicts of other entries.
+inline verdict::Outcome errorOutcome(const string &entry, const string &why, const verdict::Policy &policy) {
+    verdict::Outcome out;
+    out.status = 2;
+    out.record = {entry, "ERROR", "llvm", false, "none", "unknown", "tool_error", policy.unwindBound, why};
+    out.text = errorLine(entry, why);
+    return out;
+}
+
 // Turn one verifier reply into a verdict, publishing its caches when it passed. Empty when the reply is not acceptable.
 inline std::optional<verdict::Outcome> settleReply(int rc, string report, const string &entry, const string &stamp,
                                                    const InputProof &proof, const verdict::Policy &policy,
@@ -119,6 +128,8 @@ struct Batch {
                                                      const verdict::Policy &policy) {
         const bool cached = text == "CACHED " + entry + "\n";
         const int rc = cached ? 0 : batchCode(text, entry);
+        if (auto why = batchError(text, entry); !why.empty())
+            return errorOutcome(entry, why, policy);
         // Only proofs depend on the exact inputs; counterexamples stand without them.
         if (rc == 0 && !identity)
             return std::nullopt;
@@ -138,14 +149,7 @@ struct Batch {
             std::cerr << "tmc: cannot cache the result of " << entry << ": " << e.what() << '\n';
             outcome = settleReply(rc, report, entry, stamp, proof, policy, false);
         }
-        if (!outcome) {
-            outcome.emplace();
-            outcome->status = 2;
-            outcome->record = {entry, "ERROR", "llvm", false, "none", "unknown", "tool_error",
-                               policy.unwindBound, "verifier error"};
-            outcome->text = "ERROR " + entry + "\n";
-        }
-        return outcome;
+        return outcome ? outcome : errorOutcome(entry, "verifier error", policy);
     }
 
     // The helper renames complete replies into place, so an empty or missing file means the entry was still running.
@@ -388,6 +392,11 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
             int rc = batchCode(text,entries[i]);
             auto report = text.substr(text.find('\n')+1);
             auto copy = report;
+            if (auto why = batchError(text,entries[i]); !why.empty()) {
+                unsuccessful.insert(entries[i]);
+                results.emplace_back(2,std::move(why));
+                continue;
+            }
             if (rc==2 || (rc==0 && !acceptSlice(copy,stamp,entries[i],false))) {
                 std::cerr << "tmc: invalid result for " << entries[i] << '\n';
                 return 2;
@@ -446,6 +455,7 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
     int status = 0;
     std::optional<string> fallback;
     bool explained = false;
+    std::vector<std::pair<string,string>> undecided; // Entries left to the fallback, with their replies.
     for (size_t index=0; index<entries.size(); ++index) {
         const auto &entry = entries[index];
         InputProof proof(identity,entry);
@@ -477,15 +487,15 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         if (rc==124 && deferred && fallback->empty()) {
             std::cerr << "tmc: CBMC fallback for " << entry << " after " << report;
             deferred->push_back(entry);
+            undecided.emplace_back(entry, report);
             continue;
         }
-        auto outcome = settleReply(rc, report, entry, stamp, proof, effective);
-        if (!outcome) {
+        std::optional<verdict::Outcome> outcome;
+        if (combined && rc==2) {
+            outcome = errorOutcome(entry, report, effective);
+        } else if (!(outcome = settleReply(rc, report, entry, stamp, proof, effective))) {
             std::cerr << "tmc-ir: error checking " << entry << " (exit " << rc << ")\n" << report;
-            if (records)
-                records->push_back({entry, "ERROR", "llvm", false, "none", "unknown",
-                                    "tool_error", effective.unwindBound, report});
-            return 2;
+            outcome = errorOutcome(entry, "verifier exited with status " + std::to_string(rc), effective);
         }
         if (rc==124 && deferred && !explained) {
             std::cerr << "tmc: " << *fallback << "; skipping the CBMC fallback and keeping "
@@ -495,6 +505,10 @@ inline int drive(const std::vector<fs::path> &sources, const std::vector<string>
         status = verdict::mergeStatus(status, outcome->status);
         reporter.finish(*outcome, std::cout);
     }
+    // The caller does not start the fallback after an error, so these entries keep what is known about them.
+    for (auto &[entry, report] : undecided)
+        if (status==2)
+            reporter.finish(*settleReply(124, report, entry, stamp, InputProof(identity,entry), effective), std::cout);
     return status;
 }
 } // namespace ir

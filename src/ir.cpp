@@ -9,6 +9,7 @@
 #include "ir_stack.hpp"
 #include "ir_return.hpp"
 #include "ir_intervals.hpp"
+#include "ir_define.hpp"
 #include "ir_witness.hpp"
 #include "ir_bits.hpp"
 #include "ir_float.hpp"
@@ -21,6 +22,8 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 #include "ir_memory.hpp"
 #include "ir_varargs.hpp"
+#include "ir_ctype.hpp"
+#include "ir_format.hpp"
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/Analysis/MemoryBuiltins.h>
 #include <llvm/IR/Constants.h>
@@ -31,6 +34,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/IRReader/IRReader.h>
 #include <llvm/Linker/Linker.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/SourceMgr.h>
 #include <chrono>
 #include <iostream>
@@ -38,6 +42,7 @@
 #include <pthread.h>
 #include <map>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <unordered_map>
 
@@ -514,6 +519,44 @@ class Machine {
         }
         return res == z3::unsat;
     }
+    Definitions tables;
+    unsigned tableSkips = 0; // Queries decided without looking into any table.
+    // Whether the goal has no solution whatever the tables contain. Most bounds checks end here.
+    bool impossibleForAnyTable(const expr &goal) {
+        z3::expr_vector assumptions(ctx);
+        assumptions.push_back(goal);
+        const auto units = grant(fastSolver, fastUnits);
+        auto result = fastSolver.check(assumptions);
+        if (result == z3::unknown) {
+            checkTimeout(fastSolver);
+            querySpent += units;
+        }
+        lastModel.reset();
+        if (result == z3::sat)
+            lastModel = fastSolver.get_model();
+        return result == z3::unsat;
+    }
+    // Try a few concrete inputs. Inverting many lookups is hard, but most inputs satisfy many a condition on the result.
+    // Only an input that satisfies the entire goal counts; `lastModel` holds the solution without the tables, if any.
+    bool satisfiedBySample(const expr &goal) {
+        std::mt19937_64 random(1);
+        for (unsigned attempt = lastModel ? 0 : 1; attempt < 6; ++attempt) {
+            z3::model candidate(ctx);
+            for (auto &[name, x] : inputs) {
+                const unsigned bits = x.get_sort().bv_size();
+                if (bits > 64 && attempt)
+                    return false;
+                auto value = attempt ? bv(random() & (UINT64_MAX >> (64 - bits)), bits) : lastModel->eval(x, true);
+                auto symbol = x.decl();
+                candidate.add_const_interp(symbol, value);
+            }
+            if (candidate.eval(goal, false).simplify().is_true()) {
+                lastModel = candidate;
+                return true;
+            }
+        }
+        return false;
+    }
     // Discard a path only when unsatisfiability is confirmed.
     bool possible(const expr &guard, bool model = false, bool includeMemAxioms = true) {
         checkDeadline();
@@ -527,6 +570,17 @@ class Machine {
         ++queries;
         querySpent = 0;
         QueryTimer timer{*this};
+        if (auto names = tables.closure(g); !names.empty()) {
+            if (impossibleForAnyTable(tables.relaxed(g, names))) {
+                ++tableSkips;
+                return false;
+            }
+            // Selecting directly suits Z3 better for a few lookups; its size multiplies with every further level.
+            constexpr size_t direct = 4;
+            if (names.size() > direct && satisfiedBySample(tables.expand(g)))
+                return true;
+            g = names.size() <= direct ? tables.expand(g).simplify() : tables.defined(g, names);
+        }
         auto goal = representative(g);
         // After 4 failed proofs within an entry point, fall back to the original solver check for remaining queries.
         if (wideSubtraction && joins && linearAttempts-linear<4 && linearCandidate(goal)) {
@@ -578,7 +632,7 @@ class Machine {
         auto goal = s.guard && !condition;
         std::optional<z3::model> candidate;
         if (!s.mem.hasIntBase() && (exits + returns + joins >= 8 || inputs.size() <= 4) && why == "assertion")
-            candidate = endpointModel(goal,inputs);
+            candidate = endpointModel(tables.expand(goal),inputs);
         if (!candidate && !possible(goal, true))
             return;
         auto model = candidate ? *candidate : *lastModel;
@@ -745,7 +799,8 @@ class Machine {
             return value;
         if (!possible(s.guard,true))
             throw Infeasible{};
-        auto candidate = lastModel->eval(value,true).simplify();
+        // The path condition need not mention every table lookup in the value, so the model may not either.
+        auto candidate = lastModel->eval(tables.expand(value),true).simplify();
         if (!candidate.is_numeral() || possible(s.guard && value!=candidate))
             return std::nullopt;
         return candidate;
@@ -890,6 +945,7 @@ class Machine {
         if (width(a) > 64 || (a.is_numeral() && b.is_numeral()))
             return compare(pred,a,b);
         Intervals intervals;
+        intervals.names = tables.known();
         bool sign = CmpInst::isSigned(pred);
         auto left = intervals.bounds(a,sign);
         auto right = intervals.bounds(b,sign);
@@ -1243,6 +1299,21 @@ class Machine {
     static bool checkedArm(const BasicBlock *block) {
         return guarded(block) || llvm::any_of(*block,armCall);
     }
+    // Conditional ways out of a loop in the middle of an arm; see ir_region.inc.
+    struct Leaving {
+        State state;
+        const BasicBlock *dest, *from;
+    };
+    std::vector<Leaving> *leaving = nullptr; // Where the arm being executed puts the paths that leave the loop.
+    static bool leavesLoop(const BasicBlock *block, const Loop *loop);
+    const BasicBlock *staysInLoop(const BasicBlock *block);
+    const BasicBlock *follow(const BasicBlock *block) {
+        auto *next = continuation(block);
+        return next ? next : staysInLoop(block);
+    }
+    bool armLeavesLoop(const BasicBlock *arm);
+    const BasicBlock *splitLeaving(const BranchInst &branch);
+    void commitLeaving(std::vector<Leaving> &paths);
     // Walk merge candidates along the first arm and take the farthest first intersection with the other arms.
     const BasicBlock *commonEnd(const BasicBlock *from,const Edges &edges) {
         auto &info = *loops.at(frame().function);
@@ -1261,7 +1332,7 @@ class Machine {
         for (auto *block = end; block && action(block,true,nullptr)==2;) {
             if (!chain.emplace(block,chain.size()).second)
                 return nullptr;
-            auto *next = continuation(block);
+            auto *next = follow(block);
             if (action(block,false,next)!=1)
                 break;
             block = next;
@@ -1277,7 +1348,7 @@ class Machine {
                         end = block;
                     break;
                 }
-                auto *next = continuation(block);
+                auto *next = follow(block);
                 if (n>=frame().function->size() || action(block,false,next)!=1)
                     return nullptr;
                 block = next;
@@ -1289,9 +1360,15 @@ class Machine {
     // cast leaves would then restrict pointers on the edges that are taken; exploring the edges one by one avoids that.
     bool castsOnDeadEdge(const Edges &edges, const BasicBlock *end) {
         bool casts = llvm::any_of(end->phis(), [](const PHINode &phi) { return castsAddress(&phi); });
+        bool leaves = false;
         for (auto &[when, start] : edges)
-            for (auto *block = start; !casts && block != end; block = continuation(block))
-                casts = llvm::any_of(*block, [](const Instruction &inst) { return castsAddress(&inst); });
+            for (auto *block = start; block != end; block = follow(block)) {
+                casts = casts || llvm::any_of(*block, [](const Instruction &inst) { return castsAddress(&inst); });
+                leaves = leaves || !continuation(block);
+            }
+        // What follows a way out of the loop may turn out to be such an edge as well.
+        if (casts && leaves)
+            return true;
         return casts && llvm::any_of(edges, [&](const auto &edge) { return !possible(s.guard && edge.first); });
     }
     bool joinArms(const BasicBlock *from, const Edges &edges) {
@@ -1309,6 +1386,8 @@ class Machine {
         auto before = s;
         std::optional<State> merged;
         bool filtered = false;
+        std::vector<Leaving> left;
+        llvm::SaveAndRestore collecting(leaving, &left);
         for (auto &[when,start] : edges) {
             if (merged || filtered)
                 s = before;
@@ -1322,7 +1401,7 @@ class Machine {
                 throw;
             } catch (const std::domain_error &) {
                 // Abort verification if an unsupported instruction may be reachable or unreachability cannot be proved.
-                if (possible(incoming))
+                if (possible(s.guard))
                     throw;
                 filtered = true;
                 continue;
@@ -1362,6 +1441,8 @@ class Machine {
             }
             ++joins;
         }
+        // Nothing can turn the merge down any more.
+        commitLeaving(left);
         if (!merged)
             throw Infeasible{};
         s = std::move(*merged);
@@ -1420,14 +1501,28 @@ class Machine {
         enter(dest, from);
         combineExit(dest, from, dest->getSinglePredecessor()==from);
     }
+    // The latest unexplored state that waits at the same place of the same call. Other ways out of the loop may have been
+    // found after it, and states are independent of each other, so it need not be the last one.
+    size_t waitingExit() {
+        for (size_t i=pending.size(); i-- > 0;) {
+            const auto &other = pending[i];
+            if (other.parked || other.frames.empty() || other.frames.back().invocation!=frame().invocation)
+                break;
+            if (other.frames.back().pc==frame().pc)
+                return i;
+        }
+        return pending.size();
+    }
     // `complete` tells whether every edge into dest was taken together, so that both sides evaluated the same PHIs.
     void combineExit(const BasicBlock *dest, const BasicBlock *from, bool complete) {
         if (!complete || !combineReturns || pending.empty() || s.threads.workers.size()!=1 ||
             !s.jumpBufs.empty() || !s.freshRegions.empty())
             return;
-        auto &other = pending.back();
-        if (other.frames.empty() || other.frames.back().pc!=frame().pc ||
-            !other.jumpBufs.empty() || !other.freshRegions.empty())
+        const size_t at = waitingExit();
+        if (at==pending.size())
+            return;
+        auto &other = pending[at];
+        if (!other.jumpBufs.empty() || !other.freshRegions.empty())
             return;
         auto &prior = other.frames.back();
         if (!canCombine(frame().invocation,prior.invocation,other.threads.workers.size(),
@@ -1436,7 +1531,7 @@ class Machine {
         auto &info = *loops.at(frame().function);
         auto *loop = info.getLoopFor(from);
         // Even when UBSan splits the header and comparison across blocks, count iterations at the header.
-        if (!loop || loop->getParentLoop() || info.getLoopFor(dest))
+        if (!loop || loop->getParentLoop() || !leavesLoop(dest,loop))
             return;
         auto *header = loop->getHeader();
         if (!prior.iterations.count(header) || !frame().iterations.count(header) ||
@@ -1480,7 +1575,7 @@ class Machine {
         s.mem.merge(other.guard,other.mem);
         s.fixed.clear();
         s.guard = (s.guard || other.guard).simplify();
-        pending.pop_back();
+        pending.erase(pending.begin()+static_cast<std::ptrdiff_t>(at));
         ++exits;
     }
     void choose(const std::vector<std::pair<expr, const BasicBlock *>> &edges) {
@@ -1645,6 +1740,7 @@ class Machine {
     }
     expr scan(const CallInst &, StringRef, const std::vector<expr> &);
     bool stdlibCall(const CallInst &, StringRef, const std::vector<expr> &);
+    bool ctypeCall(const CallInst &, StringRef, const std::vector<expr> &);
     void external(const CallInst &call, const Function &f, const std::vector<expr> &args);
     bool execute(bool inArm = false);
 
@@ -1840,16 +1936,16 @@ class Machine {
         return !seen.overflowed() ? string()
              : "; state table full after " + std::to_string(seen.states()) + " states, raise " + Seen::variable;
     }
-    ~Machine() {
+    void report() const {
         if (stats) {
             std::ostringstream buf;
             buf << "llvm steps=" << steps << " paths=" << paths << " joins=" << joins
-                << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " fixed=" << fixedCount
+                << " exits=" << exits << " induction=" << summaries << " ranges=" << ranges << " returns=" << returns << " queries=" << queries << " tables=" << tables.size() << " tableSkips=" << tableSkips << " fixed=" << fixedCount
                 << " forwarded=" << forwarded << " roundtrips=" << roundTrips << " acquireSplits=" << acquireSplits << " alternatives=" << alternatives << " linearAttempts=" << linearAttempts << " linear=" << linear << " linearUnits=" << linearUnits << " residues=" << residues << " scanSummaries=" << scanSummaries << " scanBytes=" << scanBytes << " revisits=" << revisits
                 << " states=" << seen.states() << " statesFull=" << seen.overflowed()
                 << " inductionFallbacks=" << summaryFallbacks << " inductionUnits=" << summaryUnits
                 << " maxQueryMs=" << std::chrono::duration_cast<std::chrono::milliseconds>(slowestQuery).count()
-                << " maxQueryAt=" << slowestAt << "\n";
+                << " resources=" << resourceCount(fastSolver) << " maxQueryAt=" << slowestAt << "\n";
             if (seen.overflowed())
                 buf << "llvm state deduplication: table full after " << seen.states()
                     << " states, new states are no longer recorded (raise " << Seen::variable << ")\n";
@@ -2354,7 +2450,7 @@ void Machine::external(const CallInst &call, const Function &f, const std::vecto
         need(a.size() == 2, "overflow operands");
         auto result = overflow(f.getIntrinsicID(), a[0], a[1]);
         bind(&call, z3::concat(result.second, result.first));
-    } else if (stdlibCall(call, name, a)) {
+    } else if (ctypeCall(call, name, a) || stdlibCall(call, name, a)) {
         return;
     } else if ((name.starts_with("__VERIFIER_nondet_") || name.starts_with("__CPROVER_nondet_") ||
                 name.starts_with("nondet_")) && a.empty() &&
@@ -2768,7 +2864,10 @@ bool Machine::execute(bool inArm) {
                     access(p, n, true, false, false);
                 }
             }
-            output(resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w));
+            auto value = resize(s.mem.load(p, n, pointer, [&](auto cond, auto why) { limit(cond, why); }, &forwarded), w);
+            // A loop summary substitutes into terms and needs to see all of them.
+            bool transparent = pointer || value.is_numeral() || writes || sampling || summarizing;
+            output(!transparent && s.mem.selectsTable(p, n) ? tables.name(value.simplify()) : value);
         }
     } else if (auto *inst = dyn_cast<VAArgInst>(current)) {
         need(!vaList.aggregate, "unsupported va_arg lowering for this target");
@@ -3093,7 +3192,7 @@ bool Machine::execute(bool inArm) {
         else {
             auto cond = (eval(inst->getCondition()) != 0).simplify();
             if (inArm) {
-                enter(passGuard(*inst),inst->getParent());
+                enter(continuation(inst->getParent()) ? passGuard(*inst) : splitLeaving(*inst),inst->getParent());
                 return true;
             }
             if (induct && s.threads.workers.size()==1 && summarize(*inst))
@@ -3105,7 +3204,8 @@ bool Machine::execute(bool inArm) {
                 auto *yes = inst->getSuccessor(0), *no = inst->getSuccessor(1);
                 Edges edges{{cond,yes},{!cond,no}};
                 if (((!checkedArm(yes) && !checkedArm(no)) || !joinArms(inst->getParent(),edges)) &&
-                    !mergeDecisions(*inst,cond))
+                    !mergeDecisions(*inst,cond) &&
+                    ((!armLeavesLoop(yes) && !armLeavesLoop(no)) || !joinArms(inst->getParent(),edges)))
                     choose(edges);
             }
         }
@@ -3230,6 +3330,7 @@ Function *Program::findEntry(Module &module, const string &name) const {
 }
 
 int Program::driver(const string &name, std::ostream &out) {
+    retired.reset();
     if (!ensureLinked())
         return 2;
     // Clone the linked module only for multi-entry runs so internalize and GlobalDCE do not strip other entries.
@@ -3246,6 +3347,7 @@ int Program::driver(const string &name, std::ostream &out) {
     internalizeModule(*module, [&](const GlobalValue &g) { return &g == entry; });
     ModuleAnalysisManager analyses;
     GlobalDCEPass().run(*module, analyses);
+    ctype::provideTables(*module);
     // Lower llvm.objectsize calls referenced by fortified stdlib functions using LLVM's rules.
     SmallVector<IntrinsicInst *> sizes;
     for (auto &f : *module)
@@ -3285,9 +3387,22 @@ int Program::driver(const string &name, std::ostream &out) {
         out << "HIT " << name << (cachedQual.empty() ? "" : " (" + cachedQual + ")") << "\n" << fingerprint << "\n";
         return 0;
     }
-    Machine machine(module->getDataLayout(), std::stoul(bound), stats, StringRef(bound).ends_with("i"));
+    struct Exploration {
+        std::unique_ptr<Module> module; // The machine refers to its functions.
+        Machine machine;
+        Exploration(std::unique_ptr<Module> m, const string &bound, bool stats)
+            : module(std::move(m)),
+              machine(module->getDataLayout(), std::stoul(bound), stats, StringRef(bound).ends_with("i")) {}
+    };
+    auto exploration = std::make_shared<Exploration>(std::move(module), bound, stats);
+    retired = exploration;
+    auto &machine = exploration->machine;
+    struct Report {
+        const Machine &machine;
+        ~Report() { machine.report(); }
+    } report{machine};
     try {
-        machine.run(*module, entry);
+        machine.run(*exploration->module, entry);
     } catch (const std::domain_error &e) {
         string why = e.what();
         bool exhausted = why.find("budget") != string::npos || why.find("timeout") != string::npos;

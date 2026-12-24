@@ -64,7 +64,9 @@ with tempfile.TemporaryDirectory() as temp:
             assert (work/(name+".out")).read_bytes()==str(single.returncode).encode()+b"\n"+single.stdout,row
     later=work/"later.out"
     invalid=run([*cmd[:-4],"undefined_entry",work/"error.out","check",later],cwd=work,capture_output=True)
-    assert invalid.returncode==2 and not later.exists(),invalid
+    # A broken entry is reported as such and costs the others nothing.
+    assert invalid.returncode==0 and (work/"error.out").read_text()=="2\nERROR undefined_entry (verifier error)\n",invalid
+    assert later.read_bytes()==(work/"check.out").read_bytes(),invalid
     # Rebuilding a summary under another name produces identical bitcode; caller-only macros are not forwarded.
     caller = work/"caller.c"
     caller.write_text("unsigned divide(unsigned);void test(void){(void)divide(ARG);}")

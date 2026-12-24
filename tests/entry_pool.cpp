@@ -4,6 +4,9 @@
 #include <iostream>
 #include <map>
 #include <pthread.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <thread>
 #ifdef __APPLE__
 #include <mach/mach.h>
 #else
@@ -13,9 +16,23 @@
 using entry_pool::Pool;
 using entry_pool::Result;
 
-static std::string kind(const std::map<size_t, Result> &got, size_t items) {
-    return got.size() == items ? "all" : "some";
-}
+// What a pool reported about each item; reporting one twice is an error.
+struct Reports {
+    std::map<size_t, Result> done;
+    std::map<size_t, std::string> lost;
+    std::vector<size_t> order;
+    void run(tmc_watchdog::Guard &guard, size_t workers, size_t items, const Pool::Task &task) {
+        Pool(guard).run(workers, items, task,
+                        [&](size_t item, const Result &r) {
+                            assert(!lost.count(item) && done.emplace(item, r).second);
+                            order.push_back(item);
+                        },
+                        [&](size_t item, const std::string &why) {
+                            assert(!done.count(item) && lost.emplace(item, why).second);
+                        });
+        assert(done.size() + lost.size() == items);
+    }
+};
 
 static size_t threads() {
 #ifdef __APPLE__
@@ -93,12 +110,19 @@ static void checkOrphans() {
     assert(::pipe(alive) == 0);
     auto [code, seconds] = isolated([&] {
         tmc_watchdog::Guard guard("test");
-        Pool pool(guard);
-        assert(pool.start(3, 3, [](size_t item) {
+        int started[2];
+        assert(::pipe(started) == 0);
+        std::thread killer([&] {
+            char bytes[3];
+            for (size_t got = 0; got < sizeof bytes;)
+                got += static_cast<size_t>(std::max<ssize_t>(::read(started[0], bytes, sizeof bytes), 0));
+            ::raise(SIGKILL);
+        });
+        Reports().run(guard, 3, 3, [&](size_t) {
+            assert(::write(started[1], "x", 1) == 1);
             ::sleep(60);
-            return Result{item, 0, ""};
-        }));
-        ::raise(SIGKILL);
+            return Result{0, ""};
+        });
     });
     assert(code == -SIGKILL && seconds < 10);
     ::close(alive[1]);
@@ -109,9 +133,29 @@ static void checkOrphans() {
     ::close(alive[0]);
 }
 
+// Items still get their results when no process can be started.
+static void checkNoProcess() {
+    auto [code, seconds] = isolated([] {
+        const int base = descriptors();
+        tmc_watchdog::Guard guard("test");
+        struct rlimit limit{0, 0};
+        assert(::getrlimit(RLIMIT_NOFILE, &limit) == 0);
+        limit.rlim_cur = static_cast<rlim_t>(base); // Even after pausing the watchdog, no descriptor is left for a pipe.
+        assert(::setrlimit(RLIMIT_NOFILE, &limit) == 0);
+        auto self = ::getpid();
+        Reports got;
+        got.run(guard, 4, 5, [&](size_t) { return Result{::getpid() == self ? 0 : 10, "x"}; });
+        assert(got.done.size() == 5);
+        for (auto &[item, r] : got.done)
+            assert(r.status == 0);
+    });
+    assert(code == 0 && seconds < 20);
+}
+
 int main() {
     checkDeadline();
     checkOrphans();
+    checkNoProcess();
     assert(::pthread_atfork([] {
         // The kernel may list a joined thread for another moment; a watcher that still runs never goes away.
         size_t count = threads();
@@ -128,78 +172,109 @@ int main() {
     // Replies larger than a pipe buffer, empty replies, and binary data arrive intact, exactly once per item.
     for (size_t workers : {1, 2, 3, 8}) {
         for (size_t items : {1, 2, 7, 40}) {
-            std::map<size_t, Result> got;
+            Reports got;
             auto text = [](size_t item) { return std::string(item % 3 ? item * 9973 : 0, static_cast<char>(item)); };
-            Pool pool(watchdog);
-            assert(pool.start(workers, items, [&](size_t item) {
-                return Result{item, item % 2 ? 10 : 124, text(item)};
-            }));
-            assert(pool.collect([&](const Result &r) { assert(got.emplace(r.item, r).second); }));
-            assert(kind(got, items) == "all");
-            for (auto &[item, r] : got)
+            got.run(watchdog, workers, items, [&](size_t item) { return Result{item % 2 ? 10 : 124, text(item)}; });
+            assert(got.lost.empty());
+            for (auto &[item, r] : got.done)
                 assert(r.status == (item % 2 ? 10 : 124) && r.text == text(item));
         }
     }
     // A slow item occupies one worker only.
     {
-        std::vector<size_t> order;
-        Pool pool(watchdog);
-        assert(pool.start(2, 6, [](size_t item) {
+        Reports got;
+        got.run(watchdog, 2, 6, [](size_t item) {
             if (!item)
                 ::usleep(300000);
-            return Result{item, 0, ""};
-        }));
-        assert(pool.collect([&](const Result &r) { order.push_back(r.item); }));
-        assert(order.size() == 6 && order.back() == 0);
+            return Result{0, ""};
+        });
+        assert(got.order.size() == 6 && got.order.back() == 0);
     }
-    // A tool failure in any worker fails the batch.
+    // A tool failure concerns its own item only.
     {
-        Pool pool(watchdog);
-        assert(pool.start(3, 9, [](size_t item) { return Result{item, item == 4 ? 2 : 0, "x"}; }));
-        assert(!pool.collect([](const Result &) {}));
+        Reports got;
+        got.run(watchdog, 3, 9, [](size_t item) { return Result{item == 4 ? 2 : 0, "x"}; });
+        assert(got.lost.empty() && got.done.size() == 9 && got.done.at(4).status == 2 && got.done.at(5).status == 0);
     }
-    // A worker that dies, throws, or exits early must never look like a finished one.
-    for (int how : {0, 1, 2}) {
-        std::map<size_t, Result> got;
-        Pool pool(watchdog);
-        assert(pool.start(2, 6, [&](size_t item) {
-            if (item == 3 && how == 0)
+    // A worker that dies, throws, or exits early never looks like a finished one and costs no other result, whether it
+    // sent nothing or half a result, and however many workers there are.
+    const std::pair<std::function<void()>, const char *> ends[] = {
+        {[] { ::raise(SIGKILL); }, "worker terminated by signal 9 (SIGKILL), possibly out of memory"},
+        {[] { ::signal(SIGABRT, SIG_DFL); ::raise(SIGABRT); }, "worker terminated by signal 6 (SIGABRT)"},
+        {[] { throw std::runtime_error("worker"); }, "worker exited with status 2 before reporting a result"},
+        {[] { ::_exit(7); }, "worker exited with status 7 before reporting a result"},
+        {[] { ::_exit(0); }, "worker exited with status 0 before reporting a result"},
+    };
+    for (auto &each : ends)
+        for (size_t workers : {1, 2, 6}) {
+            Reports got;
+            got.run(watchdog, workers, 6, [&](size_t item) {
+                if (item == 0 || item == 3)
+                    each.first();
+                return Result{0, std::string(100000, 'y')};
+            });
+            assert(got.lost.size() == 2 && got.lost.at(0) == each.second && got.lost.at(3) == each.second);
+            for (auto &[item, r] : got.done)
+                assert(r.status == 0 && r.text.size() == 100000);
+        }
+    // A result that arrived only in part is not a result.
+    {
+        Reports got;
+        int pipeOf = -1;
+        got.run(watchdog, 2, 2, [&](size_t item) {
+            if (item == 0) {
+                for (int fd = 3; fd < 256; ++fd) { // The worker's only pipe is its result pipe.
+                    struct stat info;
+                    if (::fstat(fd, &info) == 0 && S_ISFIFO(info.st_mode) && (::fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY)
+                        pipeOf = fd;
+                }
+                entry_pool::Frame frame{10, 0};
+                assert(pipeOf >= 0 && ::write(pipeOf, &frame, sizeof frame) == sizeof frame &&
+                       ::write(pipeOf, "PASS", 4) == 4);
                 ::raise(SIGKILL);
-            if (item == 3 && how == 1)
-                throw std::runtime_error("worker");
-            if (item == 3)
-                ::_exit(7);
-            return Result{item, 0, std::string(100000, 'y')};
-        }));
+            }
+            return Result{0, "ok"};
+        });
+        assert(got.lost.count(0) && got.done.at(1).text == "ok");
+    }
+    // The result counts as soon as it is complete, even if the worker then takes its time to end.
+    {
+        auto start = std::chrono::steady_clock::now();
+        double seen = 0;
+        Pool(watchdog).run(1, 1, [](size_t) {
+            static struct Slow { ~Slow() { ::sleep(5); } } slow; // Runs only if the worker cleans up after itself.
+            return Result{0, ""};
+        }, [&](size_t, const Result &) {
+            seen = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        }, [](size_t, const std::string &) { assert(false); });
+        assert(seen < 4);
+    }
+    // Workers are stopped and reaped when the caller gives up.
+    {
         bool failed = false;
         try {
-            pool.collect([&](const Result &r) { got.emplace(r.item, r); });
+            Pool(watchdog).run(2, 2, [](size_t item) {
+                if (item)
+                    ::sleep(60);
+                return Result{0, ""};
+            }, [](size_t, const Result &) { throw std::runtime_error("full disk"); }, [](size_t, const std::string &) {});
         } catch (const std::runtime_error &) {
             failed = true;
         }
-        assert(failed && !got.count(3) && kind(got, 6) == "some");
-    }
-    // Abandoned workers are stopped and reaped.
-    {
-        Pool pool(watchdog);
-        assert(pool.start(2, 2, [](size_t item) {
-            ::sleep(60);
-            return Result{item, 0, ""};
-        }));
+        assert(failed);
     }
     // Each worker holds its own result pipe and its own watchdog, however many were started before it, and nothing that
     // a program started later could inherit.
     for (int round = 0; round < 50; ++round) {
-        std::map<size_t, Result> got;
-        Pool pool(watchdog);
-        assert(pool.start(4, 4, [&](size_t item) {
-            ::usleep(20000); // Leave one item to every worker.
+        Reports got;
+        got.run(watchdog, 4, 6, [&](size_t) {
+            ::usleep(20000); // Keep several workers running at a time.
             bool clean = descriptors() == guarded + 1 && descriptors(true) == plain && threads() == 2;
-            return Result{item, clean ? 0 : 10, std::to_string(descriptors())};
-        }));
-        assert(threads() == guardedThreads && descriptors() == guarded + 4 && descriptors(true) == plain);
-        assert(pool.collect([&](const Result &r) { assert(r.status == 0 && got.emplace(r.item, r).second); }));
-        assert(got.size() == 4 && descriptors() == guarded);
+            return Result{clean ? 0 : 10, std::to_string(descriptors())};
+        });
+        for (auto &[item, r] : got.done)
+            assert(r.status == 0);
+        assert(got.done.size() == 6 && threads() == guardedThreads && descriptors() == guarded);
     }
     // The watcher was gone, together with its descriptors, whenever the pool forked.
     assert(threadsAtFork == 1 && descriptorsAtFork <= plain + 2 + 3);

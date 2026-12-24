@@ -1,4 +1,5 @@
 """Batches of entries give the same results for every worker count, and worker processes never outlive their parent."""
+import json
 import os
 from pathlib import Path
 import re
@@ -66,32 +67,86 @@ def wait_for(condition, seconds=20):
     raise AssertionError("timed out")
 
 
-def kill_during_run(target):
-    """Kill one worker or their parent while two hard entries run; report the exit code once all processes are gone."""
-    def check(work):
-        tool = subprocess.Popen([TMC, "--engine", "llvm", "t.c", "hard", "hard_too"], cwd=work, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True,
-                                env=dict(os.environ, TMC_ENTRY_WORKERS="2", TMC_QUERY_RLIMIT="0"))
+def clang_processes(tool):
+    """The worker processes of a run and the process that started them."""
+    table = processes()
+    known = {tool.pid}
+    for _ in range(5):
+        known |= {pid for pid, (parent, _) in table.items() if parent in known}
+    clang = {pid for pid in known if "tmc-clang" in table.get(pid, (0, ""))[1]}
+    workers = {pid for pid in clang if table[pid][0] in clang}
+    return workers, clang - workers
 
-        def family():
-            table = processes()
-            known = {tool.pid}
-            for _ in range(5):
-                known |= {pid for pid, (parent, _) in table.items() if parent in known}
-            clang = {pid for pid in known if "tmc-clang" in table.get(pid, (0, ""))[1]}
-            workers = {pid for pid in clang if table[pid][0] in clang}
-            return (workers, clang - workers) if len(workers) == 2 else None
+
+def start(work, *options, entries, workers):
+    return subprocess.Popen([TMC, "--engine", "llvm", *options, "t.c", *entries], cwd=work, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True,
+                            env=dict(os.environ, TMC_ENTRY_WORKERS=workers, TMC_QUERY_RLIMIT="0"))
+
+
+def kill_parent():
+    """No worker outlives the process that started it, and nothing passes."""
+    def check(work):
+        tool = start(work, entries=["hard", "hard_too"], workers="2")
         try:
-            workers, parents = wait_for(family)
-            os.kill(min(workers if target == "worker" else parents), signal.SIGKILL)
+            workers, parents = wait_for(lambda: (found := clang_processes(tool)) and len(found[0]) == 2 and found)
+            os.kill(min(parents), signal.SIGKILL)
             out, err = tool.communicate(timeout=30)
             wait_for(lambda: not (workers | parents) & processes().keys())
         finally:
             tool.kill()
             tool.wait()
-        assert tool.returncode == 2 and "PASS" not in out, (target, tool.returncode, out, err)
-        return err
-    return fresh(check)
+        assert tool.returncode == 2 and "PASS" not in out, (tool.returncode, out, err)
+    fresh(check)
+
+
+def kill_worker(workers, *options):
+    """An entry whose worker dies is reported as such; the others keep their verdicts and cache records."""
+    names, why = ["fail_a", "hard", "pass_a", "unknown_a"], "worker terminated by signal 9 (SIGKILL), possibly out of memory"
+
+    def check(work):
+        tool = start(work, "--stats", *options, entries=names, workers=workers)
+        try:
+            # The quick entries are done once they printed their statistics and only the worker of `hard` is left.
+            # With one worker, `hard` starts second and holds up the rest.
+            finished = 1 if workers == "1" else 3
+            while finished:
+                line = tool.stderr.readline()
+                assert line, "ended early"
+                finished -= "llvm steps=" in line
+            time.sleep(1)
+            victim = wait_for(lambda: len(found := clang_processes(tool)[0]) == 1 and found)
+            os.kill(min(victim), signal.SIGKILL)
+            out, err = tool.communicate(timeout=60)
+        finally:
+            tool.kill()
+            tool.wait()
+        assert tool.returncode == 2, (tool.returncode, out, err)
+        if "--json" in options:
+            report = json.loads(out)
+            got = {e["entry"]: (e["verdict"], e["reason"]) for e in report["entries"]}
+            assert list(got) == names and report["exit_code"] == 2, out
+            assert got["hard"] == ("ERROR", "tool_error") and report["entries"][1]["detail"] == why, out
+            assert [got[n][0] for n in names if n != "hard"] == ["FAIL", "PASS", "UNKNOWN"], out
+        else:
+            assert f"ERROR hard ({why})" in out and "FAIL fail_a\nTrace for fail_a" in out, (out, err)
+            assert "PASS pass_a" in out and "UNKNOWN unknown_a" in out and "PASS hard" not in out, (out, err)
+        # The proof was cached; the entry without a result was not.
+        again = tmc(work, entries=["pass_a"], TMC_QUERY_RLIMIT="0")
+        assert again.returncode == 0 and again.stdout.startswith("HIT pass_a"), again
+        again = tmc(work, "--timeout-ms", "1500", entries=["hard"], TMC_QUERY_RLIMIT="0")
+        assert again.returncode == 124 and "HIT" not in again.stdout, again
+    fresh(check)
+
+
+def broken_entry(mode):
+    """An entry that cannot be verified at all does not hide the verdicts of the others either."""
+    def check(work):
+        p = tmc(work, entries=["fail_a", "nowhere", "pass_a"], TMC_CLANG=mode)
+        assert p.returncode == 2 and "entry not defined: nowhere" in p.stderr, p
+        assert "FAIL fail_a" in p.stdout and "ERROR nowhere (" in p.stdout and "PASS pass_a" in p.stdout, p
+        assert tmc(work, entries=["pass_a"], TMC_CLANG=mode).stdout.startswith("HIT pass_a")
+    fresh(check)
 
 
 serial, *others = parallel([lambda w=w: results(w) for w in ("1", "2", "3", "8", "0", "junk", "-1", "99999999999999999999999")])
@@ -121,6 +176,8 @@ def partial(workers):
         assert name in p.stdout and f"UNKNOWN {name} (global" not in p.stdout, (name, p)
 
 
-parallel([lambda: partial("2"), lambda: partial("4"), lambda: kill_during_run("parent"),
-          lambda: "terminated abnormally" in kill_during_run("worker") or 1 / 0])
+parallel([lambda: partial("2"), lambda: partial("4"), kill_parent, lambda: kill_worker("1"), lambda: kill_worker("4"),
+          lambda: kill_worker("4", "--json"), lambda: kill_worker("4", "--json", "--timeout-ms", "100000"),
+          lambda: kill_worker("1", "--timeout-ms", "100000"), lambda: broken_entry("batch"), lambda: broken_entry("serial"),
+          lambda: broken_entry("external")])
 print(f"Parallel entry checks passed {len(ENTRIES)}")

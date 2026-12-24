@@ -191,6 +191,14 @@ int main(int argc, char **argv) try {
         entryWorkers = std::min<size_t>(pending.size(), std::min<size_t>(ir::workers(pending.size(), false), 4));
         entryWorkers = std::min(pending.size(), ir::envLimit("TMC_ENTRY_WORKERS", entryWorkers));
     }
+    auto deliver = [&] {
+        for (size_t idx = 0; !streaming && idx < entryCount; ++idx) {
+            std::ofstream file(argv[end + 2 * idx + 1], std::ios::binary);
+            file.exceptions(std::ios::failbit | std::ios::badbit);
+            file << reply(idx);
+            file.close();
+        }
+    };
     if (!pending.empty()) {
         // Link once; forked workers share the linked module.
         ir::Program program(std::move(files), stamp, argv[1], verbose, pending.size() > 1);
@@ -199,35 +207,35 @@ int main(int argc, char **argv) try {
         auto run = [&](size_t item) {
             std::ostringstream text;
             int status = program.runEntry(argv[end + 2 * pending[item]], text);
-            return entry_pool::Result{item, status, text.str()};
+            return entry_pool::Result{status, text.str()};
         };
-        auto done = [&](const entry_pool::Result &result) {
-            size_t idx = pending.at(result.item);
+        auto lost = [&](size_t item, const string &why) {
+            size_t idx = pending.at(item);
+            statuses[idx] = 2;
+            outputs[idx] = ir::errorLine(argv[end + 2 * idx], why);
+            stream(idx);
+        };
+        auto done = [&](size_t item, const entry_pool::Result &result) {
+            if (result.status == 2)
+                return lost(item, "verifier error");
+            size_t idx = pending.at(item);
             statuses[idx] = result.status;
             outputs[idx] = result.text;
             stream(idx);
         };
         if (verbose)
             std::cerr << "entry workers=" << entryWorkers << '\n';
-        entry_pool::Pool pool(watchdog);
-        if (entryWorkers > 1 && pool.start(entryWorkers, pending.size(), run)) {
-            if (!pool.collect(done))
-                return 2;
+        if (!serialEntries && pending.size() > 1) {
+            // Even a single worker keeps an entry that exhausts the memory from taking the others with it.
+            entry_pool::Pool(watchdog).run(entryWorkers, pending.size(), run, done, lost);
         } else {
-            for (size_t item = 0; item < pending.size(); ++item) {
-                auto result = run(item);
-                done(result);
-                if (result.status == 2)
-                    return 2;
-            }
+            for (size_t item = 0; item < pending.size(); ++item)
+                done(item, run(item));
         }
+        deliver();
+        exitWithoutCleanup(0);
     }
-    for (size_t idx = 0; !streaming && idx < entryCount; ++idx) {
-        std::ofstream file(argv[end + 2 * idx + 1], std::ios::binary);
-        file.exceptions(std::ios::failbit | std::ios::badbit);
-        file << reply(idx);
-        file.close();
-    }
+    deliver();
     return 0;
 } catch (const std::exception &e) {
     std::cerr << "tmc-clang: " << e.what() << '\n';

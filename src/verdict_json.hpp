@@ -268,7 +268,7 @@ inline std::string classifyIrFailReason(std::string_view report) {
         return "assertion_violation";
     if (why == "data race")
         return "data_race";
-    if (why == "deadlock")
+    if (why == "deadlock" || why == "thread deadlock" || why == "rwlock self deadlock")
         return "deadlock";
     return "ub_or_memory_violation";
 }

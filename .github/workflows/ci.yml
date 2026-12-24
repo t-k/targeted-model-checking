@@ -45,13 +45,13 @@ jobs:
             build/stack build/linear build/quotient build/ir_loop \
             build/batch build/range build/returns build/forward \
             build/cond build/race build/atomic build/ir_float build/ir_cache \
-            build/valid build/entry_pool
+            build/valid build/entry_pool build/retire
           for bin in build/kernel build/pulse_cache build/pal_parser build/budget \
                      build/group build/trip build/array build/grid \
                      build/stack build/linear build/quotient build/ir_loop \
                      build/batch build/range build/returns build/forward \
                      build/cond build/race build/atomic build/ir_float build/ir_cache \
-                     build/valid build/entry_pool; do
+                     build/valid build/entry_pool build/retire; do
             echo "Running $bin"
             "$bin"
           done
@@ -105,13 +105,13 @@ jobs:
             build/stack build/linear build/quotient build/ir_loop \
             build/batch build/range build/returns build/forward \
             build/cond build/race build/atomic build/ir_float build/ir_cache \
-            build/valid build/entry_pool
+            build/valid build/entry_pool build/retire
           for bin in build/kernel build/pulse_cache build/pal_parser build/budget \
                      build/group build/trip build/array build/grid \
                      build/stack build/linear build/quotient build/ir_loop \
                      build/batch build/range build/returns build/forward \
                      build/cond build/race build/atomic build/ir_float build/ir_cache \
-                     build/valid build/entry_pool; do
+                     build/valid build/entry_pool build/retire; do
             echo "Running $bin"
             "$bin"
           done

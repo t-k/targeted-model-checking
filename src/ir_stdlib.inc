@@ -1,3 +1,44 @@
+// <ctype.h> functions that are called as such rather than through the tables or macros of a header.
+bool Machine::ctypeCall(const CallInst &call, StringRef name, const std::vector<expr> &a) {
+    auto *test = ctype::predicate(name);
+    // Darwin's header calls the functions with underscores.
+    const bool lower = name == "tolower" || name == "__tolower", upper = name == "toupper" || name == "__toupper";
+    if (!test && !lower && !upper)
+        return false;
+    need(a.size() == 1 && width(a[0]) == 32 && call.getType()->isIntegerTy(32), "character function signature");
+    const auto &c = a[0];
+    // Neither an unsigned char nor EOF: undefined (C11 7.4p1).
+    check(c == bv(UINT32_MAX, 32) || z3::ule(c, bv(255, 32)), "character argument out of range");
+    if (!test) {
+        auto letter = z3::uge(c, bv(lower ? 'A' : 'a', 32)) && z3::ule(c, bv(lower ? 'Z' : 'z', 32));
+        bind(&call, z3::ite(letter, lower ? c + 32 : c - 32, c).simplify());
+        return true;
+    }
+    auto member = ctx.bool_val(false);
+    for (int from = 0; from < 256; ++from) {
+        if (!test(from))
+            continue;
+        int to = from;
+        while (test(to + 1))
+            ++to;
+        member = member || (z3::uge(c, bv(uint64_t(from), 32)) && z3::ule(c, bv(uint64_t(to), 32)));
+        from = to;
+    }
+    // Only the difference between zero and nonzero is specified.
+    const bool truth = llvm::all_of(call.users(), [](const User *user) {
+        auto *cmp = dyn_cast<ICmpInst>(user);
+        auto *zero = cmp ? dyn_cast<ConstantInt>(cmp->getOperand(1)) : nullptr;
+        return zero && zero->isZero() && cmp->isEquality();
+    });
+    auto positive = bv(1, 32);
+    if (!truth) {
+        auto any = fresh("ctype", 32);
+        positive = z3::ite(any == 0, positive, any);
+    }
+    bind(&call, z3::ite(member, positive, bv(0, 32)).simplify());
+    return true;
+}
+
 // C standard library string, aligned-allocation, arithmetic, and termination functions.
 bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector<expr> &a) {
     auto ret = [&](const expr &e) {
@@ -295,73 +336,99 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
             for (unsigned char c : str)
                 outBytes.push_back(bv(c, 8));
         };
-        for (size_t i = 0; i < fmt.size(); ++i) {
+        // At most one address of unknown length; everything before it is in `outBytes`, everything after it follows.
+        struct Address {
+            expr value;
+            format::Spec spec;
+            size_t at;
+        };
+        std::optional<Address> address;
+        auto intArg = [&](const char *what) {
+            auto arg = nextArg();
+            check(ctx.bool_val(arg.kind == 0u && arg.width == 32), "format field type mismatch");
+            uint64_t v = 0;
+            need(resize(arg.value, 32).simplify().is_numeral_u64(v), what);
+            return static_cast<int>(static_cast<uint32_t>(v));
+        };
+        const auto blank = bv(' ', 8);
+        auto emit = [&](const format::Spec &spec, std::vector<expr> item) {
+            for (auto &byte : format::pad(spec, std::move(item), blank))
+                outBytes.push_back(byte);
+        };
+        for (size_t i = 0; i < fmt.size();) {
             if (fmt[i] != '%') {
-                outBytes.push_back(bv(static_cast<unsigned char>(fmt[i]), 8));
+                outBytes.push_back(bv(static_cast<unsigned char>(fmt[i++]), 8));
                 continue;
             }
             need(i + 1 < fmt.size(), "incomplete format specifier");
             if (fmt[i + 1] == '%') {
                 outBytes.push_back(bv('%', 8));
-                ++i;
+                i += 2;
                 continue;
             }
-            size_t j = i + 1;
-            bool isLong = false, isLongLong = false;
-            if (j < fmt.size() && fmt[j] == 'l') {
-                isLong = true; ++j;
-                if (j < fmt.size() && fmt[j] == 'l') { isLongLong = true; ++j; }
-            } else if (j < fmt.size() && fmt[j] == 'z') {
-                isLong = true; ++j;
-            }
-            need(j < fmt.size(), "incomplete format specifier");
-            char spec = fmt[j];
+            auto parsed = format::parse(fmt, i);
+            if (!parsed)
+                throw std::domain_error("unsupported format specifier: " + format::quote(fmt, i));
+            auto &spec = *parsed;
+            if (spec.widthArgument)
+                need(spec.setWidth(intArg("symbolic width in snprintf")), "format field exceeds limit");
+            if (spec.precisionArgument)
+                need(spec.setPrecision(intArg("symbolic precision in snprintf")), "format field exceeds limit");
             auto [val, argKind, argWidth] = nextArg();
-            i = j;
-            if (spec == 'c') {
-                if (isLong || isLongLong)
-                    throw std::domain_error("unsupported format specifier");
+            if (spec.conversion == 'c') {
                 check(ctx.bool_val(argKind == 0u && argWidth <= 32), "format %c type mismatch");
-                outBytes.push_back(resize(val, 8));
-            } else if (spec == 's') {
-                if (isLong || isLongLong)
-                    throw std::domain_error("unsupported format specifier");
+                emit(spec, {resize(val, 8)});
+            } else if (spec.conversion == 's') {
                 check(ctx.bool_val(argKind == 2u), "format %s type mismatch");
                 checkReadable(val);
-                auto slen = stringLen(val, bv(UINT64_MAX, 64));
-                uint64_t n = concrete(slen);
-                strArgs.emplace_back(val, n + 1);
+                // With a precision, the argument need not be terminated within that many characters.
+                const uint64_t most = spec.precision ? static_cast<uint64_t>(*spec.precision) : UINT64_MAX;
+                if (!most)
+                    check(s.mem.valid(val, 0, 1, false), "string read out of bounds");
+                uint64_t n = concrete(stringLen(val, bv(most, 64)));
+                strArgs.emplace_back(val, std::min(n + 1, most));
+                std::vector<expr> item;
                 for (uint64_t k = 0; k < n; ++k) {
                     auto sp = z3::concat(val.extract(127, 32),
                                          (val.extract(31, 0) + bv(k, 32)).simplify()).simplify();
-                    outBytes.push_back(s.mem.read(sp, 1));
+                    item.push_back(s.mem.read(sp, 1));
                 }
-            } else if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X') {
+                emit(spec, std::move(item));
+            } else if (spec.integral()) {
                 uint64_t v = 0;
-                unsigned w = (isLong || isLongLong) ? 64u : 32u;
+                const unsigned w = spec.argumentWidth();
                 check(ctx.bool_val(argKind == 0u && argWidth == w), "format integer type mismatch");
-                auto rv = resize(val, w).simplify();
-                need(rv.is_numeral_u64(v), "symbolic integer in snprintf");
-                char tmp[32];
-                int written = 0;
-                if (spec == 'd' || spec == 'i') {
-                    long long sv = (w == 32u) ? static_cast<int32_t>(v) : static_cast<int64_t>(v);
-                    written = std::snprintf(tmp, sizeof(tmp), "%lld", sv);
-                } else if (spec == 'u') {
-                    unsigned long long uv = (w == 32u) ? static_cast<uint32_t>(v) : v;
-                    written = std::snprintf(tmp, sizeof(tmp), "%llu", uv);
-                } else if (spec == 'x') {
-                    unsigned long long uv = (w == 32u) ? static_cast<uint32_t>(v) : v;
-                    written = std::snprintf(tmp, sizeof(tmp), "%llx", uv);
-                } else {
-                    unsigned long long uv = (w == 32u) ? static_cast<uint32_t>(v) : v;
-                    written = std::snprintf(tmp, sizeof(tmp), "%llX", uv);
-                }
-                pushStr(std::string(tmp, size_t(written)));
+                need(resize(val, w).simplify().is_numeral_u64(v), "symbolic integer in snprintf");
+                pushStr(format::integer(spec, v));
+            } else if (spec.floating()) {
+                uint64_t v = 0;
+                check(ctx.bool_val(argKind == 1u && argWidth == 64), "format floating-point type mismatch");
+                need(val.simplify().is_numeral_u64(v), "symbolic floating-point value in snprintf");
+                double number;
+                std::memcpy(&number, &v, sizeof number);
+                // Libraries differ in how they print NaN and pad infinities.
+                need(std::isfinite(number), "infinity or NaN in snprintf");
+                pushStr(format::floating(spec, number));
             } else {
-                throw std::domain_error("unsupported format specifier");
+                need(spec.conversion == 'p', "unsupported format specifier");
+                check(ctx.bool_val(argKind == 2u), "format %p type mismatch");
+                auto target = call.getModule()->getTargetTriple();
+                need(target.isOSDarwin() || target.isGNUEnvironment(), "format specifier %p on this target");
+                auto isNull = (val == 0).simplify();
+                need(isNull.is_true() || !possible(s.guard && isNull), "possibly null pointer in snprintf");
+                if (isNull.is_true()) {
+                    std::vector<expr> item;
+                    for (char c : string(target.isOSDarwin() ? "0x0" : "(nil)"))
+                        item.push_back(bv(static_cast<unsigned char>(c), 8));
+                    emit(spec, std::move(item));
+                } else {
+                    need(!address && s.threads.workers.size() == 1, "several addresses in snprintf");
+                    address = {s.mem.ptrToInt(val, [&](auto cond, auto why) { limit(cond, why); }).simplify(), spec, outBytes.size()};
+                }
             }
         }
+        // Write the text, end the argument list, and return the length.
+        auto store = [&] {
         uint64_t totalLen = outBytes.size();
         uint64_t writeLen = !bounded ? (totalLen + 1)
                                      : (bufSize > 0 ? std::min<uint64_t>(totalLen, bufSize - 1) + 1 : 0);
@@ -405,6 +472,31 @@ bool Machine::stdlibCall(const CallInst &call, StringRef name, const std::vector
         if (fromList && vaList.aggregate)
             endVaList(a[fmtIdx + 1]);
         ret(bv(totalLen, 32));
+        };
+        if (!address) {
+            store();
+            return true;
+        }
+        // One path per possible number of digits, so that the length stays concrete.
+        const auto prefix = outBytes;
+        const auto value = address->value;
+        std::optional<State> first;
+        for (unsigned digits = 1; digits <= 16; ++digits) {
+            auto fits = digits == 16 ? ctx.bool_val(true) : z3::ult(value, bv(uint64_t(1) << (4 * digits), 64));
+            auto needed = digits == 1 ? value != 0 : z3::uge(value, bv(uint64_t(1) << (4 * (digits - 1)), 64));
+            forkPath(first, fits && needed, [&] {
+                std::vector<expr> item{bv('0', 8), bv('x', 8)};
+                for (unsigned d = digits; d-- > 0;) {
+                    auto nibble = resize(value.extract(4 * d + 3, 4 * d), 8);
+                    item.push_back(z3::ite(z3::ult(nibble, bv(10, 8)), nibble + bv('0', 8), nibble + bv('a' - 10, 8)).simplify());
+                }
+                outBytes = prefix;
+                item = format::pad(address->spec, std::move(item), blank);
+                outBytes.insert(outBytes.begin() + static_cast<std::ptrdiff_t>(address->at), item.begin(), item.end());
+                store();
+            });
+        }
+        resume(first);
         return true;
     }
     if (name == "exit" || name == "_Exit") {

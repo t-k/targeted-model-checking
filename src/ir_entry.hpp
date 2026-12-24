@@ -22,6 +22,9 @@ class Program {
         std::string linkedName;            // The new name of a local definition in the first file.
     };
     std::map<std::string, Definitions> definitions;
+    // The state of the last exploration. Freeing its solver terms can take longer than the exploration itself, so it
+    // stays until the caller has handed over the result and asks for another entry or ends.
+    std::shared_ptr<void> retired;
     bool ensureLinked();
     llvm::Function *findEntry(llvm::Module &module, const std::string &name) const;
     int driver(const std::string &name, std::ostream &out);

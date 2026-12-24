@@ -167,6 +167,20 @@ template<class Frame> struct Threads {
     Clock closed;
     unsigned active = 0;
     std::vector<unsigned> trace;
+    // Forget accesses that every other thread able to act has already observed: observed timestamps never decrease and a
+    // new thread starts with those of its creator, so no later access can race with them.
+    void forgetObserved() {
+        auto settled = [&](unsigned worker, unsigned stamp) {
+            for (unsigned i = 0; i < workers.size(); ++i)
+                if (i != worker && !workers[i].result && workers[i].clock.stamps[worker] < stamp)
+                    return false;
+            return true;
+        };
+        for (auto it = races.history.begin(); it != races.history.end();)
+            it = settled(std::get<2>(it->first), it->second) ? races.history.erase(it) : std::next(it);
+        ranges.erase(std::remove_if(ranges.begin(), ranges.end(),
+                                    [&](const Range &r) { return settled(r.worker, r.stamp); }), ranges.end());
+    }
     bool ready(unsigned id) const {
         auto &w = workers.at(id);
         return (!w.waiting || w.timedResult) && (!w.relock || !locks.at(*w.relock).owner) &&

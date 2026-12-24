@@ -136,10 +136,28 @@ def read_only_cache():
         assert p.returncode == 0 and p.stdout.startswith("PASS fast_pass"), p
 
 
+def prompt_result(mode):
+    """A long exploration reports as soon as it is over instead of freeing its solver terms first."""
+    with tempfile.TemporaryDirectory() as work:
+        (Path(work) / "case.c").write_text("""
+void spin(void) { unsigned char a[16] = {1}; for (int i = 0; i < 1500; i++) a[i & 15] ^= (unsigned char)(a[(i + 1) & 15] + i); }
+""")
+        began = time.monotonic()
+        p = subprocess.Popen([tmc, "--engine", "llvm", "--stats", "--unwind", "2000", "--max-steps", "1000000", "case.c", "spin"],
+                             cwd=work, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=dict(os.environ, TMC_CLANG=mode))
+        explored = next(time.monotonic() for line in p.stderr if line.startswith("llvm steps="))
+        out, err = p.communicate(timeout=120)
+        ended = time.monotonic()
+        assert p.returncode == 0 and out.startswith("PASS spin"), (out, err)
+        # The tail took about twice as long as the exploration with the solver of the oldest supported Linux.
+        assert ended - explored < 2 + (explored - began) / 4, (mode, explored - began, ended - explored)
+
+
 cases = [(names, code, mode) for mode in ("batch", "external") for names, code in
          [(["fast_fail", "slow"], 10), (["slow", "fast_fail"], 10), (["fast_pass", "slow"], 124)]]
 # Permissions do not restrict the superuser.
-late = [blocked_output] + ([read_only_cache] if os.geteuid() else [])
+late = [blocked_output, lambda: prompt_result("batch"), lambda: prompt_result("external")] + ([read_only_cache] if os.geteuid() else [])
 # Leave spare cores, so solver load cannot starve the fast entries of their budget.
 with ThreadPoolExecutor(max(2, min(8, (os.cpu_count() or 2) // 3))) as pool:
     running = [pool.submit(global_timeout, case) for case in cases] + [pool.submit(check) for check in late]

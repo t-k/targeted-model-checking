@@ -149,6 +149,7 @@ class ConstantImage {
         return image;
     }
     bool describes(const z3::expr &bytes) const { return z3::eq(stored, bytes); }
+    uint64_t size() const { return data.size(); }
     // Exact unless the access wraps around the offset range, which the validity check before each access excludes.
     z3::expr read(const z3::expr &pos, unsigned count) const {
         auto &ctx = pos.ctx();
@@ -605,6 +606,18 @@ class Memory {
             result = z3::ite(match, z3::select(objects[i].tags, offset(p)), result);
         });
         return result.simplify();
+    }
+    // Whether reading `count` bytes selects among many elements of a constant table, so that the result is large.
+    bool selectsTable(const z3::expr &p, unsigned count) const {
+        constexpr unsigned small = 16;
+        if (p.is_numeral() || offset(p).is_numeral())
+            return false;
+        bool table = false;
+        each(p, [&](unsigned i, const z3::expr &match) {
+            const auto &o = objects[i];
+            table = table || (!match.is_false() && o.image && o.image->size() / count > small && o.image->describes(o.bytes));
+        });
+        return table;
     }
     z3::expr read(const z3::expr &p, unsigned count) const {
         need(count > 0 && count <= 16, "load width");

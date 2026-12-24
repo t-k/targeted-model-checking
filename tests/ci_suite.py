@@ -26,6 +26,8 @@ TESTS = [
     "tests/const_table.py",
     "tests/short_circuit.py",
     "tests/parallel_entries.py",
+    "tests/ctype.py",
+    "tests/loop_break.py",
 ]
 
 

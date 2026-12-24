@@ -56,6 +56,19 @@ inline bool parseVerdictLine(const std::string &line, const std::string &prefix,
     return false;
 }
 
+// The reply about an entry that the verifier could not decide because of a failure of its own.
+inline std::string errorLine(const std::string &name, const std::string &why) {
+    return "ERROR " + name + " (" + why + ")\n";
+}
+// The reason in such a reply, or an empty string for any other text.
+inline std::string batchError(const std::string &text, const std::string &name) {
+    auto prefix = "2\nERROR " + name + " (";
+    if (text.rfind(prefix, 0) != 0 || text.size() < prefix.size() + 3 || text.compare(text.size() - 2, 2, ")\n") != 0)
+        return {};
+    auto why = text.substr(prefix.size(), text.size() - prefix.size() - 2);
+    return why.find('\n') == std::string::npos ? why : std::string();
+}
+
 // Fingerprints following a pass/hit reply are verified by the shared acceptSlice helper.
 inline int batchCode(const std::string &text, const std::string &name) {
     if (text.rfind("0\n", 0) == 0) {

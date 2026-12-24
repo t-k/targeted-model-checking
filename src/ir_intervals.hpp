@@ -8,6 +8,7 @@ namespace ir {
 // Cache intervals by AST node ID only while operands stay live; traverse shared parts of merged paths once.
 struct Intervals {
     std::unordered_map<uint64_t, Bounds> known;
+    const std::unordered_map<uint64_t, Bounds> *names = nullptr; // Bounds of opaque constants, under the same keys.
     unsigned budget = 512;
     std::optional<Bounds> bounds(const z3::expr &x, bool sign = false, unsigned depth = 128) {
         if (!depth || !budget || !x.is_app() || !x.is_bv() || x.get_sort().bv_size() > 64)
@@ -17,6 +18,9 @@ struct Intervals {
         auto found = known.find(key);
         if (found != known.end())
             return found->second;
+        if (names)
+            if (auto it = names->find(key); it != names->end())
+                return it->second;
         --budget;
         auto result = evaluate(x, depth-1,sign);
         if (result)
